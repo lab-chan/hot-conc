@@ -1,32 +1,43 @@
 const DEFAULT_PROJECT_NAME = "세종천안 2공구 (주)한화";
 // 일차 슬롯: 일반 모드는 기존처럼 기본 5개. 관리자 모드에서 전체 2일차 표시나 추가/삭제/이름변경을 조정합니다.
 const DEFAULT_DAY_SLOT_COUNT = 5;
+const HANJUNG_DEFAULT_DAY_COUNT = 3;
 const TWO_DAY_SLOT_COUNT = 2;
 const MAX_DAY_SLOT_COUNT = 12;
+// 현행 서버의 photo_entries_day_no_check 상한. 로컬과 기존 슬롯은 유지합니다.
+const CLOUD_MAX_DAY_SLOT_COUNT = 5;
 const DEFAULT_TEMPERATURE_SLOT_COUNT = 2;
 const MAX_TEMPERATURE_SLOT_COUNT = 12;
 const DAY_SLOT_LIST_STORAGE_KEY = "concrete-photo-board-ui:day-slots";
 const TEMPERATURE_SLOT_LIST_STORAGE_KEY = "concrete-photo-board-ui:temperature-slots";
 const DAY_SLOT_EXTRA_HIDDEN_STORAGE_KEY = "concrete-photo-board-ui:day-slot-extra-hidden";
-const PRINT_DAY_LABEL_BLIND_STORAGE_KEY = "concrete-photo-board-ui:print-day-label-blind";
 const DAY_SLOT_LABELS_STORAGE_KEY = "concrete-photo-board-ui:day-slot-labels";
 const BOARD_SETTINGS_FALLBACK_PREFIX = "concrete-photo-board-ui:board-settings:";
 const STORAGE_CLEANUP_QUEUE_KEY = "concrete-photo-board-ui:storage-cleanup-queue";
-const BOARD_RESULT_PANEL_OPEN_STORAGE_KEY = "concrete-photo-board-ui:board-result-panel-open";
-const BOARD_RESULT_VIEW_STORAGE_KEY = "concrete-photo-board-ui:board-result-view";
-const BOARD_RESULT_VIEWS = {
-  ALL: "all",
-  MONTH: "month",
-  DAY: "day",
-};
 const PHOTO_TYPES = {
   CURING: "curing",
   TEMPERATURE: "temperature",
 };
 const PHOTO_MISSING_TEXT = "사진 미등록";
+const PHOTO_UNAVAILABLE_TEXT = "사진 확인 필요";
+const PHOTO_LOAD_ERROR_TEXT = "등록 사진을 불러오지 못했습니다";
+const PHOTO_PASTE_SLOT_TITLE = "여기를 누른 뒤 Ctrl+V로 붙여넣기";
+const PHOTO_FILE_LABELS = { take: "촬영", choose: "첨부" };
+const winterCuringMethods = new Map([["insulation", "보온양생"], ["steam", "증기양생"]]);
+const PHOTO_BOARD_LIST_EMPTY_TEXT = "등록된 사진대지가 없습니다.";
+const PHOTO_PREVIEW_EMPTY_TEXT = "사진대지를 선택하면 출력 미리보기를 볼 수 있습니다.";
 const RAIN_HOLD_TEXT = "우천으로 인한 양생 대기";
+const RAIN_HOLD_THUMBNAIL_TEXT = "우천\n양생 대기";
+const WEATHER_HOLD_ICONS = {
+  rain: "☔",
+  warming: `<svg width="17" height="19" viewBox="0 0 20 22" focusable="false">
+    <path d="M7 12.8V5a3 3 0 0 1 6 0v7.8a4.5 4.5 0 1 1-6 0Z" fill="#f8fbfd" stroke="#4d6476" stroke-width="1.8"/>
+    <path d="M10 9v7.2" stroke="#d34757" stroke-width="2.8" stroke-linecap="round"/>
+    <circle cx="10" cy="16.4" r="2.4" fill="#d34757"/>
+  </svg>`,
+};
 const DEFAULT_PHOTO_TYPE = PHOTO_TYPES.CURING;
-// 관리자 모드: 검색창에 "관리자" 입력 시 토글. 온도측정 탭·등록정보 표시·파괴적 작업(삭제/타설일 변경)을 관리자 모드로 통합합니다.
+// 관리자 모드: 검색창에 "관리자" 입력 시 토글. 등록정보·삭제·타설일 변경을 제공합니다.
 const ADMIN_MODE_STORAGE_KEY = "concrete-photo-board-ui:admin";
 const ADMIN_TOGGLE_CODE = "관리자";
 // 구 버전 "온도 표시/숨김"(표시·숨김) 개인 설정 키 — init에서 정리 후 관리자 모드로 흡수합니다.
@@ -54,27 +65,40 @@ const PHOTO_TYPE_CONFIG = {
   },
 };
 const LOCAL_PREFIX = "curing-photo-board:";
+const LOCAL_BOARD_WRITE_LOCK = `${LOCAL_PREFIX}write-lock`;
+const LOCAL_BOARD_REVISIONS_DB = `${LOCAL_PREFIX}revisions`;
+const LOCAL_BOARD_REVISIONS_STORE = "boards";
 const META_DRAFT_PREFIX = `${LOCAL_PREFIX}meta-draft:`;
+const META_DRAFT_SESSION_PREFIX = `${META_DRAFT_PREFIX}session:`;
+const META_DRAFT_SESSION_STORAGE_KEY = `${META_DRAFT_PREFIX}previous-document`;
 const SUPABASE_JS_URL = "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js";
 const HEIC2ANY_URL = "https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js";
-const JSPDF_URL = "https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js";
+const JSPDF_URL = "./assets/jspdf.umd.min.js?v=2.5.2";
 const SCRIPT_LOAD_TIMEOUT_MS = 10000;
+const PRINT_PHOTO_LOAD_TIMEOUT_MS = 15000;
+const BOARD_LIST_PAGE_SIZE = 200;
 const WEATHER_FUNCTION_NAME = "kma-weather";
 const WEATHER_STATION_ID = "494";
 const WEATHER_STATION_NAME = "세종고운 AWS";
-const WEATHER_STATION_DISTANCE_KM = 3.7;
+const WEATHER_STATION_ADDRESS = "세종특별자치시 고운동 산 25";
 const WEATHER_REQUEST_TIMEOUT_MS = 12000;
-const STORAGE_DISPLAY_LIMIT_BYTES = 1024 * 1024 * 1024;
 const ESTIMATED_PHOTO_BYTES = 450 * 1024;
+const STORAGE_DISPLAY_LIMIT_BYTES = 1024 ** 3;
 const IMAGE_MAX_WIDTH = 1280;
 const IMAGE_MAX_HEIGHT = 853;
 const IMAGE_QUALITY = 0.7;
 const PHOTO_CACHE_CONTROL_SECONDS = "31536000";
 const REALTIME_REFRESH_DEBOUNCE_MS = 250;
+const REALTIME_REFRESH_RETRY_MIN_MS = 1000;
+const REALTIME_REFRESH_RETRY_MAX_MS = 30000;
 const PRINT_PAGE_GROUP_SIZE = 2; // 사진대지 1페이지당 일차 수(2일차 = 사진 2장). 일차 수에 맞춰 페이지가 자동 증감합니다.
 // 인쇄본(PDF)은 항상 6배 = 1260x1782px. 기존과 동일한 해상도입니다.
 const PRINT_MM_SCALE_EXPORT = 6;
 const PRINT_EXPORT_JPEG_QUALITY = 0.95;
+const PRINT_POUR_DATE_KEY = "concrete-photo-board-ui:print-show-pour-date";
+const CLOUD_BOARD_READ_PENDING = "선택한 공유 대지를 확인하는 중입니다.";
+let printPourDateVisible = false;
+try { printPourDateVisible = localStorage.getItem(PRINT_POUR_DATE_KEY) === "1"; } catch { /* Use the session default. */ }
 // 화면 미리보기는 표시되는 크기에 맞춰서만 그립니다.
 // 미리보기는 CSS에서 210mm(=794 CSS px) 폭으로 표시되므로, 화소 밀도 1배 화면이면
 // 3.78배면 1:1입니다. 그보다 크게 그려봐야 화면에서 어차피 줄어들어 버려집니다.
@@ -82,7 +106,7 @@ const PRINT_PREVIEW_MIN_SCALE = 4;
 const PRINT_PREVIEW_SCALE_PER_DPR = 3.8;
 const PRINT_PREVIEW_JPEG_QUALITY = 0.86;
 // 타설부위를 타이핑하는 동안 미리보기를 계속 다시 그리지 않도록 여유를 둡니다.
-const PRINT_PREVIEW_DEBOUNCE_MS = 400;
+const PRINT_PREVIEW_EDIT_DELAY_MS = 180;
 let printMmScale = PRINT_MM_SCALE_EXPORT;
 let printTextMeasureContext = null;
 const PRINT_PAGE_WIDTH_MM = 210;
@@ -102,6 +126,7 @@ const PRINT_PHOTO_HEIGHT_MM = 80;
 const STANDARD_DOCUMENT_MIN_ZOOM = 0.75;
 const STANDARD_DOCUMENT_MAX_ZOOM = 3;
 const STANDARD_DOCUMENT_ZOOM_STEP = 0.25;
+const STANDARD_DOCUMENT_SEARCH_DELAY_MS = 120;
 const STANDARD_DOCUMENT_PAGE_WIDTH = 1488;
 const STANDARD_DOCUMENT_PAGE_HEIGHT = 2103;
 const STANDARD_DOCUMENTS = {
@@ -113,19 +138,31 @@ const STANDARD_DOCUMENTS = {
     title: "EXCS 14 20 41 : 2021 서중 콘크리트",
     pages: buildStandardDocumentPages("standards/excs-14-20-41-2021/pages", 8),
   },
+  "winterStandard-kcs": createWinterStandardDocument("KCS 14 20 40 : 2024 한중 콘크리트", "kcs-14-20-40-2024", 16),
+  "winterStandard-excs": createWinterStandardDocument("EXCS 14 20 40 : 2021 한중 콘크리트", "excs-14-20-40-2021", 9),
 };
-const STANDARD_DOCUMENT_SEARCH_INDEX = window.STANDARD_DOCUMENT_SEARCH_INDEX || {};
+const STANDARD_DOCUMENT_SEARCH_INDEX_URL = "./standards/search-index.js?v=20260703-2";
 
-function buildStandardDocumentPages(folder, pageCount) {
+function buildStandardDocumentPages(folder, pageCount, landscapePages = []) {
   return Array.from({ length: pageCount }, (_, index) => {
     const pageNumber = index + 1;
+    const landscape = landscapePages.includes(pageNumber);
     return {
       pageNumber,
       src: `${folder}/page-${String(pageNumber).padStart(2, "0")}.webp`,
-      width: STANDARD_DOCUMENT_PAGE_WIDTH,
-      height: STANDARD_DOCUMENT_PAGE_HEIGHT,
+      width: landscape ? STANDARD_DOCUMENT_PAGE_HEIGHT : STANDARD_DOCUMENT_PAGE_WIDTH,
+      height: landscape ? STANDARD_DOCUMENT_PAGE_WIDTH : STANDARD_DOCUMENT_PAGE_HEIGHT,
     };
   });
+}
+
+function createWinterStandardDocument(title, folder, pageCount, landscapePages) {
+  return {
+    title,
+    indexKey: folder,
+    indexUrl: `./standards/${folder}/search-index.js`,
+    pages: buildStandardDocumentPages(`standards/${folder}/pages`, pageCount, landscapePages),
+  };
 }
 
 function clamp(value, min, max) {
@@ -146,7 +183,8 @@ const elements = {
   standardPanel: document.getElementById("standardPanel"),
   standardDocViewer: document.getElementById("standardDocViewer"),
   standardDocTitle: document.getElementById("standardDocTitle"),
-  standardDocPageLabel: document.getElementById("standardDocPageLabel"),
+  standardDocSearchToggle: document.getElementById("standardDocSearchToggle"),
+  standardDocSearch: document.getElementById("standardDocSearch"),
   standardDocZoomOut: document.getElementById("standardDocZoomOut"),
   standardDocZoomIn: document.getElementById("standardDocZoomIn"),
   standardDocZoomLabel: document.getElementById("standardDocZoomLabel"),
@@ -157,22 +195,14 @@ const elements = {
   standardDocSearchCount: document.getElementById("standardDocSearchCount"),
   searchButton: document.getElementById("searchButton"),
   printButton: document.getElementById("printButton"),
+  nativePrintButton: document.getElementById("nativePrintButton"),
   newBoardButton: document.getElementById("newBoardButton"),
-  dayBlindButton: document.getElementById("dayBlindButton"),
   boardSearchBar: document.getElementById("boardSearchBar"),
   boardSearchInput: document.getElementById("boardSearchInput"),
   clearSearchButton: document.getElementById("clearSearchButton"),
-  boardResultToggleButton: document.getElementById("boardResultToggleButton"),
-  boardResultFilter: document.getElementById("boardResultFilter"),
-  boardResultViewButtons: Array.from(document.querySelectorAll("[data-board-result-view]")),
-  boardResultCount: document.getElementById("boardResultCount"),
-  boardResultSummary: document.getElementById("boardResultSummary"),
   weatherAuditPanel: document.getElementById("weatherAuditPanel"),
   storageMeterText: document.getElementById("storageMeterText"),
-  storageMeterBar: document.getElementById("storageMeterBar"),
-  boardListSection: document.getElementById("boardListSection"),
   mainLayout: document.querySelector(".layout"),
-  boardListExpandButton: document.getElementById("boardListExpandButton"),
   boardList: document.getElementById("boardList"),
   projectNameInput: document.getElementById("projectNameInput"),
   pourPartInput: document.getElementById("pourPartInput"),
@@ -180,8 +210,6 @@ const elements = {
   pourDateInput: document.getElementById("pourDateInput"),
   prevPourDateButton: document.getElementById("prevPourDateButton"),
   nextPourDateButton: document.getElementById("nextPourDateButton"),
-  photoSectionTitle: document.getElementById("photoSectionTitle"),
-  photoTypeTabs: document.getElementById("photoTypeTabs"),
   summaryList: document.getElementById("summaryList"),
   dayGrid: document.getElementById("dayGrid"),
   printArea: document.getElementById("printArea"),
@@ -189,6 +217,9 @@ const elements = {
   photoViewerImage: document.getElementById("photoViewerImage"),
   photoViewerClose: document.getElementById("photoViewerClose"),
   syncStatus: document.getElementById("syncStatus"),
+  liveSyncStatus: document.getElementById("liveSyncStatus"),
+  storageCleanupNotice: document.getElementById("storageCleanupNotice"),
+  retryCleanupQueue: document.getElementById("retryCleanupQueue"),
   toast: document.getElementById("toast"),
 };
 
@@ -198,16 +229,28 @@ let weatherLoadState = "idle";
 let weatherLoadError = "";
 let weatherDailyByDate = new Map();
 let weatherFetchedAt = "";
+let weatherLastCheckedAt = "";
+let weatherHasSuccessfulLoad = false;
+let weatherLoadSequence = 0;
+let weatherRequestController = null;
+let weatherRequestStartedAt = 0;
+let lastMorningRainCheck = null;
 let weatherPersistenceAvailable = false;
 let weatherPersistenceMessage = "";
 let weatherLiveWarning = "";
 let weatherMismatchFilterActive = false;
+let weatherAuditDetail = "";
+let weatherAuditMarkup = "";
 let realtimeChannel = null;
 let metaSaveTimer = null;
 let isMetaSaveInProgress = false;
 let metaSavePromise = null;
 let pendingMetaSaveOptions = null;
 let metaDraftSaveWarningShown = false;
+let previousMetaDraftSessionId = "";
+const metaDraftSessionId = createMetaDraftSessionId();
+const declinedMetaDraftRecoveries = new Set();
+const deferredMetaDraftNotices = new Set();
 let atomicPhotoRpcAvailable = null;
 let atomicDeleteMarkRpcAvailable = null;
 let atomicDeletePurgeRpcAvailable = null;
@@ -220,11 +263,15 @@ const pendingBoardSettingsContexts = new Set();
 let deletedBoardCleanupPromise = null;
 const deletedBoardCleanupRetryAt = new Map();
 let lastSyncedMeta = { projectName: "", pourPart: "", pourDate: "", updatedAt: "" };
+const localBoardBaseValues = new Map();
+const unresolvedLocalBoardWrites = new Set();
+let localBoardRevisionConnection = null;
 let boardList = [];
+let boardListUnavailable = false;
+let initialCloudListLoading = false;
+let cloudBoardListRequest = 0;
+let appliedCloudBoardListRequest = 0;
 let boardSearchQuery = "";
-let isBoardResultPanelOpen = loadBoardResultPanelOpen();
-let boardResultViewMode = loadBoardResultViewMode();
-let boardResultSelectedGroup = null;
 let boardListRenderFrame = 0;
 let isBoardSearchComposing = false;
 let isPourPartComposing = false;
@@ -237,28 +284,56 @@ let pendingRealtimeRefresh = false;
 let pendingRealtimeCurrentBoardRefresh = false;
 let pendingRealtimeListRefresh = false;
 let realtimeRefreshTimer = null;
+let realtimeRefreshRetryDelay = 0;
 let isRealtimeRefreshInProgress = false;
 let activePhotoMutationCount = 0;
+let isSeasonNavigationPending = false;
 let printLockedControlStates = [];
+let nativePrintPages = null;
 let boardLoadToken = 0;
+let currentCloudRead = null;
+let currentCloudBoardDateIssue = null;
+let isCreatingBoard = false;
+let pendingCloudBoardDraft = null;
+let cloudBoardLoadSequence = 0;
 let entryLoadSequence = 0;
+let photoMutationSequence = 0;
 let printPreviewRenderToken = 0;
 let printPreviewTimer = null;
+let scheduledPrintPreviewSignature = "";
+const activePrintPreviewSignatures = new Map();
 let isPrintPreviewNearViewport = false;
-let printPreviewVisibilityFrame = 0;
 let activePhotoType = DEFAULT_PHOTO_TYPE;
-let pasteTargetDay = null;
+let pasteTarget = null;
+const summerDayWorkspace = createDayWorkspace(elements.summaryList, elements.dayGrid, clearPasteTarget);
+let renderedSummerSummary = [];
 let lastPhotoViewerTrigger = null;
+let lastStandardDocumentTrigger = null;
 let printImageCache = {
   signature: "",
   images: [],
 };
+const photoAvailability = new Map();
+const unsavedStorageCleanupPaths = new Set();
+let displayedPrintBoardKey = "";
+let displayedPrintPhotoType = "";
+let displayedPrintPourDate = "";
+let displayedPrintSignature = "";
+let displayedPrintImages = null;
 let isAdminMode = loadAdminMode();
 let activeStandardDocumentKey = "";
 let activeStandardDocumentPage = 1;
 let standardDocumentZoom = 1;
 let standardDocumentSearchMatches = [];
+const standardDocumentSearchLoads = new Map();
+const unavailableStandardDocumentIndexes = new Set();
+const normalizedStandardDocumentPages = new WeakMap();
+const standardDocumentCovers = new Map();
+let isInitializing = false;
 let standardDocumentScrollFrame = 0;
+let standardDocumentSearchTimer = null;
+let standardDocumentSearchRequest = 0;
+let lastStandardZoomAt = -Infinity;
 
 let state = {
   shareCode: "",
@@ -272,36 +347,97 @@ let state = {
   settings: createDefaultBoardSettings(),
 };
 
-document.addEventListener("DOMContentLoaded", init);
-
-async function init() {
-  state.shareCode = ensureShareCode();
-  bindEvents();
-  setupPrintPreviewVisibility();
-  cleanupLegacyPreferences();
-  applyAdminModeUi();
-  setSyncStatus("저장소를 확인하는 중입니다.");
-
-  if (canUseCloud()) {
-    await setupCloudMode();
-  } else {
-    if (state.shareCode) {
-      loadLocalBoard();
-    } else {
-      resetCurrentBoard();
-    }
-    await loadBoardList();
-    setSyncStatus("현재 브라우저에만 저장됩니다. 공유 저장소 연결을 확인해 주세요.");
-  }
-
-  renderAll();
-  loadWeatherData().catch(() => {});
-
-  // 현장 통신이 약할 수 있어, PDF 생성용 라이브러리를 미리 받아둔다. (실패해도 무시)
-  ensureJsPdf().catch(() => {});
+if (document.documentElement.dataset.season !== "hanjung") {
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init, { once: true });
+  else void init();
 }
 
-function bindEvents() {
+async function init() {
+  restoreWorkspaceListView("seojung");
+  const initialInventory = prepareWorkspaceInventory("seojung");
+  isInitializing = true;
+  state.shareCode = ensureShareCode();
+  elements.mainLayout?.setAttribute("inert", "");
+  setOutputButtonsDisabled(true);
+  cleanupLegacyPreferences();
+  applyAdminModeUi();
+  loadWeatherData().catch(console.error);
+
+  const enableWorkspace = () => {
+    if (!isInitializing) return;
+    bindEvents(initialInventory);
+    setupPrintPreviewVisibility();
+    elements.mainLayout?.removeAttribute("inert");
+    setOutputButtonsDisabled(false);
+    if (!initialCloudListLoading) elements.boardList.removeAttribute("aria-busy");
+    isInitializing = false;
+    renderAll();
+    if (takeWorkspaceNewBoardRequest("seojung")) elements.pourPartInput.focus();
+  };
+  try {
+    if (canUseCloud()) {
+      await setupCloudMode(enableWorkspace);
+    } else {
+      clearBoardUrlParam();
+      await recoverLocalBoardWritesAtStartup();
+      let missingLocalBoard = false;
+      if (state.shareCode) missingLocalBoard = await loadLocalBoard() === false;
+      else resetCurrentBoard();
+      await loadBoardList();
+      setSyncStatus(missingLocalBoard
+        ? "이 브라우저에서 링크의 대지를 찾지 못했습니다. 기록이 저장된 브라우저나 공유 연결을 확인해 주세요."
+        : "현재 브라우저에만 저장됩니다. 공유 저장소 연결을 확인해 주세요.");
+    }
+  } catch (error) {
+    console.error(error);
+    setSyncStatus("저장소를 읽지 못했습니다. 연결을 확인하고 새로고침해 주세요.");
+  } finally {
+    enableWorkspace();
+  }
+
+  // 초기 화면이 표시된 뒤 미리 받아 두면 약한 연결에서도 첫 PDF 출력의 대기를 줄일 수 있습니다.
+  const preloadPdf = () => ensureJsPdf().catch(() => {});
+  if (window.requestIdleCallback) window.requestIdleCallback(preloadPdf, { timeout: 2500 });
+  else window.setTimeout(preloadPdf, 500);
+}
+
+function bindEvents(initialInventory) {
+  bindPrintPourDateToggle(elements.printArea);
+  bindWorkspaceLibrary("seojung", renderBoardList, () => {
+    if (isNewBoardDraft() && !elements.pourPartInput.value.trim()) {
+      elements.pourPartInput.focus();
+      showToast("타설부위를 입력한 뒤 사진대지를 추가해 주세요.");
+    } else void createNewBoard();
+  }, handleSeasonNavigation, initialInventory);
+  elements.retryCleanupQueue?.addEventListener("click", () => {
+    const saved = savePendingStorageCleanupPaths();
+    showToast(saved ? "이 브라우저에 서버 파일 정리 목록을 저장했습니다." : "정리 목록을 저장하지 못했습니다. 브라우저 저장공간을 확인해 주세요.");
+  });
+  window.addEventListener("beforeunload", (event) => {
+    if (!unsavedStorageCleanupPaths.size) return;
+    event.preventDefault();
+    event.returnValue = true;
+  });
+  window.addEventListener("beforeprint", guardNativePrint);
+  window.addEventListener("afterprint", () => document.body.classList.remove("print-blocked"));
+  for (const eventName of ["load", "error"]) {
+    const onPhotoResult = (event) => {
+      const image = event.target;
+      if (!image.isConnected || !image.matches?.(".photo-preview img, .day-thumbnail-img")) return;
+      const available = eventName === "load" && image.naturalWidth > 0;
+      const src = image.getAttribute("src");
+      const wasUnavailable = photoAvailability.get(src) === false;
+      const changed = recordPhotoAvailability(src, available);
+      const card = image.closest(".day-card");
+      if (card) syncPhotoCardAvailability(card);
+      if (changed && (wasUnavailable || !available)) {
+        refreshPhotoAvailabilityDisplay();
+        renderPrintArea();
+      }
+    };
+    elements.dayGrid.addEventListener(eventName, onPhotoResult, true);
+    elements.summaryList.addEventListener(eventName, onPhotoResult, true);
+  }
   elements.standardButton.addEventListener("click", toggleStandardPanel);
   elements.standardPanel.addEventListener("click", handleStandardPanelClick);
   elements.searchButton.addEventListener("click", toggleBoardSearch);
@@ -322,6 +458,7 @@ function bindEvents() {
   });
   elements.boardSearchInput.addEventListener("change", handleBoardSearchInput);
   elements.boardSearchInput.addEventListener("keydown", (event) => {
+    if (isBoardSearchComposing || event.isComposing) return;
     if (event.key === "Escape") {
       clearBoardSearch();
       return;
@@ -334,31 +471,25 @@ function bindEvents() {
     window.setTimeout(handleBoardSearchInput, 0);
   });
   elements.clearSearchButton.addEventListener("click", clearBoardSearch);
-  elements.boardResultToggleButton?.addEventListener("click", toggleBoardResultPanel);
-  elements.boardResultFilter?.addEventListener("click", handleBoardResultFilterClick);
   elements.weatherAuditPanel?.addEventListener("click", handleWeatherAuditClick);
-  elements.boardListExpandButton?.addEventListener("click", toggleBoardListExpanded);
-  elements.printButton.addEventListener("click", handlePrint);
-  elements.newBoardButton.addEventListener("click", createNewBoard);
-  elements.dayBlindButton?.addEventListener("click", toggleDaySlotBlindMode);
+  for (const button of [elements.printButton, elements.nativePrintButton]) {
+    button?.addEventListener("pointerdown", (event) => {
+      // 출력 요청에서 정보 저장과 확인을 한 번만 처리합니다.
+      if (event.button === 0 && isMetaInputFocused()) event.preventDefault();
+    });
+  }
+  elements.printButton.addEventListener("click", () => handlePrint());
+  elements.nativePrintButton?.addEventListener("click", () => handlePrint("print"));
+  document.getElementById("kakaoPdfBackupButton")?.addEventListener("click", downloadKakaoLocalBoard);
   elements.prevPourDateButton.addEventListener("click", () => shiftPourDate(-1));
   elements.nextPourDateButton.addEventListener("click", () => shiftPourDate(1));
-  elements.photoTypeTabs?.addEventListener("click", (event) => {
-    const button = event.target.closest("[data-photo-type]");
-    if (!button) return;
-    setActivePhotoType(button.dataset.photoType);
-  });
   window.addEventListener("popstate", () => {
     syncUrlToCurrentBoard();
   });
-  elements.summaryList.addEventListener("click", (event) => {
-    const button = event.target.closest("[data-summary-day]");
-    if (!button) return;
-
-    const card = elements.dayGrid.querySelector(`[data-day-card="${button.dataset.summaryDay}"]`);
-    if (card) {
-      card.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
+  summerDayWorkspace.bind();
+  elements.summaryList.addEventListener("click", event => {
+    const button = event.target.closest("[data-remove-day]");
+    if (button && isAdminMode) void removeDaySlot(Number(button.dataset.removeDay));
   });
   elements.boardList.addEventListener("click", (event) => {
     const deleteButton = event.target.closest("[data-delete-board-code]");
@@ -376,14 +507,20 @@ function bindEvents() {
   [elements.projectNameInput, elements.pourPartInput, elements.pourDateInput].forEach((input) => {
     input.addEventListener("input", () => {
       if (input === elements.pourPartInput && (isPourPartComposing || suppressPourPartCommitSave)) return;
+      if (input === elements.pourDateInput && !isValidDateKey(input.value)) {
+        window.clearTimeout(metaSaveTimer);
+        metaSaveTimer = null;
+        return;
+      }
       handleMetaInputChange(input);
     });
     input.addEventListener("change", () => {
-      // textarea는 input에서 자동저장 예약, blur에서 확정하므로 change 저장은 중복입니다.
-      if (input === elements.pourPartInput) return;
+      // 텍스트 입력은 자동저장을 예약하고 blur에서 확정합니다.
+      if (input !== elements.pourDateInput || !isValidDateKey(input.value)) return;
       flushMetaSave();
     });
     input.addEventListener("blur", (event) => {
+      if (event.relatedTarget?.closest(".confirm-overlay")) return;
       if (input === elements.pourPartInput && suppressPourPartCommitSave) return;
       if (input === elements.pourPartInput && event.relatedTarget === elements.pourPartLineBreakButton) {
         deferPourPartSaveFromLineBreakFocus = true;
@@ -481,20 +618,13 @@ function bindEvents() {
       return;
     }
 
-    const renameButton = event.target.closest("[data-rename-day]");
-    if (renameButton) {
-      await renameDaySlot(Number(renameButton.dataset.renameDay));
-      return;
-    }
-
-    const removeButton = event.target.closest("[data-remove-day]");
-    if (removeButton) {
-      await removePhotoSlot(removeButton.dataset.removeType || PHOTO_TYPES.CURING, Number(removeButton.dataset.removeDay));
-      return;
-    }
-
     const deleteButton = event.target.closest("[data-delete-day]");
-    if (!deleteButton) return;
+    const removeSlot = event.target.closest(".upload-row [data-remove-day]");
+    if (removeSlot && isAdminMode) {
+      await removeDaySlot(Number(removeSlot.dataset.removeDay));
+      return;
+    }
+    if (!deleteButton || !isAdminMode) return;
 
     const day = Number(deleteButton.dataset.deleteDay);
     await deletePhoto(normalizePhotoType(deleteButton.dataset.deleteType), day);
@@ -503,32 +633,110 @@ function bindEvents() {
   elements.photoViewerClose.addEventListener("click", closePhotoViewer);
   elements.photoViewer.addEventListener("pointerdown", closePhotoViewerOnBackdrop);
   elements.photoViewer.addEventListener("click", closePhotoViewerOnBackdrop);
-  elements.standardDocClose.addEventListener("click", closeStandardDocumentViewer);
-  elements.standardDocZoomOut.addEventListener("click", () => adjustStandardDocumentZoom(-STANDARD_DOCUMENT_ZOOM_STEP));
-  elements.standardDocZoomIn.addEventListener("click", () => adjustStandardDocumentZoom(STANDARD_DOCUMENT_ZOOM_STEP));
-  elements.standardDocSearchInput.addEventListener("input", handleStandardDocumentSearchInput);
-  elements.standardDocSearchInput.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter") return;
-    event.preventDefault();
-    moveToStandardDocumentSearchMatch(event.shiftKey ? -1 : 1);
-  });
-  elements.standardDocStage.addEventListener("scroll", handleStandardDocumentScroll, { passive: true });
+  bindStandardDocumentViewer();
   document.addEventListener("keydown", handleGlobalKeydown);
   document.addEventListener("paste", handleClipboardPaste);
 }
 
+function bindStandardDocumentViewer() {
+  elements.standardDocSearchToggle.addEventListener("click", () => setStandardDocumentSearchOpen(elements.standardDocSearch.hidden));
+  elements.standardDocClose.addEventListener("click", closeStandardDocumentViewer);
+  elements.standardDocZoomOut.addEventListener("click", () => adjustStandardDocumentZoom(-STANDARD_DOCUMENT_ZOOM_STEP));
+  elements.standardDocZoomIn.addEventListener("click", () => adjustStandardDocumentZoom(STANDARD_DOCUMENT_ZOOM_STEP));
+  elements.standardDocSearchInput.addEventListener("input", event => {
+    if (!event.isComposing) queueStandardDocumentSearch();
+  });
+  elements.standardDocSearchInput.addEventListener("compositionstart", cancelStandardDocumentSearch);
+  elements.standardDocSearchInput.addEventListener("compositionend", queueStandardDocumentSearch);
+  elements.standardDocSearchInput.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.isComposing) return;
+    event.preventDefault();
+    if (standardDocumentSearchTimer !== null) {
+      cancelStandardDocumentSearch();
+      void handleStandardDocumentSearchInput();
+      return;
+    }
+    const indexUrl = getActiveStandardDocument()?.indexUrl || STANDARD_DOCUMENT_SEARCH_INDEX_URL;
+    if (standardDocumentSearchLoads.has(indexUrl)) return;
+    if (!getStandardDocumentIndex(activeStandardDocumentKey) &&
+        normalizeStandardDocumentSearchText(elements.standardDocSearchInput.value)) {
+      void handleStandardDocumentSearchInput();
+      return;
+    }
+    moveToStandardDocumentSearchMatch(event.shiftKey ? -1 : 1);
+  });
+  elements.standardDocStage.addEventListener("scroll", handleStandardDocumentScroll, { passive: true });
+  elements.standardDocStage.addEventListener("wheel", event => {
+    if (!event.ctrlKey || !event.deltaY) return;
+    event.preventDefault();
+    const now = performance.now();
+    if (now - lastStandardZoomAt < 70) return;
+    lastStandardZoomAt = now;
+    adjustStandardDocumentZoom(Math.sign(-event.deltaY) * STANDARD_DOCUMENT_ZOOM_STEP, event);
+  }, { passive: false });
+}
+
+function setStandardDocumentSearchOpen(open) {
+  elements.standardDocSearch.hidden = !open;
+  elements.standardDocSearchToggle.setAttribute("aria-expanded", String(open));
+  if (!open) {
+    resetStandardDocumentSearch();
+    return;
+  }
+  elements.standardDocSearchInput.focus({ preventScroll: true });
+}
+
 function setPasteTarget(day) {
-  if (!day) return;
-  pasteTargetDay = day;
-  elements.dayGrid.querySelectorAll(".empty-photo.paste-armed").forEach((el) => {
+  const slot = day && elements.dayGrid.querySelector(`[data-paste-day="${day}"]`);
+  if (!slot || !state.shareCode || (dbClient && !state.boardId)) return;
+  if (showCloudReadBlock()) return;
+  clearPasteTarget();
+  pasteTarget = { day, shareCode: state.shareCode, boardId: state.boardId, loadToken: boardLoadToken };
+  slot.classList.add("paste-armed");
+}
+
+function clearPasteTarget() {
+  pasteTarget = null;
+  elements.dayGrid?.querySelectorAll?.(".empty-photo.paste-armed").forEach((el) => {
     el.classList.remove("paste-armed");
   });
-  const slot = elements.dayGrid.querySelector(`[data-paste-day="${day}"]`);
-  if (slot) slot.classList.add("paste-armed");
+}
+
+function getCurrentPasteSlot() {
+  if (!pasteTarget || pasteTarget.shareCode !== state.shareCode ||
+      pasteTarget.boardId !== state.boardId || pasteTarget.loadToken !== boardLoadToken) return null;
+  return elements.dayGrid.querySelector(`[data-paste-day="${pasteTarget.day}"]`);
+}
+
+function getCurrentBoardActionBlockReason() {
+  const cloudReason = getCurrentCloudReadBlockReason();
+  if (cloudReason || dbClient || !state.shareCode) return cloudReason;
+  if (unresolvedLocalBoardWrites.has(state.shareCode)) {
+    return "이전 저장과 현재 대지 기록이 달라 확인이 필요합니다. 대지를 다시 열어 확인해 주세요.";
+  }
+  try {
+    return isLocalBoardUnchanged() ? "" : "다른 창에서 이 대지가 바뀌었습니다. 대지를 다시 열어 최신 기록을 확인해 주세요.";
+  } catch {
+    return "이 브라우저의 저장 기록을 확인하지 못했습니다. 대지를 다시 열어 주세요.";
+  }
+}
+
+function showCurrentBoardActionBlock() {
+  const reason = getCurrentBoardActionBlockReason();
+  if (!reason) return false;
+  if (reason !== CLOUD_BOARD_READ_PENDING) showToast(reason);
+  return true;
+}
+
+function showCloudReadBlock() {
+  const reason = getCurrentCloudReadBlockReason();
+  if (!reason) return false;
+  if (reason !== CLOUD_BOARD_READ_PENDING) showToast(reason);
+  return true;
 }
 
 async function handleClipboardPaste(event) {
-  if (event.target?.closest?.("input, textarea, [contenteditable='true']")) return;
+  if (isViewerOpen() || event.target?.closest?.("input, textarea, [contenteditable='true'], .confirm-overlay")) return;
   const items = event.clipboardData && event.clipboardData.items;
   if (!items) return;
 
@@ -542,8 +750,10 @@ async function handleClipboardPaste(event) {
   if (!file) return;
 
   event.preventDefault();
+  if (showCloudReadBlock()) return;
 
-  if (!pasteTargetDay) {
+  if (!getCurrentPasteSlot()) {
+    clearPasteTarget();
     showToast("먼저 사진을 넣을 일차 칸을 한 번 눌러 선택해 주세요.");
     return;
   }
@@ -552,13 +762,14 @@ async function handleClipboardPaste(event) {
     return;
   }
 
-  const day = pasteTargetDay;
+  const target = pasteTarget;
+  const day = target.day;
   const photoType = activePhotoType;
   const pastedFile = normalizePastedImageName(file, day, photoType);
 
   const ok = await handlePhotoUpload(photoType, day, pastedFile);
   if (ok) {
-    pasteTargetDay = null;
+    if (pasteTarget === target) clearPasteTarget();
     await loadBoardList();
     renderAll();
     await flushPendingRealtimeRefresh();
@@ -581,6 +792,35 @@ function toggleStandardPanel() {
   const willOpen = elements.standardPanel.hidden;
   elements.standardPanel.hidden = !willOpen;
   elements.standardButton.setAttribute("aria-expanded", String(willOpen));
+  if (willOpen) syncStandardPanelSeason();
+}
+
+function syncStandardPanelSeason() {
+  const season = workspaceFolder.season || document.documentElement.dataset.season;
+  elements.standardPanel.setAttribute("aria-label", `${workspaceSeasonNames[season]} 콘크리트 시방서 요약`);
+  for (const section of elements.standardPanel.querySelectorAll("[data-standard-season]")) {
+    section.hidden = section.dataset.standardSeason !== season;
+  }
+  if (!elements.standardPanel.hidden) {
+    const visibleDocuments = new Set([...elements.standardPanel
+      .querySelectorAll("[data-standard-season]:not([hidden]) [data-standard-doc]")].map(button => button.dataset.standardDoc));
+    for (const key of standardDocumentCovers.keys()) {
+      if (!visibleDocuments.has(key)) standardDocumentCovers.delete(key);
+    }
+    for (const key of visibleDocuments) getStandardDocumentCover(key, "low");
+  }
+}
+
+function getStandardDocumentCover(key, priority) {
+  const cached = standardDocumentCovers.get(key);
+  if (cached && !cached.hasAttribute("data-load-failed")) {
+    if (priority === "high") cached.fetchPriority = priority;
+    return cached;
+  }
+  const documentConfig = STANDARD_DOCUMENTS[key];
+  const image = createStandardDocumentImage(documentConfig, documentConfig.pages[0], priority);
+  standardDocumentCovers.set(key, image);
+  return image;
 }
 
 function handleStandardPanelClick(event) {
@@ -608,12 +848,11 @@ function openShortcutGuide() {
 function handleGlobalKeydown(event) {
   if (
     (event.ctrlKey || event.metaKey) &&
-    String(event.key || "").toLowerCase() === "p" &&
-    elements.photoViewer.hidden &&
-    elements.standardDocViewer.hidden
+    String(event.key || "").toLowerCase() === "p"
   ) {
+    if (event.defaultPrevented) return;
     event.preventDefault();
-    handlePrint().catch(console.error);
+    if (!event.repeat) handlePrint("print").catch(console.error);
     return;
   }
 
@@ -627,27 +866,62 @@ function handleGlobalKeydown(event) {
     return;
   }
 
+  handleStandardDocumentKeydown(event);
+}
+
+function handleStandardDocumentKeydown(event) {
   if (elements.standardDocViewer.hidden) return;
 
   if (event.key === "Escape") {
+    event.preventDefault();
+    if (elements.standardDocSearch.contains(event.target)) {
+      setStandardDocumentSearchOpen(false);
+      elements.standardDocSearchToggle.focus({ preventScroll: true });
+      return;
+    }
     closeStandardDocumentViewer();
     return;
   }
 
+  if (event.key === "Tab") {
+    trapDialogFocus(elements.standardDocViewer, event);
+    return;
+  }
+  const shortcut = event.ctrlKey || event.metaKey;
+  if (shortcut && event.key.toLowerCase() === "f") {
+    event.preventDefault();
+    setStandardDocumentSearchOpen(true);
+    return;
+  }
+  if (!shortcut && (/^(INPUT|TEXTAREA|SELECT)$/i.test(event.target?.tagName || "") || event.target?.isContentEditable)) return;
+
+  if (shortcut && event.key === "0") {
+    event.preventDefault();
+    adjustStandardDocumentZoom(1 - standardDocumentZoom);
+    return;
+  }
+
   if (event.key === "+" || event.key === "=") {
+    event.preventDefault();
     adjustStandardDocumentZoom(STANDARD_DOCUMENT_ZOOM_STEP);
     return;
   }
 
   if (event.key === "-") {
+    event.preventDefault();
     adjustStandardDocumentZoom(-STANDARD_DOCUMENT_ZOOM_STEP);
   }
+}
+
+function isViewerOpen() {
+  return elements.photoViewer?.hidden === false || elements.standardDocViewer?.hidden === false;
 }
 
 function trapDialogFocus(container, event) {
   const focusable = Array.from(
     container.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')
-  ).filter((element) => !element.hidden && element.getAttribute("aria-hidden") !== "true");
+  ).filter((element) => element.tabIndex >= 0 && element.getClientRects().length > 0 &&
+    !element.closest('[inert], [aria-hidden="true"]'));
   if (!focusable.length) {
     event.preventDefault();
     container.focus();
@@ -655,10 +929,12 @@ function trapDialogFocus(container, event) {
   }
   const first = focusable[0];
   const last = focusable[focusable.length - 1];
-  if (event.shiftKey && document.activeElement === first) {
+  const active = document.activeElement;
+  const outside = !focusable.includes(active);
+  if (event.shiftKey && (active === first || outside)) {
     event.preventDefault();
     last.focus();
-  } else if (!event.shiftKey && document.activeElement === last) {
+  } else if (!event.shiftKey && (active === last || outside)) {
     event.preventDefault();
     first.focus();
   }
@@ -668,26 +944,35 @@ function openStandardDocumentViewer(documentKey) {
   const documentConfig = STANDARD_DOCUMENTS[documentKey];
   if (!documentConfig) return;
 
+  lastStandardDocumentTrigger = document.activeElement;
   activeStandardDocumentKey = documentKey;
   activeStandardDocumentPage = 1;
   standardDocumentZoom = 1;
-  resetStandardDocumentSearch();
+  lastStandardZoomAt = -Infinity;
+  setStandardDocumentSearchOpen(false);
   elements.standardDocViewer.hidden = false;
   document.body.classList.add("viewer-open");
-  renderStandardDocumentPage({ resetScroll: true });
+  elements.standardDocTitle.textContent = documentConfig.title;
+  elements.standardDocTitle.title = documentConfig.title;
+  renderStandardDocumentPages(documentConfig);
+  renderStandardDocumentZoom();
+  elements.standardDocStage.scrollTo(0, 0);
   elements.standardDocClose.focus({ preventScroll: true });
 }
 
 function closeStandardDocumentViewer() {
+  const wasOpen = !elements.standardDocViewer.hidden;
   elements.standardDocViewer.hidden = true;
-  elements.standardDocPages.replaceChildren();
-  elements.standardDocPages.removeAttribute("data-document-key");
   activeStandardDocumentKey = "";
   resetStandardDocumentSearch();
   document.body.classList.remove("viewer-open");
+  if (wasOpen && lastStandardDocumentTrigger?.isConnected) {
+    lastStandardDocumentTrigger.focus?.({ preventScroll: true });
+  }
+  lastStandardDocumentTrigger = null;
 }
 
-function adjustStandardDocumentZoom(delta) {
+function adjustStandardDocumentZoom(delta, event = null) {
   const nextZoom = clamp(
     Math.round((standardDocumentZoom + delta) / STANDARD_DOCUMENT_ZOOM_STEP) * STANDARD_DOCUMENT_ZOOM_STEP,
     STANDARD_DOCUMENT_MIN_ZOOM,
@@ -695,31 +980,25 @@ function adjustStandardDocumentZoom(delta) {
   );
 
   if (nextZoom === standardDocumentZoom) return;
+  const stage = elements.standardDocStage;
+  const bounds = stage.getBoundingClientRect();
+  const x = event ? event.clientX : bounds.left + stage.clientWidth / 2;
+  const y = event ? event.clientY : bounds.top + stage.clientHeight / 2;
+  const page = Array.from(elements.standardDocPages.children).find(node => node.getBoundingClientRect().bottom >= y)
+    || elements.standardDocPages.lastElementChild;
+  const before = page?.getBoundingClientRect();
   standardDocumentZoom = nextZoom;
   renderStandardDocumentZoom();
-}
-
-function renderStandardDocumentPage({ resetScroll = false, scrollToPage = false } = {}) {
-  const documentConfig = getActiveStandardDocument();
-  if (!documentConfig) return;
-
-  activeStandardDocumentPage = clamp(activeStandardDocumentPage, 1, documentConfig.pages.length);
-  renderStandardDocumentPages(documentConfig);
-  updateStandardDocumentStatus();
-  renderStandardDocumentZoom();
-  renderStandardDocumentSearchState();
-  preloadStandardDocumentPage(documentConfig.pages[activeStandardDocumentPage]);
-  preloadStandardDocumentPage(documentConfig.pages[activeStandardDocumentPage - 2]);
-
-  if (resetScroll || scrollToPage) {
-    requestAnimationFrame(() => {
-      scrollStandardDocumentPageIntoView(activeStandardDocumentPage, { behavior: "auto" });
-    });
+  if (before?.width > 0 && before?.height > 0) {
+    const after = page.getBoundingClientRect();
+    stage.scrollLeft += after.left - x + after.width * (x - before.left) / before.width;
+    stage.scrollTop += after.top - y + after.height * (y - before.top) / before.height;
   }
 }
 
 function renderStandardDocumentPages(documentConfig) {
-  if (elements.standardDocPages.dataset.documentKey === activeStandardDocumentKey) return;
+  if (elements.standardDocPages.dataset.documentKey === activeStandardDocumentKey &&
+      !elements.standardDocPages.querySelector("[data-load-failed]")) return;
 
   const fragment = document.createDocumentFragment();
   documentConfig.pages.forEach((page) => {
@@ -727,18 +1006,9 @@ function renderStandardDocumentPages(documentConfig) {
     figure.className = "standard-doc-page";
     figure.dataset.standardPage = String(page.pageNumber);
 
-    const image = document.createElement("img");
-    image.className = "standard-doc-page-image";
-    image.src = page.src;
-    image.alt = `${documentConfig.title} ${page.pageNumber}쪽`;
-    image.width = page.width;
-    image.height = page.height;
-    image.loading = page.pageNumber <= 2 ? "eager" : "lazy";
-    image.decoding = "async";
-    image.draggable = false;
-    image.addEventListener("error", () => {
-      showToast("전문 이미지를 불러오지 못했습니다.");
-    });
+    const image = page.pageNumber === 1
+      ? getStandardDocumentCover(activeStandardDocumentKey, "high")
+      : createStandardDocumentImage(documentConfig, page, "auto");
 
     figure.appendChild(image);
     const highlightLayer = document.createElement("div");
@@ -752,30 +1022,36 @@ function renderStandardDocumentPages(documentConfig) {
   renderStandardDocumentSearchHighlights();
 }
 
-function updateStandardDocumentStatus() {
-  const documentConfig = getActiveStandardDocument();
-  if (!documentConfig) return;
-
-  elements.standardDocTitle.textContent = documentConfig.title;
-  elements.standardDocPageLabel.textContent = `${activeStandardDocumentPage} / ${documentConfig.pages.length}쪽`;
+function createStandardDocumentImage(documentConfig, page, priority) {
+  const image = document.createElement("img");
+  image.className = "standard-doc-page-image";
+  image.alt = `${documentConfig.title} ${page.pageNumber}쪽`;
+  image.width = page.width;
+  image.height = page.height;
+  image.loading = page.pageNumber === 1 ? "eager" : "lazy";
+  image.fetchPriority = priority;
+  image.decoding = "async";
+  image.draggable = false;
+  image.addEventListener("error", () => {
+    image.dataset.loadFailed = "";
+    if (image.isConnected && !elements.standardDocViewer.hidden) {
+      showToast("전문 이미지를 불러오지 못했습니다.");
+    }
+  });
+  image.src = page.src;
+  return image;
 }
 
 function renderStandardDocumentZoom() {
   elements.standardDocZoomLabel.textContent = `${Math.round(standardDocumentZoom * 100)}%`;
   elements.standardDocZoomOut.disabled = standardDocumentZoom <= STANDARD_DOCUMENT_MIN_ZOOM;
   elements.standardDocZoomIn.disabled = standardDocumentZoom >= STANDARD_DOCUMENT_MAX_ZOOM;
-  const imageWidth = standardDocumentZoom === 1 ? "min(100%, 1040px)" : `${Math.round(100 * standardDocumentZoom)}%`;
+  const imageWidth = `min(${Math.round(100 * standardDocumentZoom)}%, ${Math.round(1040 * standardDocumentZoom)}px)`;
   elements.standardDocPages.style.setProperty("--standard-doc-image-width", imageWidth);
 }
 
 function getActiveStandardDocument() {
   return STANDARD_DOCUMENTS[activeStandardDocumentKey] || null;
-}
-
-function preloadStandardDocumentPage(page) {
-  if (!page) return;
-  const image = new Image();
-  image.src = page.src;
 }
 
 function scrollStandardDocumentPageIntoView(pageNumber, { behavior = "smooth" } = {}) {
@@ -791,11 +1067,11 @@ function scrollStandardDocumentPageIntoView(pageNumber, { behavior = "smooth" } 
 }
 
 function handleStandardDocumentScroll() {
-  if (elements.standardDocViewer.hidden || standardDocumentScrollFrame) return;
+  if (elements.standardDocViewer.hidden || !standardDocumentSearchMatches.length || standardDocumentScrollFrame) return;
 
   standardDocumentScrollFrame = requestAnimationFrame(() => {
     standardDocumentScrollFrame = 0;
-    syncStandardDocumentPageFromScroll();
+    if (standardDocumentSearchMatches.length) syncStandardDocumentPageFromScroll();
   });
 }
 
@@ -823,11 +1099,11 @@ function syncStandardDocumentPageFromScroll() {
 
   if (currentPage === activeStandardDocumentPage) return;
   activeStandardDocumentPage = clamp(currentPage, 1, documentConfig.pages.length);
-  updateStandardDocumentStatus();
   renderStandardDocumentSearchState();
 }
 
 function resetStandardDocumentSearch() {
+  cancelStandardDocumentSearch();
   standardDocumentSearchMatches = [];
   if (elements.standardDocSearchInput) {
     elements.standardDocSearchInput.value = "";
@@ -836,9 +1112,55 @@ function resetStandardDocumentSearch() {
   renderStandardDocumentSearchState();
 }
 
-function handleStandardDocumentSearchInput() {
+function cancelStandardDocumentSearch() {
+  clearTimeout(standardDocumentSearchTimer);
+  standardDocumentSearchTimer = null;
+  standardDocumentSearchRequest += 1;
+}
+
+function queueStandardDocumentSearch() {
+  cancelStandardDocumentSearch();
+  if (!normalizeStandardDocumentSearchText(elements.standardDocSearchInput.value)) {
+    void handleStandardDocumentSearchInput();
+    return;
+  }
+  standardDocumentSearchTimer = setTimeout(() => {
+    standardDocumentSearchTimer = null;
+    void handleStandardDocumentSearchInput();
+  }, STANDARD_DOCUMENT_SEARCH_DELAY_MS);
+}
+
+async function handleStandardDocumentSearchInput() {
+  const request = ++standardDocumentSearchRequest;
   const query = elements.standardDocSearchInput.value;
-  standardDocumentSearchMatches = findStandardDocumentSearchMatches(activeStandardDocumentKey, query);
+  const documentKey = activeStandardDocumentKey;
+  const config = getActiveStandardDocument();
+  const indexUrl = config?.indexUrl || STANDARD_DOCUMENT_SEARCH_INDEX_URL;
+  if (config && normalizeStandardDocumentSearchText(query) && !getStandardDocumentIndex(documentKey)) {
+    if (!standardDocumentSearchLoads.has(indexUrl)) {
+      unavailableStandardDocumentIndexes.delete(documentKey);
+      const load = loadScript(indexUrl)
+        .then(() => {
+          if (!getStandardDocumentIndex(documentKey)) {
+            document.querySelector(`script[src="${indexUrl}"]`)?.remove();
+            throw new Error("Standard document search index unavailable.");
+          }
+        })
+        .finally(() => { standardDocumentSearchLoads.delete(indexUrl); });
+      standardDocumentSearchLoads.set(indexUrl, load);
+    }
+    renderStandardDocumentSearchState();
+    try {
+      await standardDocumentSearchLoads.get(indexUrl);
+    } catch {
+      unavailableStandardDocumentIndexes.add(documentKey);
+    }
+    if (request !== standardDocumentSearchRequest || elements.standardDocViewer.hidden ||
+        elements.standardDocSearch.hidden || activeStandardDocumentKey !== documentKey ||
+        elements.standardDocSearchInput.value !== query) return;
+  }
+  if (normalizeStandardDocumentSearchText(query)) syncStandardDocumentPageFromScroll();
+  standardDocumentSearchMatches = findStandardDocumentSearchMatches(documentKey, query);
   renderStandardDocumentSearchHighlights();
   renderStandardDocumentSearchState();
 
@@ -847,17 +1169,21 @@ function handleStandardDocumentSearchInput() {
       standardDocumentSearchMatches.find((match) => match.page >= activeStandardDocumentPage) ||
       standardDocumentSearchMatches[0];
     activeStandardDocumentPage = nextMatch.page;
-    updateStandardDocumentStatus();
     renderStandardDocumentSearchState();
     scrollStandardDocumentPageIntoView(activeStandardDocumentPage, { behavior: "auto" });
   }
+}
+
+function getStandardDocumentIndex(documentKey) {
+  const indexKey = STANDARD_DOCUMENTS[documentKey]?.indexKey;
+  return indexKey ? window.WINTER_STANDARD_DOCUMENT_SEARCH_INDEX?.[indexKey] : window.STANDARD_DOCUMENT_SEARCH_INDEX?.[documentKey];
 }
 
 function findStandardDocumentSearchMatches(documentKey, query) {
   const normalizedQuery = normalizeStandardDocumentSearchText(query);
   if (!normalizedQuery) return [];
 
-  const pages = STANDARD_DOCUMENT_SEARCH_INDEX[documentKey] || [];
+  const pages = getStandardDocumentIndex(documentKey) || [];
   return pages
     .map((page) => ({
       page: page.page,
@@ -868,24 +1194,21 @@ function findStandardDocumentSearchMatches(documentKey, query) {
 
 function findStandardDocumentSearchBoxes(page, normalizedQuery) {
   const items = page.items || [];
-  const normalizedText = [];
-  const charMap = [];
-
-  items.forEach((item, itemIndex) => {
-    const itemChars = Array.from(String(item.text || "").normalize("NFKC").toLocaleLowerCase("ko-KR"))
-      .filter((char) => !/\s/.test(char));
-
-    itemChars.forEach((char, offset) => {
-      normalizedText.push(char);
-      charMap.push({
-        itemIndex,
-        offset,
-        length: itemChars.length,
-      });
+  let cached = normalizedStandardDocumentPages.get(page);
+  if (!cached) {
+    const normalizedText = [];
+    const charMap = [];
+    items.forEach((item, itemIndex) => {
+      const text = normalizeStandardDocumentSearchText(item.text);
+      normalizedText.push(text);
+      for (let offset = 0; offset < text.length; offset += 1) {
+        charMap.push({ itemIndex, offset, length: text.length });
+      }
     });
-  });
-
-  const haystack = normalizedText.join("");
+    cached = { haystack: normalizedText.join(""), charMap };
+    normalizedStandardDocumentPages.set(page, cached);
+  }
+  const { haystack, charMap } = cached;
   const boxes = [];
   let matchIndex = haystack.indexOf(normalizedQuery);
 
@@ -965,7 +1288,6 @@ function moveToStandardDocumentSearchMatch(direction) {
         orderedMatches[orderedMatches.length - 1];
 
   activeStandardDocumentPage = nextMatch.page;
-  updateStandardDocumentStatus();
   renderStandardDocumentSearchState();
   scrollStandardDocumentPageIntoView(activeStandardDocumentPage, { behavior: "auto" });
 }
@@ -977,8 +1299,13 @@ function renderStandardDocumentSearchState() {
   const hasQuery = Boolean(normalizeStandardDocumentSearchText(query));
   const currentMatchIndex = standardDocumentSearchMatches.findIndex((match) => match.page === activeStandardDocumentPage);
 
+  const indexUrl = getActiveStandardDocument()?.indexUrl || STANDARD_DOCUMENT_SEARCH_INDEX_URL;
   if (!hasQuery) {
-    elements.standardDocSearchCount.textContent = "0건";
+    elements.standardDocSearchCount.textContent = "";
+  } else if (standardDocumentSearchLoads.has(indexUrl)) {
+    elements.standardDocSearchCount.textContent = "불러오는 중";
+  } else if (unavailableStandardDocumentIndexes.has(activeStandardDocumentKey)) {
+    elements.standardDocSearchCount.textContent = "검색 실패 · 다시 입력";
   } else if (!standardDocumentSearchMatches.length) {
     elements.standardDocSearchCount.textContent = "0건";
   } else if (currentMatchIndex >= 0) {
@@ -1000,37 +1327,268 @@ function canUseCloud() {
   return Boolean(config.supabaseUrl && config.supabaseAnonKey && config.bucket);
 }
 
-async function setupCloudMode() {
+async function setupCloudMode(enableWorkspace) {
+  const linkedCode = state.shareCode;
+  const startupBoardToken = boardLoadToken;
   try {
     await ensureSupabaseClient();
     dbClient = window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey);
-    flushStorageCleanupQueue().catch(console.warn);
-    if (state.shareCode) {
-      const usedDraft = await loadCloudBoard();
-      if (usedDraft) {
-        await saveMeta();
-      }
-      await subscribeToChanges();
-    } else {
-      resetCurrentBoard();
-    }
-    await loadBoardList();
-    setSyncStatus("실시간 공유 저장소에 연결되었습니다.");
   } catch (error) {
     console.error(error);
-    showToast("실시간 연결에 실패해서 이 브라우저에만 저장합니다.");
     dbClient = null;
-    loadLocalBoard();
+    resetCurrentBoard();
     await loadBoardList();
-    setSyncStatus("실시간 연결에 실패했습니다.\n인터넷 연결을 확인한 뒤 새로고침해 주세요.");
+    setSyncStatus(linkedCode
+      ? "공유 연결에 실패했습니다. 이 링크의 대지는 열지 못했습니다. 연결을 확인한 뒤 새로고침해 주세요."
+      : "공유 연결에 실패했습니다. 현재 목록과 새 기록은 이 브라우저에만 저장됩니다.");
+    return;
+  }
+
+  const issues = [];
+  let linkedRead;
+  let saveLinkedDraft = false;
+  if (!linkedCode) resetCurrentBoard();
+  initialCloudListLoading = true;
+  const listReady = loadCloudBoardList().then(() => true, (error) => {
+    console.error(error);
+    if (!appliedCloudBoardListRequest) boardListUnavailable = true;
+    return false;
+  }).then((loaded) => {
+    initialCloudListLoading = false;
+    if (linkedRead?.status === "pending" || !isInitializing) {
+      elements.boardList.removeAttribute("aria-busy");
+      renderBoardList();
+      renderStorageMeter();
+    }
+    return loaded;
+  });
+  flushStorageCleanupQueue().catch(console.warn);
+  if (!linkedCode) {
+    enableWorkspace();
+  } else {
+    const cachedState = { ...state };
+    const cachedSyncedMeta = { ...lastSyncedMeta };
+    linkedRead = beginCurrentCloudRead(linkedCode, boardLoadToken);
+    try {
+      const usedDraft = await loadCloudBoard({ preserveCurrentOnUnavailable: true, updateListSummary: false });
+      if (!isCurrentCloudRead(linkedRead)) {
+        await listReady;
+        return;
+      }
+      if (usedDraft === null || !state.boardId) throw new Error("Linked shared board read was not confirmed.");
+      settleCurrentCloudRead(linkedRead, "ready");
+      clearBoardUrlParam();
+      saveLinkedDraft = usedDraft;
+      if (!saveLinkedDraft) {
+        setSyncStatus("");
+        enableWorkspace();
+      }
+    } catch (error) {
+      if (!isCurrentCloudRead(linkedRead)) {
+        await listReady;
+        return;
+      }
+      console.error(error);
+      state = cachedState;
+      lastSyncedMeta = cachedSyncedMeta;
+      const message = error?.code === "CLOUD_BOARD_DATE_RECONCILIATION"
+        ? error.message
+        : "공유 대지를 확인하지 못했습니다. 표시된 기록은 유지했습니다. 목록에서 대지를 다시 선택하거나 링크를 새로고침해 주세요.";
+      settleCurrentCloudRead(linkedRead, "failed", message);
+      syncInputsFromState();
+      applyAdminModeUi();
+      issues.push(message);
+    }
+  }
+  const listLoaded = await listReady;
+  // 초기 목록 응답이 나중에 도착해 저장한 초안의 요약을 덮지 않도록 합니다.
+  if (saveLinkedDraft && isCurrentCloudRead(linkedRead)) await saveMeta();
+  if (listLoaded && startupBoardToken === boardLoadToken && !activePhotoMutationCount && !metaSavePromise) {
+    try {
+      const initialMutation = photoMutationSequence;
+      await reconcileCurrentBoardEntries({ shouldApply: () => photoMutationSequence === initialMutation });
+      if (startupBoardToken === boardLoadToken && !isInitializing) renderAll();
+    } catch (error) {
+      console.error(error);
+      issues.push("선택한 사진대지의 최신 사진 목록을 확인하지 못했습니다. 목록에서 다시 선택해 주세요.");
+    }
+  }
+  if (state.boardId && !getCurrentCloudReadBlockReason()) {
+    try {
+      await subscribeToChanges();
+    } catch (error) {
+      console.warn(error);
+      setRealtimeSyncStatus("실시간 갱신에 연결하지 못했습니다. 공유 저장 상태를 확인해 주세요.");
+    }
+  }
+  if (startupBoardToken === boardLoadToken && (isInitializing || issues.length)) setSyncStatus(issues.join("\n"));
+  renderBrowserLocalRecords();
+}
+
+// 공유 화면의 state/boardList/연결을 바꾸지 않는 브라우저 보관 기록 조회입니다.
+function isBrowserLocalBoardKey(key) {
+  return key.startsWith(LOCAL_PREFIX) && !key.startsWith(META_DRAFT_PREFIX);
+}
+
+function readBrowserLocalRecords() {
+  const records = [];
+  let restricted = false;
+  try {
+    const hidden = loadHiddenBoardCodes();
+    const keys = Object.keys(localStorage).filter(isBrowserLocalBoardKey);
+    for (const key of keys) {
+      const shareCode = key.slice(LOCAL_PREFIX.length);
+      if (hidden.has(shareCode)) continue;
+      let rawValue;
+      try { rawValue = localStorage.getItem(key); }
+      catch { restricted = true; continue; }
+      if (rawValue === null) continue;
+      const record = { key, shareCode, rawValue, projectName: "현장명 미기록", pourPart: "타설부위 미기록",
+        pourDate: "타설일 미기록", embeddedCount: 0, linkedCount: 0, otherCount: 0, malformed: false };
+      try {
+        const value = JSON.parse(rawValue);
+        if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid board record");
+        if (isDeletedBoardRecord(value)) continue;
+        record.projectName = String(value.projectName || value.project_name || record.projectName);
+        record.pourPart = String(value.pourPart || value.pour_part || record.pourPart);
+        const date = value.pourDate || value.pour_date;
+        record.pourDate = isValidDateKey(date) ? date : date ? "타설일 확인 필요" : record.pourDate;
+        const urls = new Set();
+        getEntryItems(value.entries || value.photo_entries || {}).forEach(({ entry }) => {
+          Object.values(PHOTO_TYPES).forEach((type) => {
+            const url = getTypedPhoto(entry, type).photoUrl;
+            if (url) urls.add(String(url));
+          });
+        });
+        urls.forEach((url) => {
+          if (/^data:image\//i.test(url)) record.embeddedCount += 1;
+          else if (/^https?:\/\//i.test(url)) record.linkedCount += 1;
+          else record.otherCount += 1;
+        });
+      } catch {
+        record.malformed = true;
+      }
+      records.push(record);
+    }
+  } catch {
+    restricted = true;
+  }
+  return { records, restricted };
+}
+
+function setBrowserLocalRecordsStatus(message) {
+  const status = document.getElementById("browserLocalRecordsStatus");
+  if (status) { status.textContent = message; status.hidden = !message; }
+}
+
+function downloadBrowserLocalRecord(record, reportStatus = setBrowserLocalRecordsStatus) {
+  try {
+    const current = localStorage.getItem(record.key);
+    if (current === null || current !== record.rawValue) {
+      reportStatus("기록이 변경되었거나 삭제됐습니다. 다시 확인한 뒤 선택해 주세요.");
+      return false;
+    }
+    const source = new URL(window.location.href);
+    source.search = "";
+    source.hash = "";
+    const contents = JSON.stringify({ format: "seojung-browser-local-record", version: 1,
+      storageKey: record.key, sourceUrl: source.href, rawValue: current });
+    const url = URL.createObjectURL(new Blob([contents], { type: "application/json;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `서중-브라우저기록-${encodeURIComponent(record.shareCode)}.json`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+    reportStatus("보관 기록의 원문 JSON 다운로드를 시작했습니다. 외부 사진 링크는 이미지 파일을 포함하지 않습니다.");
+    return true;
+  } catch (error) {
+    console.warn("Browser local record export failed", error);
+    reportStatus("브라우저 보관 기록을 읽거나 내려받지 못했습니다. 저장소와 다운로드 설정을 확인해 주세요.");
+    return false;
+  }
+}
+
+function renderBrowserLocalRecords() {
+  const panel = document.getElementById("browserLocalRecordsPanel");
+  const list = document.getElementById("browserLocalRecordsList");
+  const count = document.getElementById("browserLocalRecordsCount");
+  const refresh = document.getElementById("browserLocalRecordsRefresh");
+  if (!panel || !list || !count || !refresh || typeof list.replaceChildren !== "function" || typeof document.createElement !== "function") return;
+  if (!dbClient) { panel.hidden = true; return; }
+  panel.ontoggle = renderBrowserLocalRecords;
+  refresh.onclick = renderBrowserLocalRecords;
+  if (!panel.open) {
+    // 접힌 동안에는 큰 사진 JSON을 파싱하거나 행 이벤트에 원문을 보관하지 않습니다.
+    list.replaceChildren();
+    count.textContent = "";
+    try {
+      panel.hidden = !Object.keys(localStorage).some(isBrowserLocalBoardKey);
+      setBrowserLocalRecordsStatus("");
+    } catch {
+      panel.hidden = false;
+      setBrowserLocalRecordsStatus("브라우저 보관 기록을 확인하지 못했습니다. 펼친 뒤 저장소 설정을 확인해 주세요.");
+    }
+    return;
+  }
+  const { records, restricted } = readBrowserLocalRecords();
+  list.replaceChildren();
+  panel.hidden = !records.length && !restricted;
+  count.textContent = records.length ? `${records.length}건` : "";
+  setBrowserLocalRecordsStatus(restricted ? "브라우저 저장소의 일부 기록을 확인하지 못했습니다. 권한·저장소 설정을 확인한 뒤 다시 확인해 주세요." : "");
+  records.forEach((record) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "browser-local-record-row";
+    const title = document.createElement("strong");
+    title.textContent = `${record.pourPart} · ${record.pourDate}`;
+    const meta = document.createElement("span");
+    meta.textContent = record.projectName;
+    const photos = document.createElement("small");
+    photos.textContent = record.malformed ? "형식 확인 필요 · 원문 JSON 보관" :
+      `사진 참조: 내장 ${record.embeddedCount} · 외부 링크 ${record.linkedCount}${record.otherCount ? ` · 다른 참조 ${record.otherCount}` : ""} · JSON 보관`;
+    button.append(title, meta, photos);
+    button.addEventListener("click", () => downloadBrowserLocalRecord(record));
+    list.append(button);
+  });
+}
+
+async function handleSeasonNavigation(link, navigate) {
+  if (isSeasonNavigationPending) return;
+  const writing = () => activePhotoMutationCount > 0 || boardSettingsSaveCount > 0 || isCreatingBoard || printLockedControlStates.length > 0;
+  if (writing()) {
+    showToast("현재 저장·출력 작업이 끝난 뒤 이동해 주세요.");
+    return;
+  }
+  if (unsavedStorageCleanupPaths.size) {
+    showToast("서버 파일 정리 목록을 이 브라우저에 먼저 보관한 뒤 이동해 주세요.");
+    return;
+  }
+  const selectedBoard = state;
+  const selectedToken = boardLoadToken;
+  isSeasonNavigationPending = true;
+  link.setAttribute("aria-busy", "true");
+  try {
+    if (!getCurrentCloudReadBlockReason() && (metaSavePromise || metaSaveTimer || isMetaInputDirty()) &&
+        await flushMetaSave() === "cancelled") return;
+    await boardSettingsSaveChain;
+    if (state !== selectedBoard || boardLoadToken !== selectedToken) return;
+    if (writing() || isMetaInputDirty() || unsavedStorageCleanupPaths.size) {
+      showToast("저장 상태를 확인한 뒤 이동해 주세요.");
+      return;
+    }
+    navigate();
+  } catch (error) {
+    console.warn("Season navigation could not confirm saving", error);
+    showToast("저장 상태를 확인하지 못해 이동을 중단했습니다. 현재 기록을 확인해 주세요.");
+  } finally {
+    isSeasonNavigationPending = false;
+    link.removeAttribute("aria-busy");
   }
 }
 
 function ensureShareCode() {
   const url = new URL(window.location.href);
-  const shareCode = url.searchParams.get("board") || "";
-  clearBoardUrlParam(url);
-  return shareCode;
+  return url.searchParams.get("board") || "";
 }
 
 function syncUrlToCurrentBoard() {
@@ -1038,6 +1596,9 @@ function syncUrlToCurrentBoard() {
 }
 
 function clearBoardUrlParam(sourceUrl = null) {
+  clearPasteTarget();
+  const kakaoPdfNotice = document.getElementById("kakaoPdfNotice");
+  if (kakaoPdfNotice) kakaoPdfNotice.hidden = true;
   const url = sourceUrl || new URL(window.location.href);
   if (!url.searchParams.has("board")) return;
   url.searchParams.delete("board");
@@ -1049,6 +1610,7 @@ function createShareCode() {
 }
 
 function resetCurrentBoard(options = {}) {
+  clearPasteTarget();
   activePhotoType = DEFAULT_PHOTO_TYPE;
   const shareCode = options.keepShareCode ? state.shareCode : "";
   state = {
@@ -1056,7 +1618,7 @@ function resetCurrentBoard(options = {}) {
     boardId: null,
     projectName: DEFAULT_PROJECT_NAME,
     pourPart: "",
-    pourDate: toDateInputValue(new Date()),
+    pourDate: getSeoulTodayDateKey(),
     createdAt: "",
     updatedAt: "",
     entries: {},
@@ -1067,15 +1629,44 @@ function resetCurrentBoard(options = {}) {
   applyAdminModeUi();
 }
 
-function loadLocalBoard() {
+async function loadLocalBoard() {
   const shareCode = state.shareCode;
-  const saved = localStorage.getItem(LOCAL_PREFIX + state.shareCode);
+  const selectedBoard = state;
+  const revision = await recoverLocalBoardOnOpen(shareCode);
+  if (state !== selectedBoard || state.shareCode !== shareCode || dbClient) return false;
+  if (loadHiddenBoardCodes().has(shareCode)) {
+    // 삭제된 대지의 이전 창 초안은 보존하되, 오래된 링크로 대지를 다시 만들지 않습니다.
+    resetCurrentBoard();
+    return false;
+  }
+  let saved;
+  let parsed;
+  try {
+    saved = localStorage.getItem(LOCAL_PREFIX + shareCode);
+    if (saved === null) {
+      localBoardBaseValues.delete(shareCode);
+      resetCurrentBoard();
+      return false;
+    }
+    parsed = JSON.parse(saved);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid local board record.");
+    if ((typeof revision === "string" || revision === null) && !matchesLocalBoardRevision(saved, revision)) {
+      unresolvedLocalBoardWrites.add(shareCode);
+    }
+  } catch (error) {
+    console.warn("Local board could not be read", error);
+    localBoardBaseValues.delete(shareCode);
+    resetCurrentBoard();
+    showToast("이 브라우저의 대지 기록을 읽지 못했습니다. 원본 기록은 변경하지 않았습니다.");
+    return false;
+  }
+  localBoardBaseValues.set(shareCode, saved);
   state = {
     shareCode,
     boardId: null,
     projectName: DEFAULT_PROJECT_NAME,
     pourPart: "",
-    pourDate: toDateInputValue(new Date()),
+    pourDate: getSeoulTodayDateKey(),
     createdAt: "",
     updatedAt: "",
     entries: {},
@@ -1084,7 +1675,6 @@ function loadLocalBoard() {
 
   if (saved) {
     try {
-      const parsed = JSON.parse(saved);
       state = {
         ...state,
         ...parsed,
@@ -1103,7 +1693,7 @@ function loadLocalBoard() {
   }
 
   if (!state.pourDate) {
-    state.pourDate = toDateInputValue(new Date());
+    state.pourDate = getSeoulTodayDateKey();
   }
 
   lastSyncedMeta = {
@@ -1114,19 +1704,24 @@ function loadLocalBoard() {
   };
   const usedDraft = applyMetaDraft(state.updatedAt || "");
   syncInputsFromState();
-  if (usedDraft || !saved) {
-    const savedLocalBoard = saveLocalBoard();
-    if (usedDraft && savedLocalBoard) clearMetaDraft();
+  if (usedDraft) {
+    await saveLocalBoard({ projectName: state.projectName, pourPart: state.pourPart, pourDate: state.pourDate });
   }
+  return true;
 }
 
 async function loadCloudBoard(options = {}) {
   const requestedShareCode = state.shareCode;
+  const requestedLoadToken = boardLoadToken;
+  const requestedLoadSequence = ++cloudBoardLoadSequence;
+  const isCurrentLoad = () => state.shareCode === requestedShareCode &&
+    boardLoadToken === requestedLoadToken && cloudBoardLoadSequence === requestedLoadSequence;
   const requestedEntrySequence = ++entryLoadSequence;
   const shouldSyncInputs = options.syncInputs !== false;
   const shouldApplyDraft = options.applyDraft !== false;
   const createIfMissing = options.createIfMissing === true;
   if (loadHiddenBoardCodes().has(requestedShareCode)) {
+    if (options.preserveCurrentOnUnavailable) return null;
     resetCurrentBoard({ keepShareCode: true });
     clearMetaDraft();
     return null;
@@ -1138,20 +1733,28 @@ async function loadCloudBoard(options = {}) {
     .eq("share_code", requestedShareCode)
     .maybeSingle();
 
+  if (!isCurrentLoad()) return null;
   if (error) throw error;
-  if (state.shareCode !== requestedShareCode) return null;
 
   if (board) {
     if (isDeletedBoardRecord(board)) {
+      if (options.preserveCurrentOnUnavailable) return null;
       resetCurrentBoard({ keepShareCode: true });
       clearMetaDraft();
       return null;
     }
 
+    if (!isValidDateKey(board.pour_date)) {
+      throw blockCloudBoardForDateReconciliation(requestedShareCode);
+    }
+    if (currentCloudBoardDateIssue?.client === dbClient && currentCloudBoardDateIssue.shareCode === requestedShareCode) {
+      currentCloudBoardDateIssue = null;
+      applyAdminModeUi();
+    }
     state.boardId = board.id;
     state.projectName = normalizeProjectName(board.project_name || DEFAULT_PROJECT_NAME);
     state.pourPart = normalizePourPartValue(board.pour_part);
-    state.pourDate = board.pour_date || toDateInputValue(new Date());
+    state.pourDate = board.pour_date;
     state.createdAt = board.created_at || "";
     state.updatedAt = board.updated_at || "";
     state.settings = getBoardSettingsForRecord(board, requestedShareCode);
@@ -1161,7 +1764,7 @@ async function loadCloudBoard(options = {}) {
       share_code: requestedShareCode,
       project_name: normalizeProjectName(state.projectName || DEFAULT_PROJECT_NAME),
       pour_part: normalizePourPartValue(state.pourPart),
-      pour_date: state.pourDate || toDateInputValue(new Date()),
+      pour_date: state.pourDate || getSeoulTodayDateKey(),
     };
     if (boardSettingsColumnAvailable !== false) {
       createPayload.settings = normalizeBoardSettings(state.settings);
@@ -1181,18 +1784,19 @@ async function loadCloudBoard(options = {}) {
         .single());
     }
 
+    if (!isCurrentLoad()) return null;
     if (insertError) throw insertError;
-    if (state.shareCode !== requestedShareCode) return null;
 
     state.boardId = created.id;
     state.projectName = normalizeProjectName(created.project_name || DEFAULT_PROJECT_NAME);
     state.pourPart = normalizePourPartValue(created.pour_part);
-    state.pourDate = created.pour_date || toDateInputValue(new Date());
+    state.pourDate = created.pour_date || getSeoulTodayDateKey();
     state.createdAt = created.created_at || "";
     state.updatedAt = created.updated_at || "";
     state.settings = getBoardSettingsForRecord(created, requestedShareCode);
     lastSyncedMeta = { projectName: state.projectName, pourPart: state.pourPart, pourDate: state.pourDate, updatedAt: state.updatedAt };
   } else {
+    if (options.preserveCurrentOnUnavailable) return null;
     resetCurrentBoard({ keepShareCode: true });
   }
 
@@ -1203,10 +1807,11 @@ async function loadCloudBoard(options = {}) {
     clearMetaDraft();
   }
   if (board?.photo_entries && requestedEntrySequence === entryLoadSequence) {
-    applyCloudEntries(board.photo_entries);
+    applyCloudEntries(board.photo_entries, options);
   } else {
-    await loadCloudEntries();
+    await loadCloudEntries(options);
   }
+  if (!isCurrentLoad()) return null;
   if (shouldSyncInputs) {
     syncInputsFromState();
   }
@@ -1214,7 +1819,7 @@ async function loadCloudBoard(options = {}) {
   return usedDraft;
 }
 
-async function loadCloudEntries() {
+async function loadCloudEntries(options = {}) {
   const requestedBoardId = state.boardId;
   const requestedSequence = ++entryLoadSequence;
   if (!requestedBoardId) {
@@ -1229,14 +1834,15 @@ async function loadCloudEntries() {
     .order("day_no", { ascending: true });
 
   if (error) throw error;
-  if (state.boardId !== requestedBoardId || requestedSequence !== entryLoadSequence) return;
+  if (state.boardId !== requestedBoardId || requestedSequence !== entryLoadSequence ||
+      options.shouldApply?.() === false) return;
 
-  applyCloudEntries(data || []);
+  applyCloudEntries(data || [], options);
 }
 
-function applyCloudEntries(entries) {
+function applyCloudEntries(entries, { updateListSummary = true } = {}) {
   state.entries = cloudRowsToEntries(entries);
-  updateCurrentBoardSummaryFromState();
+  if (updateListSummary) updateCurrentBoardSummaryFromState();
 }
 
 function cloudRowsToEntries(entries) {
@@ -1329,17 +1935,22 @@ function isDeletedBoardRecord(board) {
 }
 
 async function loadCloudBoardList() {
-  const hiddenBoardCodes = loadHiddenBoardCodes();
-  let { data, error } = await fetchCloudBoardListRows(boardSettingsColumnAvailable !== false);
-  if (error && boardSettingsColumnAvailable !== false && (
+  const request = ++cloudBoardListRequest;
+  let extendedColumns = boardSettingsColumnAvailable !== false;
+  let { data, error } = await fetchCloudBoardListRows(extendedColumns);
+  if (error && extendedColumns && (
     isMissingBackendFeature(error, "settings") || isMissingBackendFeature(error, "deleted_at")
   )) {
-    boardSettingsColumnAvailable = false;
+    extendedColumns = false;
     ({ data, error } = await fetchCloudBoardListRows(false));
   }
+  // A list started before a save can arrive after the save's own list refresh.
+  if (request < appliedCloudBoardListRequest) return;
+  if (!extendedColumns) boardSettingsColumnAvailable = false;
   if (error) throw error;
   if (boardSettingsColumnAvailable !== false) boardSettingsColumnAvailable = true;
 
+  const hiddenBoardCodes = loadHiddenBoardCodes();
   const deletedBoards = (data || []).filter(isDeletedBoardRecord);
   scheduleDeletedBoardCleanup(deletedBoards);
 
@@ -1367,6 +1978,8 @@ async function loadCloudBoardList() {
       photoCount: countPhotoEntries(entries),
     };
   });
+  appliedCloudBoardListRequest = request;
+  boardListUnavailable = false;
 }
 
 function updateCurrentBoardSummaryFromState() {
@@ -1388,15 +2001,28 @@ function updateCurrentBoardSummaryFromState() {
   current.photoCount = countPhotoEntries(state.entries);
 }
 
-async function fetchCloudBoardListRows(includeExtendedColumns) {
+async function fetchCloudBoardListRows(includeExtendedColumns, client = dbClient) {
   const columns = includeExtendedColumns
     ? "id, share_code, project_name, pour_part, pour_date, created_at, updated_at, settings, deleted_at, photo_entries(day_no, photo_url, photo_path, memo)"
     : "id, share_code, project_name, pour_part, pour_date, created_at, updated_at, photo_entries(day_no, photo_url, photo_path, memo)";
-  return dbClient
-    .from("photo_boards")
-    .select(columns)
-    .order("pour_date", { ascending: false })
-    .order("created_at", { ascending: false });
+  const rows = [];
+  while (true) {
+    const result = await client
+      .from("photo_boards")
+      .select(columns, { count: "exact" })
+      .order("pour_date", { ascending: false })
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .range(rows.length, rows.length + BOARD_LIST_PAGE_SIZE - 1);
+    if (result.error) return { data: null, error: result.error };
+    const page = result.data || [];
+    rows.push(...page);
+    if (!page.length || (Number.isInteger(result.count)
+      ? rows.length >= result.count
+      : page.length < BOARD_LIST_PAGE_SIZE)) {
+      return { data: rows, error: null };
+    }
+  }
 }
 
 function scheduleDeletedBoardCleanup(boards) {
@@ -1430,8 +2056,12 @@ function scheduleDeletedBoardCleanup(boards) {
 }
 
 function loadLocalBoardList() {
+  boardList = readLocalBoardList();
+}
+
+function readLocalBoardList() {
   const hiddenBoardCodes = loadHiddenBoardCodes();
-  boardList = Object.keys(localStorage)
+  return Object.keys(localStorage)
     .filter((key) => key.startsWith(LOCAL_PREFIX) && !key.startsWith(META_DRAFT_PREFIX))
     .map((key) => {
       try {
@@ -1469,7 +2099,7 @@ function loadLocalBoardList() {
     });
 }
 
-async function reconcileCurrentBoardEntries() {
+async function reconcileCurrentBoardEntries(options) {
   if (!state.shareCode) return;
 
   const current = boardList.find((board) => board.shareCode === state.shareCode);
@@ -1482,9 +2112,9 @@ async function reconcileCurrentBoardEntries() {
   if (detailCount === listCount && detailPhotoCount === listPhotoCount) return;
 
   if (dbClient && state.boardId) {
-    await loadCloudEntries();
+    await loadCloudEntries(options);
   } else if (!dbClient) {
-    loadLocalBoard();
+    await loadLocalBoard();
   }
 }
 
@@ -1493,13 +2123,12 @@ function countVisibleBoardPhotos() {
 }
 
 async function shiftPourDate(offset) {
-  if (!canEditPourDate()) return;
-  const current = elements.pourDateInput.value || state.pourDate || toDateInputValue(new Date());
+  if (!canEditPourDate() || getCurrentCloudReadBlockReason()) return;
+  const current = elements.pourDateInput.value || state.pourDate || getSeoulTodayDateKey();
   const next = addDays(current, offset);
   elements.pourDateInput.value = toDateInputValue(next);
-  pullMetaFromInputs();
-  if (state.shareCode) await saveMeta();
-  boardResultSelectedGroup = null;
+  if (state.shareCode) await flushMetaSave();
+  else pullMetaFromInputs();
   renderAll();
 }
 
@@ -1541,9 +2170,9 @@ async function subscribeToChanges() {
     )
     .subscribe((status) => {
       if (status === "SUBSCRIBED") {
-        setSyncStatus("실시간 공유 저장소에 연결되었습니다.");
-      } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
-        setSyncStatus("실시간 수신이 불안정합니다. 저장은 계속 시도합니다.");
+        setRealtimeSyncStatus("");
+      } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+        setRealtimeSyncStatus("실시간 갱신이 끊겼습니다. 최신 자료가 필요하면 연결을 확인하고 새로고침해 주세요.");
       }
     });
 }
@@ -1642,7 +2271,6 @@ function applyRealtimePhotoEntryListChange(payload) {
   board.entries = entries;
   refreshBoardListSummaryCounts(board);
   renderBoardListItem(board);
-  renderBoardResultControls(getVisibleBoardList());
   renderStorageMeter();
 }
 
@@ -1666,14 +2294,36 @@ function syncInputsFromState() {
   state.projectName = normalizeProjectName(state.projectName);
   state.pourPart = normalizePourPartValue(state.pourPart);
   elements.projectNameInput.value = state.projectName || DEFAULT_PROJECT_NAME;
+  renderHeaderSiteName(elements.projectNameInput.value);
   elements.pourPartInput.value = state.pourPart || "";
   elements.pourDateInput.value = state.pourDate || "";
 }
 
-function pullMetaFromInputs() {
-  state.projectName = normalizeProjectName(elements.projectNameInput.value || DEFAULT_PROJECT_NAME);
+function resolveProjectNameInput(value, syncedProjectName = lastSyncedMeta.projectName) {
+  const text = String(value == null ? "" : value).trim();
+  // 입력을 비운 것은 기존 대지의 현장명을 기본 현장명으로 바꾸라는 뜻이 아닙니다.
+  return text || normalizeProjectName(syncedProjectName);
+}
+
+function pullMetaFromInputs({ restoreBlankProjectName = false } = {}) {
+  const projectNameInput = elements.projectNameInput;
+  state.projectName = resolveProjectNameInput(projectNameInput.value);
+  if (restoreBlankProjectName && !String(projectNameInput.value || "").trim() && document.activeElement !== projectNameInput) {
+    projectNameInput.value = state.projectName;
+  }
+  renderHeaderSiteName(projectNameInput.value);
   state.pourPart = normalizePourPartValue(elements.pourPartInput.value);
   state.pourDate = elements.pourDateInput.value || "";
+}
+
+function renderHeaderSiteName(value) {
+  const heading = document.getElementById("workspaceSiteName");
+  const siteName = value.trim();
+  if (elements.projectNameInput.title !== siteName) elements.projectNameInput.title = siteName;
+  if (heading.textContent !== siteName) {
+    heading.textContent = siteName;
+    heading.title = siteName;
+  }
 }
 
 function handleMetaInputChange(input) {
@@ -1685,7 +2335,8 @@ function handleMetaInputChange(input) {
   if (input === elements.pourDateInput) {
     renderMetaPreview();
   } else {
-    renderPrintArea();
+    if (input === elements.pourPartInput) renderSummerBoardOverview();
+    renderPrintArea({ typing: true });
   }
 }
 
@@ -1746,18 +2397,21 @@ function saveMeta(options = {}) {
 
   if (metaSavePromise) return metaSavePromise;
 
-  metaSavePromise = (async () => {
+  // 확인창으로 초점이 이동할 때의 blur도 같은 저장 큐에서 처리합니다.
+  metaSavePromise = Promise.resolve().then(async () => {
+    let cancelled = false;
     while (pendingMetaSaveOptions) {
       const nextOptions = pendingMetaSaveOptions;
       pendingMetaSaveOptions = null;
       try {
-        await saveMetaOnce(nextOptions);
+        if (await saveMetaOnce(nextOptions) === "cancelled") cancelled = true;
       } catch (error) {
         console.error(error);
         showToast("사진대지 정보 저장에 실패했습니다. 잠시 뒤 다시 시도해 주세요.");
       }
     }
-  })().finally(async () => {
+    return cancelled ? "cancelled" : undefined;
+  }).finally(async () => {
     metaSavePromise = null;
     isMetaSaveInProgress = false;
     await flushPendingRealtimeRefresh();
@@ -1777,21 +2431,29 @@ function normalizeMetaSaveOptions(options = {}) {
 async function saveMetaOnce(options = {}) {
   const silent = options.silent === true;
   const allowConfirm = options.allowConfirm !== false && !silent;
+  const readBlock = getCurrentCloudReadBlockReason();
+  if (readBlock) {
+    if (allowConfirm && readBlock !== CLOUD_BOARD_READ_PENDING) showToast(readBlock);
+    return;
+  }
   isMetaSaveInProgress = true;
 
   try {
-  pullMetaFromInputs();
+  pullMetaFromInputs({ restoreBlankProjectName: allowConfirm });
 
   if (dbClient && state.boardId) {
     const waitingShareCode = state.shareCode;
     const waitingBoardId = state.boardId;
     await waitForActiveBoardSettingsWrite(waitingBoardId);
     if (state.shareCode !== waitingShareCode || state.boardId !== waitingBoardId) return;
-    pullMetaFromInputs();
+    if (getCurrentCloudReadBlockReason()) return;
+    pullMetaFromInputs({ restoreBlankProjectName: allowConfirm });
   }
 
-  if (!state.pourDate) {
-    state.pourDate = lastSyncedMeta.pourDate || toDateInputValue(new Date());
+  restoreLockedPourDate();
+  if (!isValidDateKey(state.pourDate)) {
+    if (!allowConfirm && document.activeElement === elements.pourDateInput) return;
+    state.pourDate = lastSyncedMeta.pourDate || getSeoulTodayDateKey();
     elements.pourDateInput.value = state.pourDate;
     if (!silent) showToast("타설일은 비워둘 수 없어요.");
   }
@@ -1799,6 +2461,7 @@ async function saveMetaOnce(options = {}) {
   if (!state.shareCode) return;
   if (dbClient && !state.boardId) return;
 
+  const boardAtStart = state;
   const saveContext = {
     shareCode: state.shareCode,
     boardId: state.boardId,
@@ -1807,30 +2470,38 @@ async function saveMetaOnce(options = {}) {
     pourDate: state.pourDate,
   };
   const syncedAtStart = { ...lastSyncedMeta };
-
   const dirtyFields = {
     projectName: saveContext.projectName !== syncedAtStart.projectName,
     pourPart: saveContext.pourPart !== syncedAtStart.pourPart,
     pourDate: saveContext.pourDate !== syncedAtStart.pourDate,
   };
+  const isCurrentConfirmation = () => state === boardAtStart && isCurrentBoard(saveContext) &&
+    (!dirtyFields.pourDate || canEditPourDate()) &&
+    !getCurrentCloudReadBlockReason() && !isMetaDirty(readMetaInputs(), saveContext);
   const hasMetaChange = Object.values(dirtyFields).some(Boolean);
   if (!hasMetaChange) {
     clearMetaDraft(saveContext.shareCode);
     return;
   }
 
-  if (countPhotoEntries(state.entries || {}) > 0 && metaChangedFromSynced(saveContext, syncedAtStart)) {
+  const hasRecordedEvidence = countPhotoEntries(state.entries || {}) > 0 ||
+    getEntryItems(state.entries || {}).some(({ entry }) => isBoardRainHoldEntry(entry));
+  if (hasRecordedEvidence && metaChangedFromSynced(saveContext, syncedAtStart)) {
     if (!allowConfirm) return;
-    const ok = window.confirm(
-      `이미 사진이 등록된 대지입니다.\n\n${describeMetaChange(saveContext, syncedAtStart)}\n\n이대로 저장할까요?`
-    );
+    const ok = await confirmDangerousAction({
+      title: "사진대지 정보 변경",
+      message: `사진 또는 우천 기록이 있는 대지입니다.\n\n${describeMetaChange(saveContext, syncedAtStart)}`,
+      confirmLabel: "저장",
+      dangerous: false,
+    });
+    if (!isCurrentConfirmation()) return "cancelled";
     if (!ok) {
       if (isCurrentBoard(saveContext)) {
         revertMetaInputsToSynced(syncedAtStart);
         clearMetaDraftIfMatches(saveContext.shareCode, saveContext);
         renderMetaPreview();
       }
-      return;
+      return "cancelled";
     }
   }
 
@@ -1869,26 +2540,25 @@ async function saveMetaOnce(options = {}) {
     if (hasSaveConflict) {
       if (!allowConfirm) return;
 
-      const overwriteRemote = window.confirm(
-        "다른 기기에서 사진대지 정보가 변경되었습니다.\n\n" +
-        "이 기기의 입력 내용으로 덮어쓸까요?\n\n" +
-        "[확인] 이 기기 내용으로 저장\n[취소] 다른 기기 내용 불러오기"
-      );
+      const overwriteRemote = await confirmDangerousAction({
+        title: "사진대지 저장 충돌",
+        message: "다른 기기에서 사진대지 정보가 변경되었습니다. 취소하면 서버의 최신 정보를 불러옵니다.",
+        confirmLabel: "이 기기 내용으로 저장",
+      });
+      if (!isCurrentConfirmation()) return "cancelled";
       if (!overwriteRemote) {
         const cancelledSettingsCount = boardSettingsColumnAvailable === true
           ? cancelPendingBoardSettingsContexts(saveContext.boardId)
           : 0;
         if (isCurrentBoard(saveContext)) {
           await loadCloudBoard({ syncInputs: true, applyDraft: false });
-          clearMetaDraft(saveContext.shareCode);
           renderMetaPreview();
-        } else {
-          clearMetaDraft(saveContext.shareCode);
         }
+        clearMetaDraftIfMatches(saveContext.shareCode, saveContext);
         if (cancelledSettingsCount > 0) {
           showToast("서버의 최신 정보와 일차 설정을 불러왔습니다. 저장 전 설정 변경은 다시 시도해 주세요.");
         }
-        return;
+        return "cancelled";
       }
 
       overwroteSaveConflict = true;
@@ -1933,17 +2603,13 @@ async function saveMetaOnce(options = {}) {
       showToast("서버의 최신 일차 설정을 반영했습니다. 저장 전 설정 변경은 다시 시도해 주세요.");
     }
   } else {
-    const saved = saveLocalBoard();
+    const saved = await saveLocalBoard({
+      projectName: saveContext.projectName,
+      pourPart: saveContext.pourPart,
+      pourDate: saveContext.pourDate,
+    });
     if (!saved) return;
-    clearMetaDraftIfMatches(saveContext.shareCode, saveContext);
-    if (isCurrentBoard(saveContext)) {
-      lastSyncedMeta = {
-        projectName: saveContext.projectName,
-        pourPart: saveContext.pourPart,
-        pourDate: saveContext.pourDate,
-        updatedAt: state.updatedAt || "",
-      };
-    }
+    if (!isCurrentBoard(saveContext)) return;
     await syncCurrentBoardIntoList({ resort: dirtyFields.pourDate });
     renderBoardList();
     renderStorageMeter();
@@ -1960,12 +2626,14 @@ function applySavedMetaResponse(saveContext, syncedAtStart, savedMeta, dirtyFiel
     ["pourDate", elements.pourDateInput],
   ];
   fields.forEach(([field, input]) => {
+    const blankProjectName = field === "projectName" && !String(input.value || "").trim();
     const expectedCurrent = dirtyFields[field] ? saveContext[field] : syncedAtStart[field];
     const currentValue = field === "projectName"
-      ? normalizeProjectName(input.value || DEFAULT_PROJECT_NAME)
+      ? resolveProjectNameInput(input.value, syncedAtStart.projectName)
       : String(input.value || "");
-    if (currentValue !== String(expectedCurrent || "")) return;
+    if (!blankProjectName && currentValue !== String(expectedCurrent || "")) return;
     state[field] = savedMeta[field];
+    if (blankProjectName && document.activeElement === input) return;
     input.value = savedMeta[field];
   });
 }
@@ -2035,23 +2703,73 @@ function revertMetaInputsToSynced(synced = lastSyncedMeta) {
   elements.pourDateInput.value = state.pourDate;
 }
 
+function createMetaDraftSessionId() {
+  // 문서별 ID: 탭 복제나 새로고침도 다른 창의 기존 초안을 덮지 않습니다.
+  const id = window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  try {
+    previousMetaDraftSessionId = sessionStorage.getItem(META_DRAFT_SESSION_STORAGE_KEY) || "";
+    sessionStorage.setItem(META_DRAFT_SESSION_STORAGE_KEY, id);
+  } catch { /* 저장소 제한 시에도 고유키와 명시적 복구는 유지합니다. */ }
+  return id;
+}
+
+function getOwnMetaDraftKey(shareCode) {
+  return `${META_DRAFT_SESSION_PREFIX}${encodeURIComponent(shareCode)}:${metaDraftSessionId}`;
+}
+
+function metaDraftMatchesMeta(draft, meta) {
+  return normalizeProjectName(draft?.projectName) === normalizeProjectName(meta?.projectName) &&
+    normalizePourPartValue(draft?.pourPart) === normalizePourPartValue(meta?.pourPart) &&
+    String(draft?.pourDate || "") === String(meta?.pourDate || "");
+}
+
+function getMetaDraftCandidates(shareCode) {
+  const legacyKey = META_DRAFT_PREFIX + shareCode;
+  const prefix = `${META_DRAFT_SESSION_PREFIX}${encodeURIComponent(shareCode)}:`;
+  const ownKey = getOwnMetaDraftKey(shareCode);
+  const previousKey = previousMetaDraftSessionId ? prefix + previousMetaDraftSessionId : "";
+  const keys = new Set([ownKey]);
+  if (!isRealtimeRefreshInProgress) {
+    keys.add(legacyKey);
+    Object.keys(localStorage).forEach((key) => { if (key.startsWith(prefix)) keys.add(key); });
+  }
+  const candidates = [];
+  keys.forEach((key) => {
+    const raw = localStorage.getItem(key);
+    if (!raw) return;
+    try {
+      const draft = JSON.parse(raw);
+      if (!draft || typeof draft !== "object" || Array.isArray(draft) ||
+        !["projectName", "pourPart", "pourDate"].some((field) => typeof draft[field] === "string")) return;
+      candidates.push({ key, raw, draft, own: key === ownKey,
+        priority: key === ownKey ? 0 : key === previousKey ? 1 : key === legacyKey ? 2 : 3 });
+    } catch (error) { console.warn("Stored meta draft could not be read", error); }
+  });
+  return candidates.sort((a, b) => a.priority - b.priority ||
+    (Date.parse(b.draft.updatedAt) || 0) - (Date.parse(a.draft.updatedAt) || 0));
+}
+
 function saveMetaDraft() {
   if (!state.shareCode) return false;
   if (!isMetaDirty(state, lastSyncedMeta)) {
-    clearMetaDraft(state.shareCode);
+    clearMetaDraftIfMatches(state.shareCode, state);
     return false;
   }
   try {
-    localStorage.setItem(
-      META_DRAFT_PREFIX + state.shareCode,
-      JSON.stringify({
-        projectName: state.projectName,
-        pourPart: state.pourPart,
-        pourDate: state.pourDate,
-        baseUpdatedAt: lastSyncedMeta.updatedAt || "",
-        updatedAt: new Date().toISOString(),
-      })
-    );
+    const key = getOwnMetaDraftKey(state.shareCode);
+    if (!canEditPourDate()) {
+      const previous = localStorage.getItem(key);
+      let draft;
+      try { draft = previous && JSON.parse(previous); } catch { /* 기존 입력이 손상된 경우 새 입력을 보관합니다. */ }
+      if (draftRequiresDateEdit(draft)) {
+        // 일반 모드의 입력을 저장해도 관리자가 남긴 타설일 초안은 보관합니다.
+        localStorage.setItem(`${key}:date:${draft.updatedAt}:${draft.pourDate}`, previous);
+      }
+    }
+    localStorage.setItem(key, JSON.stringify({
+      projectName: state.projectName, pourPart: state.pourPart, pourDate: state.pourDate,
+      baseUpdatedAt: lastSyncedMeta.updatedAt || "", updatedAt: new Date().toISOString(),
+    }));
     metaDraftSaveWarningShown = false;
     return true;
   } catch (error) {
@@ -2064,74 +2782,101 @@ function saveMetaDraft() {
   }
 }
 
+function draftRequiresDateEdit(draft) {
+  return Boolean(draft?.pourDate && draft.pourDate !== lastSyncedMeta.pourDate);
+}
+
+function preserveLocalMetaBeforeBoardChange() {
+  if (dbClient || !state.shareCode) return true;
+  pullMetaFromInputs();
+  if (!isMetaDirty(state, lastSyncedMeta)) return true;
+  try {
+    const raw = localStorage.getItem(getOwnMetaDraftKey(state.shareCode));
+    if (raw && metaDraftMatchesMeta(JSON.parse(raw), state)) return true;
+  } catch {
+    // 읽지 못한 임시 저장은 곧바로 쓰기를 다시 시도합니다.
+  }
+  if (saveMetaDraft()) return true;
+  showToast("변경 내용을 저장하지 못해 현재 대지를 유지했습니다. 저장 공간을 확인한 뒤 다시 시도해 주세요.");
+  return false;
+}
+
 function applyMetaDraft(remoteUpdatedAt) {
   try {
-    const saved = localStorage.getItem(META_DRAFT_PREFIX + state.shareCode);
-    if (!saved) return false;
-
-    const draft = JSON.parse(saved);
-    const hasBaseRevision = Object.prototype.hasOwnProperty.call(draft, "baseUpdatedAt");
-    const draftTime = Date.parse(draft.updatedAt || "");
-    const remoteTime = Date.parse(remoteUpdatedAt || "");
-    if (hasBaseRevision && String(draft.baseUpdatedAt || "") !== String(remoteUpdatedAt || "")) {
-      const useDraft = window.confirm(
-        "다른 기기에서 사진대지 정보가 변경되었습니다.\n\n이 기기에 남아 있는 미저장 입력을 다시 불러올까요?"
-      );
-      if (!useDraft) clearMetaDraft();
-      if (!useDraft) return false;
-    } else if (!hasBaseRevision && remoteUpdatedAt && (!draftTime || draftTime <= remoteTime)) {
-      clearMetaDraft();
-      return false;
+    const seen = new Set();
+    const candidates = getMetaDraftCandidates(state.shareCode).filter(({ draft }) => {
+      if (metaDraftMatchesMeta(draft, state)) return false;
+      if (!canEditPourDate() && draftRequiresDateEdit(draft)) return false;
+      const value = JSON.stringify([normalizeProjectName(draft.projectName), normalizePourPartValue(draft.pourPart), draft.pourDate || ""]);
+      if (seen.has(value)) return false;
+      seen.add(value);
+      return true;
+    });
+    for (const [index, candidate] of candidates.entries()) {
+      const { key, raw, draft, own } = candidate;
+      const sameRevision = Object.prototype.hasOwnProperty.call(draft, "baseUpdatedAt")
+        ? String(draft.baseUpdatedAt || "") === String(remoteUpdatedAt || "")
+        : !remoteUpdatedAt || Date.parse(draft.updatedAt || "") > Date.parse(remoteUpdatedAt);
+      const recoveryKey = JSON.stringify([key, raw, remoteUpdatedAt || ""]);
+      if (!own || !sameRevision) {
+        // 실시간 재조회는 외부 초안을 자동 적용하거나 복구 팝업을 열지 않습니다.
+        if (isRealtimeRefreshInProgress) {
+          if (own && !deferredMetaDraftNotices.has(raw)) {
+            deferredMetaDraftNotices.add(raw);
+            showToast("미저장 입력을 보관했습니다. 대지를 다시 열어 복구 여부를 확인해 주세요.");
+          }
+          continue;
+        }
+        if (declinedMetaDraftRecoveries.has(recoveryKey)) continue;
+        const source = own ? "이 창의 미저장 입력" : "다른 창·이전 작업의 미저장 입력";
+        if (!window.confirm(`${source}을 복구할까요? (${index + 1}/${candidates.length})\n\n` +
+          `현장명: ${normalizeProjectName(draft.projectName)}\n타설부위: ${normalizePourPartValue(draft.pourPart) || "(미입력)"}\n` +
+          `타설일: ${draft.pourDate || "(미입력)"}\n임시 저장: ${draft.updatedAt || "시각 미확인"}\n\n` +
+          (sameRevision ? "" : "서버 정보가 바뀌었거나 초안의 기준 버전이 확인되지 않았습니다.\n") +
+          "취소해도 초안은 삭제하지 않습니다. 다른 초안이 있으면 이어서 확인합니다.")) {
+          declinedMetaDraftRecoveries.add(recoveryKey);
+          continue;
+        }
+      }
+      state.projectName = normalizeProjectName(draft.projectName || DEFAULT_PROJECT_NAME);
+      state.pourPart = normalizePourPartValue(draft.pourPart);
+      state.pourDate = draft.pourDate || state.pourDate || getSeoulTodayDateKey();
+      if (!own) saveMetaDraft(); // 선택한 값의 사본만 자신의 새 키에 기록합니다.
+      if (candidates.length > 1) showToast("다른 미저장 초안도 보관했습니다. 새로고침하면 다시 확인할 수 있습니다.");
+      return true;
     }
-
-    state.projectName = normalizeProjectName(draft.projectName || DEFAULT_PROJECT_NAME);
-    state.pourPart = normalizePourPartValue(draft.pourPart);
-    state.pourDate = draft.pourDate || state.pourDate || toDateInputValue(new Date());
-    return true;
+    return false;
   } catch (error) {
     console.warn("Meta draft apply failed", error);
-    clearMetaDraft();
     return false;
   }
 }
 
 function clearMetaDraft(shareCode = state.shareCode) {
-  try {
-    localStorage.removeItem(META_DRAFT_PREFIX + shareCode);
-  } catch {
-    // Ignore storage cleanup errors.
-  }
+  // 무수정 탭은 다른 탭/레거시 초안뿐 아니라 자신의 다른 미저장 값도 지우지 않습니다.
+  if (shareCode && state.shareCode === shareCode) clearMetaDraftIfMatches(shareCode, lastSyncedMeta);
 }
 
 function clearMetaDraftIfMatches(shareCode, meta) {
+  if (!shareCode) return;
   try {
-    const key = META_DRAFT_PREFIX + shareCode;
+    const key = getOwnMetaDraftKey(shareCode);
     const saved = localStorage.getItem(key);
-    if (!saved) return;
-    const draft = JSON.parse(saved);
-    const matches =
-      normalizeProjectName(draft.projectName) === normalizeProjectName(meta.projectName) &&
-      normalizePourPartValue(draft.pourPart) === normalizePourPartValue(meta.pourPart) &&
-      String(draft.pourDate || "") === String(meta.pourDate || "");
-    if (matches) localStorage.removeItem(key);
-  } catch (error) {
-    console.warn("Meta draft cleanup failed", error);
-  }
+    if (saved && metaDraftMatchesMeta(JSON.parse(saved), meta)) localStorage.removeItem(key);
+  } catch (error) { console.warn("Meta draft cleanup failed", error); }
 }
 
 function rebaseMetaDraftRevision(shareCode, previousUpdatedAt, nextUpdatedAt) {
   if (!shareCode || !nextUpdatedAt || String(previousUpdatedAt || "") === String(nextUpdatedAt)) return;
   try {
-    const key = META_DRAFT_PREFIX + shareCode;
+    const key = getOwnMetaDraftKey(shareCode);
     const saved = localStorage.getItem(key);
     if (!saved) return;
     const draft = JSON.parse(saved);
     if (String(draft.baseUpdatedAt || "") !== String(previousUpdatedAt || "")) return;
     draft.baseUpdatedAt = nextUpdatedAt;
     localStorage.setItem(key, JSON.stringify(draft));
-  } catch (error) {
-    console.warn("Meta draft revision rebase failed", error);
-  }
+  } catch (error) { console.warn("Meta draft revision rebase failed", error); }
 }
 
 async function saveEntry(day, photoType = activePhotoType, patch = null) {
@@ -2149,13 +2894,14 @@ async function saveEntry(day, photoType = activePhotoType, patch = null) {
 }
 
 async function persistEntry(day, photoType = activePhotoType, patch = null) {
-  const entry = getEntry(day);
+  if (showCloudReadBlock()) return false;
+  if (normalizePhotoType(photoType) !== PHOTO_TYPES.CURING || !isSupportedPhotoSlot(day)) return false;
+  if (patch?.uploadContext) assertPhotoUploadContext(patch.uploadContext);
   const normalizedType = normalizePhotoType(photoType);
   const slotLabel = getPhotoSlotLabel(day, normalizedType);
-  const previousPhoto = patch?.photo ? getTypedPhoto(entry, normalizedType) : null;
-  const previousRainHold = isRainHoldEntry(entry);
 
   if (dbClient && state.boardId) {
+    const entry = getEntry(day);
     const atomicResult = await persistEntryAtomically(day, normalizedType, entry, patch);
     if (atomicResult.supported) {
       if (patch) {
@@ -2173,18 +2919,18 @@ async function persistEntry(day, photoType = activePhotoType, patch = null) {
       return atomicResult.saved;
     }
     return false;
-  } else {
+  }
+
+  return withCurrentLocalBoardLock(async (context) => {
+    const previousEntry = state.entries[day];
+    const entry = { ...previousEntry, dayNo: day, photos: { ...previousEntry?.photos } };
     if (patch?.photo) setTypedPhoto(entry, normalizedType, patch.photo);
     if (typeof patch?.rainHold === "boolean") entry.rainHold = patch.rainHold;
-    const saved = saveLocalBoard();
-    if (!saved) restoreEntryPatch(entry, normalizedType, previousPhoto, previousRainHold, patch);
+    const entries = { ...state.entries, [day]: entry };
+    const saved = await commitLocalBoard(context, { entries });
+    if (saved) context.board.entries[day] = entry;
     return saved;
-  }
-}
-
-function restoreEntryPatch(entry, photoType, previousPhoto, previousRainHold, patch) {
-  if (patch?.photo && previousPhoto) setTypedPhoto(entry, photoType, previousPhoto);
-  if (typeof patch?.rainHold === "boolean") entry.rainHold = previousRainHold;
+  });
 }
 
 async function persistEntryAtomically(day, photoType, entry, patch = null) {
@@ -2226,6 +2972,9 @@ async function persistEntryAtomically(day, photoType, entry, patch = null) {
 
     atomicPhotoRpcAvailable = true;
     console.error(error);
+    if (isExplicitWriteDenied(error)) {
+      return { supported: true, saved: false, oldPhotoPath: "", cleanupSafe: true };
+    }
     const verification = await verifyCloudEntryWrite(day, requestedBoardId, photoType, patch);
     return {
       supported: true,
@@ -2237,8 +2986,11 @@ async function persistEntryAtomically(day, photoType, entry, patch = null) {
 
   atomicPhotoRpcAvailable = true;
   const result = Array.isArray(data) ? data[0] : data;
-  const row = result?.entry || result;
-  if (!row) return { supported: true, saved: false };
+  const row = result?.entry;
+  if (!isCloudEntryForRequest(row, requestedBoardId, day) || !cloudEntryMatchesPatch(row, photoType, patch)) {
+    const verification = await verifyCloudEntryWrite(day, requestedBoardId, photoType, patch);
+    return { supported: true, saved: verification.confirmed, oldPhotoPath: "", cleanupSafe: verification.cleanupSafe };
+  }
   if (state.boardId === requestedBoardId) {
     state.entries[Number(row.day_no || day)] = cloudRowToEntry(row);
   }
@@ -2248,6 +3000,20 @@ async function persistEntryAtomically(day, photoType, entry, patch = null) {
     oldPhotoPath: result?.old_photo_path || "",
     cleanupSafe: true,
   };
+}
+
+function isCloudEntryForRequest(row, boardId, day) {
+  return Boolean(row && row.id && row.board_id === boardId && Number(row.day_no) === Number(day));
+}
+
+function cloudEntryMatchesPatch(row, photoType, patch) {
+  if (!patch) return true;
+  const entry = cloudRowToEntry(row);
+  const photo = getTypedPhoto(entry, photoType);
+  return (!patch.photo || (
+    String(photo.photoPath || "") === String(patch.photo.photoPath || "") &&
+    String(photo.photoUrl || "") === String(patch.photo.photoUrl || "")
+  )) && (typeof patch.rainHold !== "boolean" || isRainHoldEntry(entry) === patch.rainHold);
 }
 
 async function verifyCloudEntryWrite(day, boardId, photoType, patch) {
@@ -2261,9 +3027,10 @@ async function verifyCloudEntryWrite(day, boardId, photoType, patch) {
       .maybeSingle();
     if (error) throw error;
     if (!row) {
-      const expectedDelete = Boolean(patch.photo) && !patch.photo.photoUrl && !patch.photo.photoPath;
-      return { confirmed: expectedDelete, cleanupSafe: true };
+      // 행 부재만으로는 삭제 완료와 조회 권한으로 숨겨진 행을 구분할 수 없습니다.
+      return { confirmed: false, cleanupSafe: false };
     }
+    if (!isCloudEntryForRequest(row, boardId, day)) throw new Error("Photo save readback identity does not match the request.");
 
     const savedEntry = cloudRowToEntry(row);
     const actualPhoto = getTypedPhoto(savedEntry, photoType);
@@ -2276,7 +3043,11 @@ async function verifyCloudEntryWrite(day, boardId, photoType, patch) {
     if (confirmed && state.boardId === boardId) {
       state.entries[Number(row.day_no || day)] = savedEntry;
     }
-    return { confirmed, cleanupSafe: true };
+    const replacementReferenced = Boolean(patch.photo && (
+      (patch.photo.photoPath && actualPhoto.photoPath === patch.photo.photoPath) ||
+      (patch.photo.photoUrl && actualPhoto.photoUrl === patch.photo.photoUrl)
+    ));
+    return { confirmed, cleanupSafe: confirmed || !replacementReferenced };
   } catch (error) {
     console.warn("Photo save result could not be verified", error);
     return { confirmed: false, cleanupSafe: false };
@@ -2294,42 +3065,296 @@ function isMissingBackendFeature(error, featureName = "") {
   );
 }
 
-function saveLocalBoard() {
-  if (!state.shareCode) return false;
+function isExplicitWriteDenied(error) {
+  return String(error?.code || "") === "42501" || [401, 403].includes(Number(error?.status || error?.statusCode));
+}
 
+function isLocalBoardUnchanged(shareCode = state.shareCode, expectedRaw) {
+  if (!shareCode) return false;
+  const currentRaw = localStorage.getItem(LOCAL_PREFIX + shareCode);
+  const baseline = arguments.length > 1 ? expectedRaw : localBoardBaseValues.get(shareCode);
+  return baseline === undefined ? currentRaw === null : currentRaw === baseline;
+}
+
+function openLocalBoardRevisionStore() {
+  if (!localBoardRevisionConnection) {
+    localBoardRevisionConnection = new Promise((resolve, reject) => {
+      const request = globalThis.indexedDB.open(LOCAL_BOARD_REVISIONS_DB, 1);
+      request.onupgradeneeded = () => request.result.createObjectStore(LOCAL_BOARD_REVISIONS_STORE);
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const database = request.result;
+        database.onversionchange = () => {
+          database.close();
+          localBoardRevisionConnection = null;
+        };
+        database.onclose = () => { localBoardRevisionConnection = null; };
+        resolve(database);
+      };
+    }).catch((error) => {
+      localBoardRevisionConnection = null;
+      throw error;
+    });
+  }
+  return localBoardRevisionConnection;
+}
+
+async function localBoardRevisionTransaction(mode, operation) {
+  const database = await openLocalBoardRevisionStore();
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(LOCAL_BOARD_REVISIONS_STORE, mode);
+    transaction.onabort = () => reject(transaction.error || new Error("Local board revision transaction aborted."));
+    const request = operation(transaction.objectStore(LOCAL_BOARD_REVISIONS_STORE));
+    transaction.oncomplete = () => resolve(request.result);
+  });
+}
+
+function readLocalBoardRevision(shareCode) {
+  return localBoardRevisionTransaction("readonly", (store) => store.get(shareCode));
+}
+
+function writeLocalBoardRevision(shareCode, revision) {
+  return localBoardRevisionTransaction("readwrite", (store) =>
+    revision === undefined ? store.delete(shareCode) : store.put(revision, shareCode));
+}
+
+function matchesLocalBoardRevision(raw, revision) {
+  if (revision === undefined) return true;
+  if (revision === null || !raw) return false;
+  return JSON.parse(raw)._localRevision === revision;
+}
+
+async function getLocalBoardRecoveryBaseline(raw) {
+  if (raw === null || !globalThis.crypto?.subtle) return { raw };
+  const bytes = new TextEncoder().encode(raw);
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  return { digest: Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("") };
+}
+
+function isPendingLocalBoardWrite(revision) {
+  return revision?.kind === "pending-board-write";
+}
+
+function replaceLocalBoardRaw(shareCode, raw) {
+  const key = LOCAL_PREFIX + shareCode;
+  if (raw !== null) {
+    localStorage.setItem(key, raw);
+    return;
+  }
+  localStorage.removeItem(key);
+  saveHiddenBoardCode(shareCode);
+  clearLocalBoardDeletePreferences(shareCode);
+}
+
+async function finishLocalBoardWrite(shareCode, revision) {
   try {
+    await writeLocalBoardRevision(shareCode, revision);
+  } catch (error) {
+    // 원문은 이미 반영됐습니다. 다음 열기에서 원문을 대조해 남은 기록을 정리할 수 있습니다.
+    console.warn("Local board journal is still pending", error);
+  }
+}
+
+async function resolvePendingLocalBoardWrite(shareCode, revision, { replay = true } = {}) {
+  if (!isPendingLocalBoardWrite(revision)) return revision;
+  const { baseline, nextRaw, nextRevision } = revision;
+  const validBaseline = baseline && (typeof baseline.digest === "string" ||
+    typeof baseline.raw === "string" || baseline.raw === null);
+  const validTarget = nextRaw === null ? nextRevision === null :
+    typeof nextRaw === "string" && typeof nextRevision === "string" &&
+      matchesLocalBoardRevision(nextRaw, nextRevision);
+  if (!validBaseline || !validTarget) return revision;
+
+  const currentRaw = localStorage.getItem(LOCAL_PREFIX + shareCode);
+  const alreadyApplied = currentRaw === nextRaw;
+  if (!alreadyApplied && !replay) return revision;
+  if (!alreadyApplied) {
+    const matchesBaseline = "raw" in baseline
+      ? currentRaw === baseline.raw
+      : (await getLocalBoardRecoveryBaseline(currentRaw)).digest === baseline.digest;
+    if (!matchesBaseline || !isLocalBoardUnchanged(shareCode, currentRaw)) return revision;
+  }
+  if (!alreadyApplied || nextRaw === null) replaceLocalBoardRaw(shareCode, nextRaw);
+  await finishLocalBoardWrite(shareCode, nextRevision);
+  return nextRevision;
+}
+
+async function recoverLocalBoardWritesAtStartup() {
+  try {
+    const database = await openLocalBoardRevisionStore();
+    const pendingCodes = await new Promise((resolve, reject) => {
+      const transaction = database.transaction(LOCAL_BOARD_REVISIONS_STORE, "readonly");
+      const request = transaction.objectStore(LOCAL_BOARD_REVISIONS_STORE).openCursor();
+      const codes = [];
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        if (isPendingLocalBoardWrite(cursor.value)) codes.push(cursor.key);
+        cursor.continue();
+      };
+      transaction.onabort = () => reject(transaction.error);
+      transaction.oncomplete = () => resolve(codes);
+    });
+    for (const shareCode of pendingCodes) await recoverLocalBoardOnOpen(shareCode);
+  } catch (error) {
+    console.warn("Interrupted local board writes could not be checked", error);
+  }
+}
+
+async function recoverLocalBoardOnOpen(shareCode) {
+  try {
+    if (!shareCode) return;
+    const marker = await readLocalBoardRevision(shareCode);
+    if (!isPendingLocalBoardWrite(marker)) {
+      unresolvedLocalBoardWrites.delete(shareCode);
+      return marker;
+    }
+    unresolvedLocalBoardWrites.add(shareCode);
+    return await withLocalBoardWriteLock(async () => {
+      const current = await readLocalBoardRevision(shareCode);
+      if (!isPendingLocalBoardWrite(current)) {
+        unresolvedLocalBoardWrites.delete(shareCode);
+        return current;
+      }
+      const result = await resolvePendingLocalBoardWrite(shareCode, current);
+      if (result === current) {
+        unresolvedLocalBoardWrites.add(shareCode);
+        showToast("이전 저장과 현재 원문이 달라 자동 복원을 보류했습니다. 현재 기록을 보관할 수 있습니다.");
+      } else {
+        unresolvedLocalBoardWrites.delete(shareCode);
+      }
+      return result;
+    });
+  } catch (error) {
+    // 저장을 확인할 수 없는 브라우저에서도 기존 원문 조회와 내보내기는 허용합니다.
+    console.warn("Local board recovery could not be checked", error);
+  }
+}
+
+async function advanceLocalBoardRevision(shareCode, previous, currentRaw, nextRevision, nextRaw, canWrite) {
+  // 바꾸기 전 원문과 다음 원문을 기록해 창이 닫혀도 같은 변경만 이어갈 수 있습니다.
+  const journal = { kind: "pending-board-write", baseline: await getLocalBoardRecoveryBaseline(currentRaw), nextRevision, nextRaw };
+  if (!canWrite()) return false;
+  await writeLocalBoardRevision(shareCode, journal);
+  let applied = false;
+  try {
+    if (!canWrite()) return false;
+    replaceLocalBoardRaw(shareCode, nextRaw);
+    applied = true;
+  } finally {
+    if (!applied) {
+      try {
+        await writeLocalBoardRevision(shareCode, previous);
+      } catch (cause) {
+        throw Object.assign(new Error("Local board rollback could not be confirmed.", { cause }), {
+          name: "LocalBoardRecoveryPending",
+        });
+      }
+    }
+  }
+  await finishLocalBoardWrite(shareCode, nextRevision);
+  return true;
+}
+
+async function withLocalBoardWriteLock(write) {
+  try {
+    const locks = globalThis.navigator?.locks;
+    if (typeof locks?.request !== "function") {
+      showToast("이 브라우저에서는 안전한 로컬 저장을 지원하지 않습니다. 기존 기록의 조회와 보관은 가능합니다.");
+      return false;
+    }
+    // 원문과 삭제 표식을 함께 보호하도록 로컬 대지의 모든 쓰기가 동일한 잠금을 사용합니다.
+    return await locks.request(LOCAL_BOARD_WRITE_LOCK, { mode: "exclusive" }, write);
+  } catch (error) {
+    console.warn("Local board write coordination failed", error);
+    showToast("브라우저에서 최신 저장 상태를 확인하지 못했습니다. 기존 기록을 확인한 뒤 다시 시도해 주세요.");
+    return false;
+  }
+}
+
+async function withCurrentLocalBoardLock(write) {
+  const board = state;
+  const shareCode = board.shareCode;
+  if (!shareCode || dbClient) return false;
+  const canWrite = (raw) => {
+    if (state !== board || state.shareCode !== shareCode || dbClient) {
+      showToast("선택한 대지가 바뀌어 이전 대지의 저장을 중단했습니다.");
+      return false;
+    }
+    if (loadHiddenBoardCodes().has(shareCode) || !isLocalBoardUnchanged(shareCode, raw)) {
+      showToast("다른 창에서 이 대지를 변경했거나 삭제했습니다. 대지를 다시 열어 최신 기록을 확인한 뒤 저장해 주세요.");
+      return false;
+    }
+    return true;
+  };
+  const saved = await withLocalBoardWriteLock(async () => {
+    const marker = await readLocalBoardRevision(shareCode);
+    const revision = await resolvePendingLocalBoardWrite(shareCode, marker, { replay: false });
+    const raw = localBoardBaseValues.get(shareCode) ?? null;
+    if (!canWrite(raw)) return false;
+    if (!matchesLocalBoardRevision(raw, revision)) {
+      showToast("다른 창의 최신 저장을 확인하지 못했습니다. 대지를 다시 열어 확인한 뒤 저장해 주세요.");
+      return false;
+    }
+    return write({ board, shareCode, raw, revision, canWrite: () => canWrite(raw) });
+  });
+  if (saved) renderStorageMeter();
+  return saved;
+}
+
+function saveLocalBoard(changes = null) {
+  return withCurrentLocalBoardLock((context) => commitLocalBoard(context, changes));
+}
+
+async function commitLocalBoard(context, changes) {
+  const { board, shareCode, raw, revision, canWrite } = context;
+  try {
+    const previousRecord = raw ? JSON.parse(raw) : {};
     const updatedAt = new Date().toISOString();
-    localStorage.setItem(
-      LOCAL_PREFIX + state.shareCode,
-      JSON.stringify({
-        projectName: state.projectName,
-        pourPart: state.pourPart,
-        pourDate: state.pourDate,
-        createdAt: state.createdAt || new Date().toISOString(),
-        updatedAt,
-        entries: normalizeEntries(state.entries),
-        settings: normalizeBoardSettings(state.settings),
-      })
-    );
-    state.updatedAt = updatedAt;
-    lastSyncedMeta = {
-      projectName: normalizeProjectName(state.projectName || DEFAULT_PROJECT_NAME),
-      pourPart: normalizePourPartValue(state.pourPart),
-      pourDate: state.pourDate || "",
+    const currentFields = {
+      projectName: board.projectName,
+      pourPart: board.pourPart,
+      pourDate: board.pourDate,
+      entries: board.entries,
+      settings: board.settings,
+    };
+    // 사진이나 설정의 변경은 아직 확정하지 않은 입력값까지 저장하지 않습니다.
+    const nextRecord = changes
+      ? { ...currentFields, ...previousRecord, ...changes }
+      : { ...previousRecord, ...currentFields };
+    nextRecord.createdAt = previousRecord.createdAt || board.createdAt || updatedAt;
+    nextRecord.updatedAt = updatedAt;
+    nextRecord.pourDate ||= lastSyncedMeta.pourDate || getSeoulTodayDateKey();
+    nextRecord.entries = normalizeEntries(nextRecord.entries || {});
+    nextRecord.settings = normalizeBoardSettings(nextRecord.settings);
+    nextRecord._localRevision = window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const nextRaw = JSON.stringify(nextRecord);
+    const written = await advanceLocalBoardRevision(shareCode, revision, raw, nextRecord._localRevision, nextRaw, canWrite);
+    if (!written) return false;
+    localBoardBaseValues.set(shareCode, nextRaw);
+    board.updatedAt = updatedAt;
+    const syncedMeta = {
+      projectName: normalizeProjectName(nextRecord.projectName),
+      pourPart: normalizePourPartValue(nextRecord.pourPart),
+      pourDate: nextRecord.pourDate || "",
       updatedAt,
     };
-    clearMetaDraftIfMatches(state.shareCode, state);
-    renderStorageMeter();
+    if (state === board) lastSyncedMeta = syncedMeta;
+    clearMetaDraftIfMatches(shareCode, syncedMeta);
     return true;
   } catch (error) {
     console.error(error);
-    showToast("브라우저 저장공간이 부족합니다. 실시간 저장소 연결이 필요합니다.");
+    showToast(error?.name === "LocalBoardRecoveryPending"
+      ? "저장 결과를 확정하지 못했습니다. 해당 대지를 다시 열어 상태를 확인해 주세요."
+      : "브라우저에 안전하게 저장하지 못했습니다. 저장공간과 브라우저 설정을 확인해 주세요.");
     return false;
   }
 }
 
 async function handlePhotoUpload(photoType, day, file) {
+  if (showCurrentBoardActionBlock()) return false;
   const normalizedType = normalizePhotoType(photoType);
+  if (normalizedType !== PHOTO_TYPES.CURING || !isSupportedPhotoSlot(day)) return false;
   const typeConfig = getPhotoTypeConfig(normalizedType);
   const slotLabel = getPhotoSlotLabel(day, normalizedType);
   if (!state.shareCode || (dbClient && !state.boardId)) {
@@ -2341,16 +3366,28 @@ async function handlePhotoUpload(photoType, day, file) {
     showToast("이미지 파일만 등록할 수 있습니다.");
     return false;
   }
+  if (activePhotoMutationCount > 0) {
+    showToast("현재 사진 작업이 끝난 뒤 다시 첨부해 주세요.");
+    return false;
+  }
 
   beginPhotoMutation();
   let image = null;
   let committed = false;
   let photoPatch = null;
   try {
+    const replacement = describePhotoPlacementChange(state.entries[day], normalizedType);
+    if (replacement) {
+      const context = { client: dbClient, boardId: state.boardId, shareCode: state.shareCode };
+      if (!await confirmPhotoPlacement(normalizedType, [{ day, file, replacement }])) return false;
+      assertPhotoUploadContext(context);
+    }
     showToast(`${slotLabel} ${typeConfig.label} 사진을 압축하는 중입니다.`);
     image = await preparePhotoEntry(normalizedType, day, file);
+    assertPhotoUploadContext(image.uploadContext);
     const entry = getEntry(day);
     const patch = photoPatch = {
+      uploadContext: image.uploadContext,
       photo: image.nextPhoto,
       rainHold: normalizedType === PHOTO_TYPES.CURING ? false : isRainHoldEntry(entry),
     };
@@ -2361,7 +3398,7 @@ async function handlePhotoUpload(photoType, day, file) {
     }
     committed = true;
     await cleanupOldPhotoPath(
-      patch.usedAtomic ? (patch.replacedPhotoPath || image.oldPath) : image.oldPath,
+      patch.usedAtomic ? patch.replacedPhotoPath : image.oldPath,
       image.newPath,
     );
     return true;
@@ -2379,14 +3416,20 @@ async function handlePhotoUpload(photoType, day, file) {
 
 async function handlePhotoSelection(photoType, startDay, files) {
   const normalizedType = normalizePhotoType(photoType);
+  if (normalizedType !== PHOTO_TYPES.CURING || !isSupportedPhotoSlot(startDay)) return;
   const typeConfig = getPhotoTypeConfig(normalizedType);
   if (files.length <= 1) {
     await handlePhotoUpload(normalizedType, startDay, files[0]);
     return;
   }
+  if (showCurrentBoardActionBlock()) return;
 
   if (!state.shareCode || (dbClient && !state.boardId)) {
     showToast("새 대지를 먼저 만들어 주세요.");
+    return;
+  }
+  if (activePhotoMutationCount > 0) {
+    showToast("현재 사진 작업이 끝난 뒤 다시 첨부해 주세요.");
     return;
   }
 
@@ -2396,70 +3439,73 @@ async function handlePhotoSelection(photoType, startDay, files) {
     return;
   }
 
-  const targetDays = days(normalizedType).filter((day) => day >= startDay);
+  const targetDays = days(normalizedType).filter((day) => day >= startDay && (!dbClient || day <= CLOUD_MAX_DAY_SLOT_COUNT));
   if (!targetDays.length) return;
 
-  const maxCount = Math.min(targetDays.length, imageFiles.length);
-  const overwriteCount = targetDays.slice(0, maxCount).filter((day) => hasEntryPhoto(getEntry(day), normalizedType)).length;
-  if (overwriteCount) {
-    const ok = window.confirm(`기존 ${typeConfig.label} 사진 ${overwriteCount}장을 새 사진으로 바꿀까요?`);
-    if (!ok) return;
-  }
+  const placements = targetDays.slice(0, imageFiles.length).map((day, index) => ({
+    day,
+    file: imageFiles[index],
+    replacement: describePhotoPlacementChange(state.entries[day], normalizedType),
+  }));
+  const overflowCount = imageFiles.length - placements.length;
+  const overflowText = getOverflowPhotoText(overflowCount, normalizedType);
+  const invalidCount = files.length - imageFiles.length;
+  const invalidText = invalidCount > 0 ? ` 이미지가 아닌 파일 ${invalidCount}개는 제외했습니다.` : "";
+  const excluded = [
+    overflowCount > 0 ? `등록할 일차가 부족한 사진 ${overflowCount}장` : "",
+    invalidCount > 0 ? `이미지가 아닌 파일 ${invalidCount}개` : "",
+  ].filter(Boolean);
+  const uploadContext = { client: dbClient, boardId: state.boardId, shareCode: state.shareCode };
 
   let completed = 0;
   let failed = 0;
-  let fileIndex = 0;
-  const startLabel = getPhotoSlotLabel(targetDays[0], normalizedType);
+  const failedSlots = [];
+  const startLabel = getPhotoSlotLabel(placements[0].day, normalizedType);
   beginPhotoMutation();
   try {
-    showToast(`${startLabel}부터 ${typeConfig.label} 사진 ${maxCount}장을 등록하는 중입니다.`);
-    for (const day of targetDays) {
-      if (fileIndex >= imageFiles.length) break;
+    const excludedText = excluded.length ? `${excluded.join(", ")}는 배정하지 않습니다.` : "";
+    if (!await confirmPhotoPlacement(normalizedType, placements, excludedText)) return;
+    assertPhotoUploadContext(uploadContext);
+    showToast(`${startLabel}부터 ${typeConfig.label} 사진 ${placements.length}장을 등록하는 중입니다.`);
+    for (const { day, file } of placements) {
+      let image = null;
+      let committed = false;
+      let photoPatch = null;
 
-      let savedForDay = false;
-      while (!savedForDay && fileIndex < imageFiles.length) {
-        const file = imageFiles[fileIndex];
-        fileIndex += 1;
-        let image = null;
-        let committed = false;
-        let photoPatch = null;
-
-        try {
-          image = await preparePhotoEntry(normalizedType, day, file);
-          const entry = getEntry(day);
-          const patch = photoPatch = {
-            photo: image.nextPhoto,
-            rainHold: normalizedType === PHOTO_TYPES.CURING ? false : isRainHoldEntry(entry),
-          };
-          const saved = await persistEntry(day, normalizedType, patch);
-          if (!saved) {
-            throw new Error(`${getPhotoSlotLabel(day, normalizedType)} 저장 실패`);
-          }
-          committed = true;
-          await cleanupOldPhotoPath(
-            patch.usedAtomic ? (patch.replacedPhotoPath || image.oldPath) : image.oldPath,
-            image.newPath,
-          );
-          completed += 1;
-          savedForDay = true;
-        } catch (error) {
-          console.error(error);
-          if (image?.newPath && !committed && !photoPatch?.keepNewPathOnFailure) {
-            await cleanupNewPhotoPath(image.newPath);
-          }
-          failed += 1;
+      try {
+        assertPhotoUploadContext(uploadContext);
+        image = await preparePhotoEntry(normalizedType, day, file);
+        assertPhotoUploadContext(image.uploadContext);
+        const entry = getEntry(day);
+        const patch = photoPatch = {
+          uploadContext: image.uploadContext,
+          photo: image.nextPhoto,
+          rainHold: normalizedType === PHOTO_TYPES.CURING ? false : isRainHoldEntry(entry),
+        };
+        const saved = await persistEntry(day, normalizedType, patch);
+        if (!saved) {
+          throw new Error(`${getPhotoSlotLabel(day, normalizedType)} 저장 실패`);
         }
+        committed = true;
+        await cleanupOldPhotoPath(
+          patch.usedAtomic ? patch.replacedPhotoPath : image.oldPath,
+          image.newPath,
+        );
+        completed += 1;
+      } catch (error) {
+        console.error(error);
+        if (image?.newPath && !committed && !photoPatch?.keepNewPathOnFailure) {
+          await cleanupNewPhotoPath(image.newPath);
+        }
+        failed += 1;
+        failedSlots.push(getPhotoSlotLabel(day, normalizedType));
       }
     }
 
     await syncCurrentBoardIntoList();
     renderAll();
 
-    const overflowCount = Math.max(0, imageFiles.length - targetDays.length - failed);
-    const invalidCount = files.length - imageFiles.length;
-    const overflowText = getOverflowPhotoText(overflowCount, normalizedType);
-    const invalidText = invalidCount > 0 ? ` 이미지가 아닌 파일 ${invalidCount}개는 제외했습니다.` : "";
-    const failedText = failed > 0 ? ` 처리 실패 ${failed}장은 건너뛰었습니다.` : "";
+    const failedText = failed > 0 ? ` ${failedSlots.join(", ")} 등록 실패. 뒤 사진의 일차는 변경하지 않았습니다.` : "";
     const doneText = completed > 0
       ? `${typeConfig.label} 사진 ${completed}장을 등록했습니다.`
       : `${typeConfig.label} 사진을 등록하지 못했습니다.`;
@@ -2474,7 +3520,48 @@ async function handlePhotoSelection(photoType, startDay, files) {
   }
 }
 
+function describePhotoPlacementChange(entry, photoType) {
+  return [
+    hasEntryPhoto(entry, photoType) ? "기존 사진 교체" : "",
+    isRainHoldEntry(entry) ? "우천대기 해제" : "",
+  ].filter(Boolean).join(" · ");
+}
+
+function confirmPhotoPlacement(photoType, placements, excludedText = "") {
+  const rows = placements.map(({ day, file, replacement }) => {
+    const slot = getPhotoSlotLabel(day, photoType);
+    const dayLabel = slot === `${day}일차` ? slot : `${day}일차 · ${slot}`;
+    const date = getDateKeyForPourDay(state.pourDate, day) || "날짜 확인 필요";
+    return {
+      label: [dayLabel, date, replacement].filter(Boolean).join(" · "),
+      text: file.name || "선택한 사진",
+    };
+  });
+  const boardLabel = `${state.projectName} · ${getPourPartInlineText(state.pourPart)}`;
+  const message = [boardLabel, excludedText].filter(Boolean).join("\n");
+  return confirmDangerousAction({
+    title: "사진 배정 확인",
+    message,
+    rows,
+    confirmLabel: `${placements.length}장 등록`,
+    dangerous: placements.some(({ replacement }) => Boolean(replacement)),
+  });
+}
+
+function assertPhotoUploadContext(context) {
+  if (!context || dbClient !== context.client || state.boardId !== context.boardId || state.shareCode !== context.shareCode) {
+    throw new Error("Photo board changed while preparing the upload.");
+  }
+}
+
+function isExistingStorageObjectError(error) {
+  return Number(error?.statusCode ?? error?.status) === 409 ||
+    ["Duplicate", "ResourceAlreadyExists", "KeyAlreadyExists"].includes(String(error?.code || error?.error || ""));
+}
+
 async function preparePhotoEntry(photoType, day, file) {
+  const readBlock = getCurrentCloudReadBlockReason();
+  if (readBlock) throw new Error(readBlock);
   const normalizedType = normalizePhotoType(photoType);
   const uploadContext = {
     client: dbClient,
@@ -2483,6 +3570,7 @@ async function preparePhotoEntry(photoType, day, file) {
   };
   const uploadFile = await prepareImageFile(file);
   const image = await resizeImage(uploadFile);
+  assertPhotoUploadContext(uploadContext);
   const entry = getEntry(day);
   const previousPhoto = getTypedPhoto(entry, normalizedType);
   const oldPath = previousPhoto.photoPath;
@@ -2519,11 +3607,13 @@ async function preparePhotoEntry(photoType, day, file) {
     }
 
     if (uploadError) {
-      await uploadContext.client.storage.from(config.bucket).remove([path]).catch(() => {});
+      // upsert:false 충돌은 이 시도에서 만든 파일이 아닙니다. 기존 원본은 지우지 않습니다.
+      if (!isExistingStorageObjectError(uploadError)) await cleanupNewPhotoPath(path, uploadContext.client);
       throw uploadError;
     }
     newPath = path;
     try {
+      assertPhotoUploadContext(uploadContext);
       const { data } = uploadContext.client.storage.from(config.bucket).getPublicUrl(path);
       if (!data?.publicUrl) throw new Error("Uploaded photo URL is unavailable.");
       Object.assign(nextPhoto, {
@@ -2531,13 +3621,14 @@ async function preparePhotoEntry(photoType, day, file) {
         photoPath: path,
       });
     } catch (error) {
-      await uploadContext.client.storage.from(config.bucket).remove([path]).catch(console.error);
+      await cleanupNewPhotoPath(path, uploadContext.client);
       throw error;
     }
   }
 
   return {
     ...image,
+    uploadContext,
     oldPath,
     newPath,
     previousPhoto,
@@ -2548,8 +3639,8 @@ async function preparePhotoEntry(photoType, day, file) {
 async function cleanupOldPhotoPath(oldPath, newPath) {
   if (!dbClient || !oldPath || oldPath === newPath) return;
   try {
-    const { error } = await dbClient.storage.from(config.bucket).remove([oldPath]);
-    if (error) {
+    const { data, error } = await dbClient.storage.from(config.bucket).remove([oldPath]);
+    if (error || !data?.some((item) => item.name === oldPath)) {
       queueStorageCleanupPath(oldPath);
       console.warn("Replaced photo storage cleanup failed", error);
     }
@@ -2559,11 +3650,11 @@ async function cleanupOldPhotoPath(oldPath, newPath) {
   }
 }
 
-async function cleanupNewPhotoPath(newPath) {
-  if (!dbClient || !newPath) return;
+async function cleanupNewPhotoPath(newPath, client = dbClient) {
+  if (!client || !newPath) return;
   try {
-    const { error } = await dbClient.storage.from(config.bucket).remove([newPath]);
-    if (error) {
+    const { data, error } = await client.storage.from(config.bucket).remove([newPath]);
+    if (error || !data?.some((item) => item.name === newPath)) {
       queueStorageCleanupPath(newPath);
       console.warn("Failed photo upload cleanup failed", error);
     }
@@ -2574,15 +3665,29 @@ async function cleanupNewPhotoPath(newPath) {
 }
 
 function queueStorageCleanupPath(path) {
-  if (!path) return;
+  if (!path) return true;
+  unsavedStorageCleanupPaths.add(String(path));
+  return savePendingStorageCleanupPaths();
+}
+
+function savePendingStorageCleanupPaths() {
+  if (!unsavedStorageCleanupPaths.size) return true;
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_CLEANUP_QUEUE_KEY) || "[]");
-    const paths = new Set(Array.isArray(saved) ? saved.filter(Boolean).map(String) : []);
-    paths.add(String(path));
-    localStorage.setItem(STORAGE_CLEANUP_QUEUE_KEY, JSON.stringify(Array.from(paths).slice(-500)));
-  } catch {
-    // 재시도 목록 저장 실패는 원래 사진 저장 결과를 되돌리지 않습니다.
+    if (!Array.isArray(saved)) throw new Error("Invalid storage cleanup queue");
+    const paths = new Set([...saved.filter(Boolean).map(String), ...unsavedStorageCleanupPaths]);
+    localStorage.setItem(STORAGE_CLEANUP_QUEUE_KEY, JSON.stringify(Array.from(paths)));
+    unsavedStorageCleanupPaths.clear();
+  } catch (error) {
+    // 현재 탭에서는 경로를 보존하고 기존 저장 기록은 덮어쓰지 않습니다.
+    console.warn("Could not save storage cleanup paths", error);
   }
+  renderStorageCleanupNotice();
+  return unsavedStorageCleanupPaths.size === 0;
+}
+
+function renderStorageCleanupNotice() {
+  if (elements.storageCleanupNotice) elements.storageCleanupNotice.hidden = unsavedStorageCleanupPaths.size === 0;
 }
 
 async function flushStorageCleanupQueue() {
@@ -2595,16 +3700,28 @@ async function flushStorageCleanupQueue() {
     return;
   }
   if (!paths.length) return;
-  const { error } = await dbClient.storage.from(config.bucket).remove(paths);
+  const { data, error } = await dbClient.storage.from(config.bucket).remove(paths);
   if (error) throw error;
+  const removedPaths = new Set((data || []).map((item) => item.name));
   try {
-    localStorage.removeItem(STORAGE_CLEANUP_QUEUE_KEY);
+    const latest = JSON.parse(localStorage.getItem(STORAGE_CLEANUP_QUEUE_KEY) || "[]");
+    if (!Array.isArray(latest)) return;
+    const remaining = latest.filter((path) => !removedPaths.has(path));
+    if (remaining.length) {
+      localStorage.setItem(STORAGE_CLEANUP_QUEUE_KEY, JSON.stringify(remaining));
+    } else {
+      localStorage.removeItem(STORAGE_CLEANUP_QUEUE_KEY);
+    }
   } catch {
     // 이미 파일은 정리됐으므로 다음 재시도에서 같은 경로 삭제를 반복해도 안전합니다.
   }
 }
 
 async function deletePhoto(photoType, day, { skipConfirm = false } = {}) {
+  if (!isAdminMode) {
+    showToast("관리자 모드에서만 사진을 삭제할 수 있습니다.");
+    return false;
+  }
   const normalizedType = normalizePhotoType(photoType);
   const typeConfig = getPhotoTypeConfig(normalizedType);
   const slotLabel = getPhotoSlotLabel(day, normalizedType);
@@ -2640,7 +3757,7 @@ async function deletePhoto(photoType, day, { skipConfirm = false } = {}) {
     }
 
     const removedPath = patch.usedAtomic
-      ? (patch.replacedPhotoPath || previousPhoto.photoPath)
+      ? patch.replacedPhotoPath
       : previousPhoto.photoPath;
     await cleanupOldPhotoPath(removedPath, "");
     return true;
@@ -2700,7 +3817,7 @@ function getPhotoTypeConfig(photoType = activePhotoType) {
 
 function getPhotoSlotLabel(slot, photoType = activePhotoType, settings = state.settings) {
   const normalizedType = normalizePhotoType(photoType);
-  // 습윤양생 일차는 관리자가 지정한 사용자 이름을 우선 사용(없으면 "N일차").
+  // 기존 대지에 저장된 일차 이름을 유지합니다.
   if (normalizedType === PHOTO_TYPES.CURING) {
     const custom = getDaySlotCustomLabel(slot, settings);
     if (custom) return custom;
@@ -2727,56 +3844,6 @@ function getOverflowPhotoText(count, photoType = activePhotoType) {
   return ` ${count}장은 등록 가능한 일차 칸을 넘어 제외했습니다.`;
 }
 
-function setActivePhotoType(photoType) {
-  const nextType = normalizePhotoType(photoType);
-  // 온도측정 탭은 관리자 모드에서만 선택 가능(일반 모드에서는 흡수되어 접근 불가).
-  if (nextType === PHOTO_TYPES.TEMPERATURE && !isAdminMode) {
-    return;
-  }
-  if (activePhotoMutationCount > 0 && activePhotoType !== nextType) {
-    showToast("현재 저장 작업이 끝난 뒤 사진 종류를 바꿔 주세요.");
-    return;
-  }
-  if (activePhotoType === nextType) {
-    renderPhotoTypeControls();
-    return;
-  }
-
-  activePhotoType = nextType;
-  renderSummary();
-  if (!isFilePickerOpen) {
-    renderDayGrid();
-  }
-  renderPrintArea();
-  renderPhotoTypeControls();
-}
-
-function renderPhotoTypeControls() {
-  const configForActive = getPhotoTypeConfig(activePhotoType);
-  if (elements.photoSectionTitle) {
-    elements.photoSectionTitle.textContent = configForActive.sectionTitle;
-  }
-
-  elements.photoTypeTabs?.querySelectorAll("[data-photo-type]").forEach((button) => {
-    const buttonPhotoType = normalizePhotoType(button.dataset.photoType);
-    const selected = buttonPhotoType === activePhotoType;
-    const isTemperatureButton = buttonPhotoType === PHOTO_TYPES.TEMPERATURE;
-    const hideTemperatureButton = isTemperatureButton && !isAdminMode;
-    button.setAttribute("aria-selected", String(selected));
-    button.hidden = hideTemperatureButton;
-    button.disabled = hideTemperatureButton;
-    button.tabIndex = hideTemperatureButton ? -1 : 0;
-    if (hideTemperatureButton) {
-      button.setAttribute("aria-hidden", "true");
-    } else {
-      button.removeAttribute("aria-hidden");
-    }
-    button.classList.toggle("active", selected);
-    button.classList.toggle("temperature-stealth-tab", hideTemperatureButton);
-    button.classList.toggle("temperature-visible-tab", isTemperatureButton && isAdminMode);
-  });
-}
-
 // ===== 관리자 모드 =====
 function loadAdminMode() {
   try {
@@ -2789,6 +3856,7 @@ function loadAdminMode() {
 function setAdminMode(on) {
   isAdminMode = Boolean(on);
   if (!isAdminMode) weatherMismatchFilterActive = false;
+  restoreLockedPourDate();
   try {
     localStorage.setItem(ADMIN_MODE_STORAGE_KEY, isAdminMode ? "1" : "0");
   } catch {
@@ -2796,25 +3864,20 @@ function setAdminMode(on) {
   }
   applyAdminModeUi();
 
-  // 관리자 모드를 끄면서 온도측정 탭을 보고 있었다면 습윤양생으로 되돌립니다.
-  if (!isAdminMode && activePhotoType === PHOTO_TYPES.TEMPERATURE) {
-    activePhotoType = PHOTO_TYPES.CURING;
-    renderPhotoTypeControls();
-  } else {
-    renderPhotoTypeControls();
-  }
   renderAll();
   if (isAdminMode) loadWeatherData().catch(() => {});
 }
 
 function applyAdminModeUi() {
   document.body.classList.toggle("admin-mode", isAdminMode);
-  const dateEditable = canEditPourDate();
+  const dateReadOnly = Boolean(getCurrentCloudBoardDateIssueReason());
+  if (elements.projectNameInput) elements.projectNameInput.readOnly = dateReadOnly;
+  if (elements.pourPartInput) elements.pourPartInput.readOnly = dateReadOnly;
+  const dateEditable = !dateReadOnly && canEditPourDate();
   // 일반 모드는 기존 대지의 타설일만 잠그고, 새 대지 입력 중에는 날짜 선택을 허용합니다.
   if (elements.pourDateInput) elements.pourDateInput.readOnly = !dateEditable;
   if (elements.prevPourDateButton) elements.prevPourDateButton.disabled = !dateEditable;
   if (elements.nextPourDateButton) elements.nextPourDateButton.disabled = !dateEditable;
-  renderDaySlotBlindButton();
 }
 
 function isNewBoardDraft() {
@@ -2825,15 +3888,24 @@ function canEditPourDate() {
   return isAdminMode || isNewBoardDraft();
 }
 
+function restoreLockedPourDate() {
+  if (canEditPourDate() || !isValidDateKey(lastSyncedMeta.pourDate)) return;
+  state.pourDate = lastSyncedMeta.pourDate;
+  elements.pourDateInput.value = lastSyncedMeta.pourDate;
+}
+
 function getWeatherFunctionUrl() {
   if (config.weatherFunctionUrl) return String(config.weatherFunctionUrl);
   if (!config.supabaseUrl) return "";
   return `${String(config.supabaseUrl).replace(/\/$/, "")}/functions/v1/${WEATHER_FUNCTION_NAME}`;
 }
 
-async function loadWeatherData({ force = false } = {}) {
-  if (!force && (weatherLoadState === "loading" || weatherLoadState === "loaded")) return;
+async function loadWeatherData({ force = false, recheck = false } = {}) {
+  if (!force && (weatherLoadState === "loading" || (weatherLoadState === "loaded" && !recheck))) return;
 
+  const requestSequence = ++weatherLoadSequence;
+  weatherRequestController?.abort();
+  weatherRequestController = null;
   const functionUrl = getWeatherFunctionUrl();
   if (!functionUrl) {
     weatherLoadState = "error";
@@ -2842,12 +3914,16 @@ async function loadWeatherData({ force = false } = {}) {
     return;
   }
 
+  const retrying = weatherLoadState === "error";
+  weatherRequestStartedAt = Date.now();
   weatherLoadState = "loading";
-  weatherLoadError = "";
-  weatherLiveWarning = "";
-  renderWeatherDataIfVisible();
+  if (!isInitializing) {
+    if (weatherHasSuccessfulLoad || retrying) renderWeatherDataIfVisible();
+    else if (isAdminMode) renderWeatherAuditPanel();
+  }
 
   const controller = new AbortController();
+  weatherRequestController = controller;
   const timeoutId = window.setTimeout(() => controller.abort(), WEATHER_REQUEST_TIMEOUT_MS);
   const headers = { Accept: "application/json" };
   if (config.supabaseAnonKey) {
@@ -2858,7 +3934,7 @@ async function loadWeatherData({ force = false } = {}) {
     const url = new URL(functionUrl);
     url.searchParams.set("stationId", WEATHER_STATION_ID);
     if (force) url.searchParams.set("refresh", String(Date.now()));
-    const response = await fetch(url, { headers, signal: controller.signal });
+    const response = await fetch(url, { headers, signal: controller.signal, cache: recheck ? "no-cache" : "default" });
     if (!response.ok) {
       let detail = "";
       try {
@@ -2871,44 +3947,78 @@ async function loadWeatherData({ force = false } = {}) {
     }
 
     const payload = await response.json();
-    const items = Array.isArray(payload?.items) ? payload.items : [];
+    if (!Array.isArray(payload?.items)) throw new Error("기상 자료 형식을 확인하지 못했습니다.");
+    if ([payload.station?.id, payload.stationId, payload.source?.stationId]
+      .some((id) => id != null && String(id) !== WEATHER_STATION_ID)) {
+      throw new Error("선택한 관측소와 다른 자료를 받았습니다.");
+    }
+    const items = payload.items;
     const nextMap = new Map();
     items.forEach((item) => {
       const date = String(item?.date || "");
+      const rawRain = item?.rainMm;
       const rainMm = Number(item?.rainMm);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(rainMm)) return;
+      if (!isValidDateKey(date) || !["number", "string"].includes(typeof rawRain)
+        || String(rawRain).trim() === "" || !Number.isFinite(rainMm) || rainMm < 0) return;
+      if (nextMap.get(date)?.isFinal && item.isFinal !== true) return;
       nextMap.set(date, {
         date,
-        rainMm: Math.max(0, rainMm),
-        isFinal: item?.isFinal !== false,
+        rainMm,
+        isFinal: item?.isFinal === true,
         fetchedAt: String(item?.fetchedAt || payload?.fetchedAt || ""),
         source: String(item?.source || payload?.source?.name || "기상청"),
       });
     });
+    if (items.length && !nextMap.size) throw new Error("유효한 강수 기록을 확인하지 못했습니다.");
 
+    // 재조회가 겹쳐도 가장 나중에 시작한 요청만 화면과 출력 근거를 바꿉니다.
+    if (requestSequence !== weatherLoadSequence) return;
+    if (payload.persistence?.available === false) {
+      const today = getSeoulTodayDateKey();
+      for (const [date, record] of weatherDailyByDate) {
+        if (date < today && record?.isFinal && !nextMap.get(date)?.isFinal) {
+          nextMap.set(date, { ...record, retained: true });
+        }
+      }
+    }
     weatherDailyByDate = nextMap;
     weatherFetchedAt = String(payload?.fetchedAt || "");
+    weatherLastCheckedAt = new Date().toISOString();
+    weatherHasSuccessfulLoad = true;
     weatherPersistenceAvailable = payload?.persistence?.available === true;
     weatherPersistenceMessage = String(payload?.persistence?.message || "");
     weatherLiveWarning = String(payload?.warning || "");
+    weatherLoadError = "";
     weatherLoadState = "loaded";
   } catch (error) {
+    if (requestSequence !== weatherLoadSequence) return;
+    // 실패한 갱신은 마지막 성공 자료·수집 시각·출처를 지우지 않습니다.
     weatherLoadState = "error";
     weatherLoadError = error?.name === "AbortError"
       ? "기상 조회 시간이 초과됐습니다."
       : error?.message || "기상자료를 확인하지 못했습니다.";
   } finally {
     window.clearTimeout(timeoutId);
-    renderWeatherDataIfVisible();
+    if (requestSequence === weatherLoadSequence) {
+      weatherRequestController = null;
+      renderWeatherDataIfVisible();
+      window.dispatchEvent(new Event("workspace-summer-weather-settled"));
+    }
   }
 }
 
 function renderWeatherDataIfVisible() {
+  if (isInitializing) return;
+  if (document.documentElement.dataset.season === "hanjung") {
+    window.dispatchEvent(new Event("workspace-summer-weather-change"));
+    return;
+  }
   if (isAdminMode) renderWeatherAuditPanel();
-  renderBoardList();
-  if (activePhotoType === PHOTO_TYPES.CURING) {
+  if (boardList.some((board) => hasRainHoldEntries(board.entries))) scheduleBoardListRender();
+  if (activePhotoType === PHOTO_TYPES.CURING && (isAdminMode || hasRainHoldEntries(state.entries))) {
     renderSummary();
     if (!isFilePickerOpen) renderDayGrid();
+    renderPrintArea();
   }
 }
 
@@ -2917,10 +4027,17 @@ function getDayDateKey(day) {
   return getDateKeyForPourDay(state.pourDate, day);
 }
 
+function isValidDateKey(value) {
+  const text = String(value || "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+  const date = new Date(`${text}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === text;
+}
+
 function getDateKeyForPourDay(pourDate, day) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(pourDate || ""));
   const dayNo = Number(day);
-  if (!match || !Number.isInteger(dayNo) || dayNo < 1) return "";
+  if (!match || !isValidDateKey(pourDate) || !Number.isInteger(dayNo) || dayNo < 1) return "";
   const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + dayNo - 1));
   return Number.isNaN(date.getTime()) ? "" : date.toISOString().slice(0, 10);
 }
@@ -2933,7 +4050,9 @@ const SEOUL_TODAY_CACHE_MS = 60 * 1000;
 
 function getSeoulTodayDateKey() {
   const now = Date.now();
-  if (seoulTodayCache.value && now - seoulTodayCache.at < SEOUL_TODAY_CACHE_MS) {
+  const cacheAge = now - seoulTodayCache.at;
+  // 자동 시각 교정 등으로 기기 시각이 뒤로 이동하면 기존 날짜를 재사용하지 않습니다.
+  if (seoulTodayCache.value && cacheAge >= 0 && cacheAge < SEOUL_TODAY_CACHE_MS) {
     return seoulTodayCache.value;
   }
 
@@ -2967,8 +4086,10 @@ function isPourDayDue(pourDate, dayNo, today = getSeoulTodayDateKey()) {
 }
 
 function getRainAuditStatus(pourDate, dayNo) {
-  const date = getDateKeyForPourDay(pourDate, dayNo);
-  const today = getSeoulTodayDateKey();
+  return getDailyRainAuditStatus(getDateKeyForPourDay(pourDate, dayNo));
+}
+
+function getDailyRainAuditStatus(date, today = getSeoulTodayDateKey()) {
   if (!date) return "no-data";
   if (date > today) return "future";
   const weather = getWeatherRecord(date);
@@ -2989,11 +4110,15 @@ function renderWeatherProof(day, rainHold) {
     className += " is-unavailable";
     text = "타설일 입력 필요";
     title = "타설일을 입력하면 날짜별 강수량을 확인합니다.";
-  } else if (weatherLoadState === "error") {
+  } else if (date > getSeoulTodayDateKey()) {
+    className += " is-pending";
+    text = "관측 예정";
+    title = `${date} 관측 이후 강수량을 확인합니다.`;
+  } else if (weatherLoadState === "error" && !getWeatherRecord(date)) {
     className += " is-unavailable";
     text = "기상자료 연결 필요";
     title = weatherLoadError || "기상자료를 확인하지 못했습니다.";
-  } else if (weatherLoadState === "loaded") {
+  } else if (weatherLoadState === "loaded" || weatherHasSuccessfulLoad) {
     if (!weatherDailyByDate.has(date)) {
       className += " is-unavailable";
       text = "기상자료 없음 · 확인 불가";
@@ -3002,23 +4127,32 @@ function renderWeatherProof(day, rainHold) {
       const record = getWeatherRecord(date);
       const rainMm = Number(record?.rainMm || 0);
       const rainText = formatRainMm(rainMm);
-      const fetchedText = record?.fetchedAt ? ` · 수집 ${formatDateTime(record.fetchedAt)}` : "";
+      const fetchedAt = record?.fetchedAt || (record?.retained ? "" : weatherFetchedAt);
+      const fetchedText = fetchedAt ? ` · 수집 ${formatDateTime(fetchedAt)}` : "";
       if (date === getSeoulTodayDateKey() || record?.isFinal === false) {
         className += " is-pending";
         text = `기상청 집계 중 · ${rainText}`;
         title = `${date} ${WEATHER_STATION_NAME} 당일 누적강수량 ${rainText}이며 최종값은 다음 날 확정됩니다.${fetchedText}`;
       } else if (rainMm > 0) {
         className += " is-rain";
-        text = `기상청 ✓ 비 확인 · ${rainText}`;
+        text = `기상청 비 확인 · ${rainText}`;
         title = `${date} ${WEATHER_STATION_NAME} 일강수량 ${rainText}${fetchedText}`;
       } else if (rainHold) {
         className += " is-mismatch";
-        text = "기상청 ⚠ 미관측·현장확인 · 0mm";
+        text = "기상청 미관측·현장확인 · 0mm";
         title = `${date} ${WEATHER_STATION_NAME} 일강수량은 0mm입니다. 국지성 강수 가능성이 있어 현장 확인이 필요합니다.${fetchedText}`;
       } else {
         className += " is-dry";
         text = "기상청 비 미관측 · 0mm";
         title = `${date} ${WEATHER_STATION_NAME} 일강수량 0mm${fetchedText}`;
+      }
+      if (weatherLoadState !== "loaded" || weatherLiveWarning || record?.retained) {
+        text += " · 이전 자료";
+        title += weatherLoadState === "error"
+          ? ` · 현재 갱신 실패: ${weatherLoadError || "연결 상태를 확인해 주세요."} 이전에 조회한 자료입니다.`
+          : weatherLoadState === "loading"
+            ? " · 다시 조회하는 중이며 이전에 조회한 자료입니다."
+            : " · 저장된 이전 관측 자료입니다.";
       }
     }
   }
@@ -3034,6 +4168,10 @@ function formatRainMm(value) {
 
 function isBoardRainHoldEntry(entry) {
   return isRainHoldEntry(entry) || parseEntryMemo(entry?.memo).rainHold;
+}
+
+function hasRainHoldEntries(entries) {
+  return Object.values(entries || {}).some(isBoardRainHoldEntry);
 }
 
 function getBoardRainAuditRecords(board) {
@@ -3066,9 +4204,18 @@ function getRainAuditStats(sourceBoards = boardList) {
 }
 
 function handleWeatherAuditClick(event) {
+  if (!isAdminMode) return;
   const refreshButton = event.target.closest("[data-weather-refresh]");
   if (refreshButton) {
-    loadWeatherData({ force: true }).catch(console.error);
+    if (weatherLoadState !== "loading") loadWeatherData({ force: true }).catch(console.error);
+    return;
+  }
+
+  const detailButton = event.target.closest("[data-weather-detail]");
+  if (detailButton) {
+    const detail = detailButton.dataset.weatherDetail;
+    weatherAuditDetail = weatherAuditDetail === detail ? "" : detail;
+    renderWeatherAuditPanel();
     return;
   }
 
@@ -3084,73 +4231,145 @@ function handleWeatherAuditClick(event) {
   if (recordButton) openBoard(recordButton.dataset.weatherBoardCode).catch(console.error);
 }
 
+function getWeatherConnectionLabel() {
+  if (weatherLoadState === "idle" || weatherLoadState === "loading") {
+    return { label: weatherHasSuccessfulLoad ? "갱신 중 · 이전 자료" : "조회 중", tone: "loading" };
+  }
+  if (weatherLoadState === "error") {
+    return { label: weatherHasSuccessfulLoad ? "조회 실패 · 이전 자료" : "조회 실패", tone: "warning" };
+  }
+  if (weatherLiveWarning) return { label: "저장 자료", tone: "warning" };
+  if (!weatherPersistenceAvailable) return { label: "저장 상태 미확인", tone: "warning" };
+  return { label: "", tone: "" };
+}
+
+function renderWeatherAuditChecks(records, mismatchCount) {
+  if (!records.length) return '<p class="weather-audit-empty">확인이 필요한 항목이 없습니다.</p>';
+  const noDataCount = records.length - mismatchCount;
+  const breakdown = [mismatchCount ? `0mm ${mismatchCount}건` : "", noDataCount ? `일자료 없음 ${noDataCount}건` : ""]
+    .filter(Boolean).join(" · ");
+  return `
+    <div class="weather-audit-detail-header">
+      <strong>${breakdown}</strong>
+      ${mismatchCount || weatherMismatchFilterActive ? `
+        <button class="small-button weather-audit-action" type="button" data-weather-mismatch-filter data-weather-focus="filter" aria-pressed="${weatherMismatchFilterActive}">
+          ${weatherMismatchFilterActive ? "전체 목록" : "0mm 대지만 보기"}
+        </button>` : ""}
+    </div>
+    <div class="weather-audit-checks">
+      ${records.map((record) => `
+        <button class="weather-audit-record" type="button" data-weather-board-code="${escapeAttribute(record.board.shareCode)}"
+          data-weather-focus="${escapeAttribute(`${record.board.shareCode}:${record.dayNo}`)}">
+          <span>${escapeHtml(record.date || "날짜 미확인")}</span>
+          <strong>${escapeHtml(getPourPartInlineText(record.board.pourPart))}</strong>
+          <small>${record.dayNo}일차 · ${record.status === "mismatch" ? "0mm · 현장 확인" : "일자료 없음"}</small>
+        </button>
+      `).join("")}
+    </div>
+    ${mismatchCount ? '<p class="weather-audit-note">0mm는 관측소 기준입니다. 현장 기록과 함께 확인하세요.</p>' : ""}
+  `;
+}
+
+function weatherAuditIcon(path) {
+  return `<svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="${path}"/></svg>`;
+}
+
 function renderWeatherAuditPanel() {
-  if (!elements.weatherAuditPanel) return;
+  const panel = elements.weatherAuditPanel;
+  if (!panel) return;
   if (!isAdminMode) {
-    elements.weatherAuditPanel.innerHTML = "";
+    if (weatherAuditMarkup) panel.replaceChildren();
+    weatherAuditMarkup = "";
+    weatherAuditDetail = "";
     return;
   }
 
   const stats = getRainAuditStats();
-  const mismatches = stats.records.filter((record) => record.status === "mismatch");
-  const persistenceClass = weatherPersistenceAvailable ? "is-ok" : "is-warning";
-  let connectionText = "기상자료 확인 대기";
-  let connectionClass = "is-loading";
+  if (!stats.mismatch) weatherMismatchFilterActive = false;
+  const awaitingFirstResult = !weatherHasSuccessfulLoad && (weatherLoadState === "idle" || weatherLoadState === "loading");
+  const needsReview = stats.mismatch + (awaitingFirstResult ? 0 : stats.noData);
+  const pending = stats.pending + (awaitingFirstResult ? stats.noData : 0);
+  const busy = weatherLoadState === "loading";
+  const connection = getWeatherConnectionLabel();
+  const checkedAt = Date.parse(weatherLastCheckedAt);
+  const checkedTime = Number.isFinite(checkedAt) ? getDateTimeFormatter("ko-KR", {
+    timeZone: "Asia/Seoul", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).format(new Date(checkedAt)) : "";
+  const issuesOpen = weatherAuditDetail === "checks";
+  const sourceOpen = weatherAuditDetail === "source";
+  const station = `기상청 · ${WEATHER_STATION_NAME} ${WEATHER_STATION_ID}`;
+  const clockIcon = weatherAuditIcon("M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 7v5l3 2");
+  const warningIcon = weatherAuditIcon("M12 3 2.5 20h19L12 3ZM12 9v4m0 3h.01");
 
-  if (weatherLoadState === "loading") {
-    connectionText = "기상청 자료를 확인하는 중입니다.";
-  } else if (weatherLoadState === "error") {
-    connectionText = weatherLoadError || "기상자료를 확인하지 못했습니다.";
-    connectionClass = "is-error";
-  } else if (weatherLoadState === "loaded") {
-    connectionClass = persistenceClass;
-    if (!weatherPersistenceAvailable) {
-      connectionText = weatherPersistenceMessage || "과거 기상자료 영구 저장 연결을 확인해 주세요.";
-    } else if (weatherLiveWarning) {
-      connectionText = `실시간 조회 지연 · 저장된 과거자료로 표시 중 (${weatherLiveWarning})`;
-      connectionClass = "is-warning";
-    } else {
-      const fetchedText = weatherFetchedAt ? ` · 최근 조회 ${formatDateTime(weatherFetchedAt)}` : "";
-      connectionText = `과거 기상자료 자동 저장 정상${fetchedText}`;
-    }
-  }
-
-  const mismatchList = mismatches.length
-    ? `<div class="weather-audit-mismatch-list" aria-label="기상청 미관측 목록">
-        ${mismatches.map((record) => `
-          <button class="weather-audit-record" type="button" data-weather-board-code="${escapeAttribute(record.board.shareCode)}">
-            <span>${escapeHtml(record.date || "날짜 없음")}</span>
-            <strong>${escapeHtml(getPourPartInlineText(record.board.pourPart))}</strong>
-            <small>${escapeHtml(`${record.dayNo}일차 · 0mm · 현장확인 필요`)}</small>
-          </button>
-        `).join("")}
-      </div>`
-    : `<p class="weather-audit-empty">현재 기상청 0mm 불일치 건이 없습니다.</p>`;
-
-  elements.weatherAuditPanel.innerHTML = `
-    <div class="weather-audit-heading">
-      <div>
-        <strong>기상청 우천 검증</strong>
-        <p>${escapeHtml(`${WEATHER_STATION_NAME} ${WEATHER_STATION_ID} · 현장 약 ${WEATHER_STATION_DISTANCE_KM}km · 일강수량 0mm 초과 시 비 확인`)}</p>
+  const markup = `
+    <div class="weather-overview">
+      <h3 class="weather-heading" title="${escapeAttribute(station)}">우천 검증</h3>
+      <div class="weather-metrics">
+        ${stats.registered ? `
+          <span class="weather-total" role="group" title="강수 확인" aria-label="우천 등록 ${stats.registered}건 중 강수 확인 ${awaitingFirstResult ? "대기 중" : `${stats.confirmed}건`}">
+            ${weatherAuditIcon("M12 3C9 7.5 5.5 10.5 5.5 14.5a6.5 6.5 0 0 0 13 0C18.5 10.5 15 7.5 12 3Z")}
+            <strong>${awaitingFirstResult ? "–" : stats.confirmed}<small>/${stats.registered}</small></strong>
+            <progress class="weather-progress" max="${stats.registered}" ${awaitingFirstResult ? "" : `value="${stats.confirmed}"`} aria-hidden="true"></progress>
+          </span>` : '<span class="weather-no-records">우천 등록 없음</span>'}
+        ${pending && (!awaitingFirstResult || pending !== stats.registered) ? `<span class="weather-pending" title="${pending}건 대기" role="img" aria-label="${pending}건 대기">${clockIcon}<strong>${pending}</strong></span>` : ""}
+        ${needsReview || issuesOpen ? `
+          <button class="small-button weather-review-button" type="button" data-weather-detail="checks" data-weather-focus="checks"
+            title="확인 필요 ${needsReview}건" aria-label="확인 필요 ${needsReview}건" aria-expanded="${issuesOpen}" aria-controls="weatherAuditChecks">
+            ${warningIcon}<strong>${needsReview}</strong></button>` : ""}
       </div>
-      <button class="small-button weather-refresh-button" type="button" data-weather-refresh ${weatherLoadState === "loading" ? "disabled" : ""}>다시 조회</button>
+      <div class="weather-status" role="status">
+        ${connection.label ? `<span class="weather-status-label ${connection.tone}" role="img" aria-label="${escapeAttribute(connection.label)}" title="${escapeAttribute(connection.label)}">${connection.tone === "warning" ? warningIcon : clockIcon}</span>` : ""}
+        ${checkedTime ? `<time datetime="${escapeAttribute(weatherLastCheckedAt)}" title="최근 조회 성공 시각 (한국시간)">${escapeHtml(checkedTime)}</time>` : ""}
+      </div>
+      <div class="weather-actions">
+        <button class="small-button weather-audit-action weather-icon-button" type="button" data-weather-detail="source" data-weather-focus="source"
+          title="관측 정보" aria-label="관측 정보" aria-expanded="${sourceOpen}" aria-controls="weatherAuditSource">
+          ${weatherAuditIcon("M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 11v6m0-10h.01")}</button>
+        <button class="small-button weather-audit-action weather-icon-button weather-refresh-button" type="button" data-weather-refresh data-weather-focus="refresh"
+          title="다시 조회" aria-label="다시 조회" aria-disabled="${busy}">
+          ${weatherAuditIcon("M20 10a8 8 0 1 0-2 8m2-13v5h-5")}</button>
+      </div>
     </div>
-    <div class="weather-audit-stats">
-      <span><small>우천 등록</small><strong>${stats.registered}</strong></span>
-      <span class="is-confirmed"><small>강수 확인</small><strong>${stats.confirmed}</strong></span>
-      <span class="is-mismatch"><small>0mm·현장확인</small><strong>${stats.mismatch}</strong></span>
-      <span class="is-no-data"><small>자료 없음</small><strong>${stats.noData}</strong></span>
-      <span class="is-pending"><small>미도래·집계 중</small><strong>${stats.pending}</strong></span>
+    <div id="weatherAuditChecks" class="weather-audit-detail" ${issuesOpen ? "" : "hidden"}>
+      ${issuesOpen ? renderWeatherAuditChecks(stats.records.filter((record) =>
+        record.status === "mismatch" || (!awaitingFirstResult && record.status === "no-data")), stats.mismatch) : ""}
     </div>
-    <div class="weather-audit-toolbar">
-      <span class="weather-audit-connection ${connectionClass}">${escapeHtml(connectionText)}</span>
-      <button class="small-button weather-mismatch-filter ${weatherMismatchFilterActive ? "active" : ""}" type="button" data-weather-mismatch-filter aria-pressed="${weatherMismatchFilterActive}">
-        ${weatherMismatchFilterActive ? "전체 대지 보기" : `불일치 ${stats.mismatch}건만 보기`}
-      </button>
+    <div id="weatherAuditSource" class="weather-audit-detail" ${sourceOpen ? "" : "hidden"}>
+      ${sourceOpen ? `
+        <dl class="weather-source">
+          <div><dt>관측소</dt><dd>${escapeHtml(station)}</dd></div>
+          <div><dt>위치</dt><dd>${WEATHER_STATION_ADDRESS}</dd></div>
+          <div><dt>전날 일강수량</dt><dd>오전 10시 이후 확인</dd></div>
+        </dl>
+        ${weatherLoadError || weatherLiveWarning || (!weatherPersistenceAvailable && weatherPersistenceMessage)
+          ? `<p class="weather-audit-note">${escapeHtml(weatherLoadError || weatherLiveWarning || weatherPersistenceMessage)}</p>` : ""}
+        <a class="weather-source-link" data-weather-focus="station-link" href="https://data.kma.go.kr/tmeta/stn/selectStnDetail.do?pgmNo=82&amp;isSelectStn=Y&amp;stdStnNo=494" target="_blank" rel="noopener noreferrer">기상청 지점 정보 ↗</a>
+      ` : ""}
     </div>
-    ${mismatchList}
-    <p class="weather-audit-note">0mm는 허위 판정이 아니라 ‘기상청 미관측’입니다. 국지성 소나기 가능성이 있어 현장자료를 함께 확인하세요.</p>
   `;
+  if (markup === weatherAuditMarkup) return;
+  const focused = panel.contains(document.activeElement) ? document.activeElement : null;
+  const scrollTop = panel.querySelector(".weather-audit-checks")?.scrollTop || 0;
+  const template = document.createElement("template");
+  template.innerHTML = markup;
+  if (!panel.firstElementChild) {
+    panel.replaceChildren(template.content);
+  } else {
+    Array.from(template.content.children).forEach((section, index) => {
+      const current = panel.children[index];
+      if (!current.isEqualNode(section)) current.replaceWith(section);
+    });
+  }
+  weatherAuditMarkup = markup;
+
+  const checks = panel.querySelector(".weather-audit-checks");
+  if (checks && checks.scrollTop !== scrollTop) checks.scrollTop = scrollTop;
+  if (focused?.dataset.weatherFocus && !panel.contains(focused)) {
+    const controls = Array.from(panel.querySelectorAll("[data-weather-focus]"));
+    const target = controls.find((control) => control.dataset.weatherFocus === focused.dataset.weatherFocus) ||
+      controls.find((control) => control.dataset.weatherFocus === (issuesOpen ? "checks" : "source"));
+    target?.focus({ preventScroll: true });
+  }
 }
 
 function cleanupLegacyPreferences() {
@@ -3290,9 +4509,9 @@ function hasBoardSettingsFields(value) {
   );
 }
 
-function getBoardSettingsForRecord(board, shareCode) {
+function getBoardSettingsForRecord(board, shareCode, { trackAvailability = true } = {}) {
   const hasSettingsColumn = Boolean(board && Object.prototype.hasOwnProperty.call(board, "settings"));
-  if (hasSettingsColumn) boardSettingsColumnAvailable = true;
+  if (trackAvailability && hasSettingsColumn) boardSettingsColumnAvailable = true;
   const localFallback = loadBoardSettingsFallback(shareCode);
   const migrationFallback = localFallback || getLegacyBoardSettings();
   return normalizeBoardSettings(board?.settings, {
@@ -3307,6 +4526,7 @@ function updateBoardListSettings(shareCode, settings) {
 
 function updateBoardSettings(mutator) {
   if (!state.shareCode) return Promise.resolve(false);
+  if (showCurrentBoardActionBlock()) return Promise.resolve(false);
   const previous = normalizeBoardSettings(state.settings);
   const draft = normalizeBoardSettings(previous);
   const mutated = typeof mutator === "function" ? mutator(draft) || draft : mutator;
@@ -3314,6 +4534,7 @@ function updateBoardSettings(mutator) {
   if (JSON.stringify(previous) === JSON.stringify(next)) return Promise.resolve(true);
 
   const context = {
+    client: dbClient,
     shareCode: state.shareCode,
     boardId: state.boardId,
     updatedAt: state.updatedAt || lastSyncedMeta.updatedAt || "",
@@ -3346,22 +4567,18 @@ async function persistBoardSettingsChange(context) {
   let error = null;
   let saveConflict = false;
 
-  if (context.cancelled) return false;
+  if (context.cancelled || context.client !== dbClient) return false;
 
   if (dbClient && context.boardId && metaSavePromise) {
     await metaSavePromise;
-    if (context.cancelled) return false;
+    if (context.cancelled || context.client !== dbClient) return false;
     if (state.shareCode === context.shareCode && state.boardId === context.boardId) {
       context.updatedAt = state.updatedAt || lastSyncedMeta.updatedAt || context.updatedAt;
     }
   }
 
   if (!dbClient || !context.boardId) {
-    if (state.shareCode === context.shareCode) {
-      saved = saveLocalBoard();
-    } else {
-      saved = saveBoardSettingsFallback(context.shareCode, context.next);
-    }
+    if (state.shareCode === context.shareCode) saved = await saveLocalBoard({ settings: context.next });
   } else if (boardSettingsColumnAvailable !== false) {
     const activeWriteToken = beginActiveBoardSettingsWrite(context.boardId);
     try {
@@ -3400,6 +4617,8 @@ async function persistBoardSettingsChange(context) {
           }
         }
       }
+    } catch (requestError) {
+      error = requestError;
     } finally {
       endActiveBoardSettingsWrite(activeWriteToken);
     }
@@ -3421,13 +4640,19 @@ async function persistBoardSettingsChange(context) {
   }
 
   if (error) console.error(error);
+  // 후속 설정은 실패한 변경을 포함하므로 같은 대지의 연속 저장을 함께 취소합니다.
+  pendingBoardSettingsContexts.forEach((pending) => {
+    if (pending.shareCode === context.shareCode && pending.boardId === context.boardId && pending.revision >= context.revision) {
+      pending.cancelled = true;
+    }
+  });
+  updateBoardListSettings(context.shareCode, context.previous);
   if (
     state.shareCode === context.shareCode &&
-    state.boardId === context.boardId &&
-    boardSettingsRevision === context.revision
+    state.boardId === context.boardId
   ) {
     state.settings = context.previous;
-    updateBoardListSettings(context.shareCode, context.previous);
+    printImageCache = { signature: "", images: [] };
     renderAll();
   }
   showToast("일차 설정을 저장하지 못했습니다. 다시 시도해 주세요.");
@@ -3531,32 +4756,6 @@ function saveExtraDaySlotHiddenMode(enabled) {
   });
 }
 
-function loadPrintDayLabelBlindMode() {
-  try {
-    return localStorage.getItem(PRINT_DAY_LABEL_BLIND_STORAGE_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function savePrintDayLabelBlindMode(enabled) {
-  try {
-    localStorage.setItem(PRINT_DAY_LABEL_BLIND_STORAGE_KEY, enabled ? "1" : "0");
-  } catch {
-    // 무시
-  }
-}
-
-function renderDaySlotBlindButton() {
-  if (!elements.dayBlindButton) return;
-
-  const enabled = loadPrintDayLabelBlindMode();
-  elements.dayBlindButton.setAttribute("aria-pressed", String(enabled));
-  elements.dayBlindButton.classList.toggle("active", enabled);
-  elements.dayBlindButton.title = enabled ? "인쇄 일차 표시" : "인쇄 일차 블라인드";
-  elements.dayBlindButton.setAttribute("aria-label", enabled ? "인쇄 일차 표시" : "인쇄 일차 블라인드");
-}
-
 async function setAllBoardsToTwoDaySlots() {
   if (!isAdminMode) return;
 
@@ -3571,19 +4770,9 @@ async function setAllBoardsToTwoDaySlots() {
     return settings;
   });
   if (!saved) return;
-  pasteTargetDay = null;
+  clearPasteTarget();
   renderAll();
   showToast("현재 사진대지를 2일차 기준으로 표시합니다.");
-}
-
-function toggleDaySlotBlindMode() {
-  if (!isAdminMode) return;
-
-  const enabled = !loadPrintDayLabelBlindMode();
-  savePrintDayLabelBlindMode(enabled);
-  printImageCache = { signature: "", images: [] };
-  renderAll();
-  showToast(enabled ? "인쇄 표의 일차 문구를 가렸습니다." : "인쇄 표의 일차 문구를 표시합니다.");
 }
 
 function getEntryItems(entries) {
@@ -3652,44 +4841,44 @@ async function addDaySlot() {
   // 아래에서 push로 변형하므로 반드시 복사본을 씁니다. (설정 캐시 오염 방지)
   const list = [...getStoredDaySlotList()];
   const displayed = getDaySlotList();
-  if (displayed.length >= MAX_DAY_SLOT_COUNT) {
-    showToast(`일차는 최대 ${MAX_DAY_SLOT_COUNT}개까지 추가할 수 있습니다.`);
+  const maxDay = dbClient ? CLOUD_MAX_DAY_SLOT_COUNT : MAX_DAY_SLOT_COUNT;
+  const nextDay = (displayed[displayed.length - 1] || 0) + 1;
+  if (displayed.length >= maxDay || nextDay > maxDay) {
+    showToast(dbClient ? `현재 공유 저장소는 ${maxDay}일차까지만 저장할 수 있습니다. 기존 자료는 유지됩니다.` : `일차는 최대 ${maxDay}개까지 추가할 수 있습니다.`);
     return;
   }
-  const nextDay = (displayed[displayed.length - 1] || 0) + 1;
+  const shareCode = state.shareCode;
+  const loadToken = boardLoadToken;
   list.push(nextDay);
   const saved = await saveDaySlotList(list);
   if (!saved) return;
+  if (state.shareCode === shareCode && boardLoadToken === loadToken && activePhotoType === PHOTO_TYPES.CURING) {
+    summerDayWorkspace.select(nextDay, true);
+  }
   showToast(`${getPhotoSlotLabel(nextDay, PHOTO_TYPES.CURING)}을(를) 추가했습니다.`);
 }
 
-async function addTemperatureSlot() {
-  // 아래에서 push로 변형하므로 반드시 복사본을 씁니다. (설정 캐시 오염 방지)
-  const list = [...getStoredTemperatureSlotList()];
-  const displayed = getTemperatureSlotList();
-  if (displayed.length >= MAX_TEMPERATURE_SLOT_COUNT) {
-    showToast(`측정 칸은 최대 ${MAX_TEMPERATURE_SLOT_COUNT}개까지 추가할 수 있습니다.`);
-    return;
-  }
-  const nextSlot = (displayed[displayed.length - 1] || 0) + 1;
-  list.push(nextSlot);
-  const saved = await saveTemperatureSlotList(list);
-  if (!saved) return;
-  showToast(`${getPhotoSlotLabel(nextSlot, PHOTO_TYPES.TEMPERATURE)}을(를) 추가했습니다.`);
+async function addPhotoSlot(photoType = activePhotoType) {
+  if (normalizePhotoType(photoType) !== PHOTO_TYPES.CURING) return;
+  await addDaySlot();
 }
 
-async function addPhotoSlot(photoType = activePhotoType) {
-  if (normalizePhotoType(photoType) === PHOTO_TYPES.TEMPERATURE) {
-    await addTemperatureSlot();
-    return;
+function isSupportedPhotoSlot(day) {
+  const dayNo = Number(day);
+  if (!Number.isInteger(dayNo) || dayNo < 1 || dayNo > MAX_DAY_SLOT_COUNT) return false;
+  if (dbClient && dayNo > CLOUD_MAX_DAY_SLOT_COUNT) {
+    showToast(`현재 공유 저장소는 ${CLOUD_MAX_DAY_SLOT_COUNT}일차까지만 저장할 수 있습니다. 기존 자료는 유지됩니다.`);
+    return false;
   }
-  await addDaySlot();
+  return true;
 }
 
 async function removeDaySlot(day) {
   const dayNo = Number(day);
-  if (!Number.isInteger(dayNo) || dayNo < 1) return;
-  if (getDaySlotList().length <= 1) {
+  const board = state;
+  const slots = getDaySlotList();
+  if (!isAdminMode || !board.shareCode || !slots.includes(dayNo) || activePhotoMutationCount > 0 || boardSettingsSaveCount > 0) return;
+  if (slots.length <= 1) {
     showToast("최소 1개의 일차는 남겨야 합니다.");
     return;
   }
@@ -3708,7 +4897,8 @@ async function removeDaySlot(day) {
     confirmLabel: "삭제",
     countdownSeconds: photoCount > 0 ? 3 : 0,
   });
-  if (!confirmed) return;
+  if (!confirmed || state !== board || !isAdminMode || state.entries[dayNo] !== entry ||
+      activePhotoMutationCount > 0 || boardSettingsSaveCount > 0) return;
 
   beginPhotoMutation();
   try {
@@ -3736,92 +4926,13 @@ async function removeDaySlot(day) {
   }
 }
 
-async function removeTemperatureSlot(slot) {
-  const slotNo = Number(slot);
-  if (!Number.isInteger(slotNo) || slotNo < 1) return;
-  if (getTemperatureSlotList().length <= 1) {
-    showToast("최소 1개의 측정 칸은 남겨야 합니다.");
-    return;
-  }
-
-  const entry = state.entries[slotNo];
-  const hasPhoto = entry && hasEntryPhoto(entry, PHOTO_TYPES.TEMPERATURE);
-  const label = getPhotoSlotLabel(slotNo, PHOTO_TYPES.TEMPERATURE);
-
-  const confirmed = await confirmDangerousAction({
-    title: `${label} 삭제`,
-    message: hasPhoto
-      ? `${label}에 등록된 온도측정 사진이 함께 삭제됩니다. 되돌릴 수 없습니다.`
-      : `${label} 칸을 삭제합니다.`,
-    confirmLabel: "삭제",
-    countdownSeconds: hasPhoto ? 3 : 0,
-  });
-  if (!confirmed) return;
-
-  beginPhotoMutation();
-  try {
-    if (entry && hasPhoto) {
-      const deleted = await deletePhoto(PHOTO_TYPES.TEMPERATURE, slotNo, { skipConfirm: true });
-      if (!deleted) return;
-    }
-
-    const remaining = getStoredTemperatureSlotList().filter((value) => value !== slotNo);
-    const saved = await saveTemperatureSlotList(remaining);
-    if (!saved) return;
-    showToast(`${label}을(를) 삭제했습니다.`);
-  } finally {
-    await endPhotoMutation();
-  }
-}
-
-async function removePhotoSlot(photoType, slot) {
-  if (normalizePhotoType(photoType) === PHOTO_TYPES.TEMPERATURE) {
-    await removeTemperatureSlot(slot);
-    return;
-  }
-  await removeDaySlot(slot);
-}
-
-async function renameDaySlot(day) {
-  const dayNo = Number(day);
-  if (!Number.isInteger(dayNo) || dayNo < 1) return;
-  // 아래에서 키를 추가/삭제하므로 복사본을 씁니다. (설정 캐시 오염 방지)
-  const labels = { ...loadDaySlotLabels() };
-  const current = typeof labels[dayNo] === "string" ? labels[dayNo] : "";
-  const input = window.prompt(
-    `${dayNo}번째 칸의 이름을 입력하세요. (비우면 "${dayNo}일차"로 표시)`,
-    current
-  );
-  if (input === null) return; // 취소
-  const trimmed = input.trim();
-  if (trimmed) {
-    labels[dayNo] = trimmed;
-  } else {
-    delete labels[dayNo];
-  }
-  const saved = await saveDaySlotLabels(labels);
-  if (!saved) return;
-  showToast("일차 이름을 변경했습니다.");
-}
-
-function loadDaySlotLabels(settings = state.settings) {
-  return getNormalizedBoardSettings(settings).dayLabels;
-}
-
-function saveDaySlotLabels(map) {
-  return updateBoardSettings((settings) => {
-    settings.dayLabels = cleanDaySlotLabels(map);
-    return settings;
-  });
-}
-
 function getDaySlotCustomLabel(day, settings = state.settings) {
-  const value = loadDaySlotLabels(settings)[Number(day)];
+  const value = getNormalizedBoardSettings(settings).dayLabels[Number(day)];
   return typeof value === "string" ? value.trim() : "";
 }
 
 // ===== 위험 작업 확인 다이얼로그(사진 개수 표시 + 카운트다운) =====
-function confirmDangerousAction({ title, message, confirmLabel = "삭제", countdownSeconds = 0 } = {}) {
+function confirmDangerousAction({ title, message, rows = [], confirmLabel = "삭제", countdownSeconds = 0, dangerous = true } = {}) {
   return new Promise((resolve) => {
     const previousFocus = document.activeElement;
     const dialogId = `confirm-dialog-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -3830,15 +4941,31 @@ function confirmDangerousAction({ title, message, confirmLabel = "삭제", count
     overlay.innerHTML = `
       <div class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="${dialogId}-title" aria-describedby="${dialogId}-message">
         <h3 id="${dialogId}-title" class="confirm-title"></h3>
-        <p id="${dialogId}-message" class="confirm-message"></p>
+        <div class="confirm-body"${rows.length ? ' role="region" aria-label="사진 배정 목록" tabindex="0"' : ""}>
+          <p id="${dialogId}-message" class="confirm-message"></p>
+          <ul class="confirm-photo-list" hidden></ul>
+        </div>
         <div class="confirm-actions">
           <button type="button" class="small-button confirm-cancel">취소</button>
-          <button type="button" class="small-button danger-button confirm-ok"></button>
+          <button type="button" class="${dangerous ? "small-button danger-button" : "primary-button"} confirm-ok"></button>
         </div>
       </div>
     `;
     overlay.querySelector(".confirm-title").textContent = title || "확인";
     overlay.querySelector(".confirm-message").textContent = message || "";
+    if (rows.length) {
+      const list = overlay.querySelector(".confirm-photo-list");
+      list.hidden = false;
+      rows.forEach(({ label, text }) => {
+        const item = document.createElement("li");
+        const heading = document.createElement("strong");
+        heading.textContent = label;
+        const filename = document.createElement("span");
+        filename.textContent = text;
+        item.append(heading, filename);
+        list.appendChild(item);
+      });
+    }
     const okButton = overlay.querySelector(".confirm-ok");
     const cancelButton = overlay.querySelector(".confirm-cancel");
 
@@ -3859,7 +4986,9 @@ function confirmDangerousAction({ title, message, confirmLabel = "삭제", count
       if (timer) window.clearInterval(timer);
       document.removeEventListener("keydown", onKeydown, true);
       overlay.remove();
-      if (previousFocus?.isConnected && typeof previousFocus.focus === "function") previousFocus.focus();
+      const focusTarget = previousFocus?.isConnected ? previousFocus
+        : previousFocus?.id ? document.getElementById(previousFocus.id) : null;
+      focusTarget?.focus?.();
       resolve(result);
     };
 
@@ -4028,6 +5157,8 @@ function hasEntryPhoto(entry, photoType = PHOTO_TYPES.CURING) {
 
 function isCompletedEntry(entry, photoType = PHOTO_TYPES.CURING, context = {}) {
   const normalizedType = normalizePhotoType(photoType);
+  const photo = getTypedPhoto(entry, normalizedType);
+  if (photo.photoUrl && photoAvailability.get(photo.photoUrl) === false) return false;
   if (normalizedType !== PHOTO_TYPES.CURING) return hasEntryPhoto(entry, normalizedType);
   if (!isPourDayDue(context.pourDate, context.dayNo)) return false;
   if (hasEntryPhoto(entry, PHOTO_TYPES.CURING)) return true;
@@ -4044,6 +5175,10 @@ function countCompletedEntries(entries, photoType = PHOTO_TYPES.CURING, visibleD
 
 function getEntryCompletionDisplay(entry, photoType, dayNo, pourDate = state.pourDate) {
   const normalizedType = normalizePhotoType(photoType);
+  const photo = getTypedPhoto(entry, normalizedType);
+  if (photo.photoUrl && photoAvailability.get(photo.photoUrl) === false) {
+    return { complete: false, statusText: "사진 확인 필요" };
+  }
   const hasPhoto = hasEntryPhoto(entry, normalizedType);
   if (normalizedType !== PHOTO_TYPES.CURING) {
     return { complete: hasPhoto, statusText: hasPhoto ? "등록" : "미등록" };
@@ -4071,6 +5206,30 @@ function countPhotoEntries(entries, visibleDaySet = null) {
     if (visibleDaySet && !visibleDaySet.has(dayNo)) return count;
     return count + Object.values(PHOTO_TYPES).filter((photoType) => hasEntryPhoto(entry, photoType)).length;
   }, 0);
+}
+
+// 이번 세션에서 실제 관측한 로드 결과만 기록합니다. 원본 URL과 업무 기록은 바꾸지 않습니다.
+function recordPhotoAvailability(src, available) {
+  if (!src || photoAvailability.get(src) === available) return false;
+  photoAvailability.set(src, Boolean(available));
+  return true;
+}
+
+function syncPhotoCardAvailability(card) {
+  const day = Number(card.dataset.dayCard);
+  const completion = getEntryCompletionDisplay(state.entries[day] || {}, activePhotoType, day, state.pourDate);
+  const missing = completion.statusText === "사진 확인 필요";
+  card.classList.toggle("photo-unavailable", missing);
+  card.classList.toggle("complete", completion.complete);
+  card.classList.toggle("pre-registered", completion.statusText === "사전등록·미집계");
+  const message = card.querySelector?.(".photo-load-message");
+  if (message) message.hidden = !missing;
+}
+
+function refreshPhotoAvailabilityDisplay() {
+  elements.dayGrid.querySelectorAll("[data-day-card]").forEach(syncPhotoCardAvailability);
+  renderSummary();
+  scheduleBoardListRender();
 }
 
 function getEmptyPhotoText(day, photoType = activePhotoType) {
@@ -4223,9 +5382,6 @@ function hasPhotoMemoData(photo) {
 
 function renderAll() {
   renderNewBoardButton();
-  renderPhotoTypeControls();
-  renderDaySlotBlindButton();
-  renderBoardListExpandButton();
   renderWeatherAuditPanel();
   renderBoardList();
   renderSummary();
@@ -4238,19 +5394,12 @@ function renderAll() {
 
 function renderNewBoardButton() {
   if (!elements.newBoardButton) return;
-  const draft = isNewBoardDraft();
-  const label = elements.newBoardButton.querySelector("span:last-child");
-  if (label) label.textContent = draft ? "대지 만들기" : "새 대지";
-  elements.newBoardButton.title = draft
+  elements.newBoardButton.title = isNewBoardDraft()
     ? "선택한 날짜로 새 사진대지 만들기"
     : "새 사진대지 입력 시작";
-  elements.newBoardButton.setAttribute("aria-label", elements.newBoardButton.title);
 }
 
 function renderMetaPreview() {
-  renderPhotoTypeControls();
-  renderDaySlotBlindButton();
-  renderBoardListExpandButton();
   renderWeatherAuditPanel();
   renderSummary();
   if (!isFilePickerOpen) {
@@ -4282,6 +5431,7 @@ function endFilePickNow() {
 }
 
 function beginPhotoMutation() {
+  photoMutationSequence += 1;
   activePhotoMutationCount += 1;
 }
 
@@ -4292,6 +5442,7 @@ async function endPhotoMutation() {
 
 function shouldDeferRealtimeRefresh() {
   return (
+    Boolean(getCurrentCloudReadBlockReason()) ||
     isFilePickerOpen ||
     activePhotoMutationCount > 0 ||
     isMetaSaveInProgress ||
@@ -4302,6 +5453,7 @@ function shouldDeferRealtimeRefresh() {
 
 async function flushPendingRealtimeRefresh() {
   if (!pendingRealtimeRefresh || shouldDeferRealtimeRefresh() || !dbClient || isRealtimeRefreshInProgress) return;
+  if (realtimeRefreshRetryDelay && realtimeRefreshTimer !== null) return;
 
   window.clearTimeout(realtimeRefreshTimer);
   realtimeRefreshTimer = null;
@@ -4325,6 +5477,7 @@ async function flushPendingRealtimeRefresh() {
       await loadBoardList();
     }
     if (inputFocused) {
+      if (refreshList) renderBoardList();
       renderMetaPreview();
     } else if (!refreshList) {
       renderMetaPreview();
@@ -4334,8 +5487,12 @@ async function flushPendingRealtimeRefresh() {
       renderAll();
     }
     renderStorageMeter();
+    realtimeRefreshRetryDelay = 0;
   } catch (error) {
     console.error(error);
+    realtimeRefreshRetryDelay = realtimeRefreshRetryDelay
+      ? Math.min(realtimeRefreshRetryDelay * 2, REALTIME_REFRESH_RETRY_MAX_MS)
+      : REALTIME_REFRESH_RETRY_MIN_MS;
     pendingRealtimeRefresh = true;
     pendingRealtimeCurrentBoardRefresh ||= refreshCurrentBoard;
     pendingRealtimeListRefresh ||= refreshList;
@@ -4355,99 +5512,97 @@ function scheduleRealtimeRefresh({ refreshCurrentBoard = false, refreshList = tr
   pendingRealtimeCurrentBoardRefresh ||= refreshCurrentBoard;
   pendingRealtimeListRefresh ||= refreshList;
   if (shouldDeferRealtimeRefresh() || isRealtimeRefreshInProgress) return;
+  if (realtimeRefreshRetryDelay && realtimeRefreshTimer !== null) return;
 
   window.clearTimeout(realtimeRefreshTimer);
   realtimeRefreshTimer = window.setTimeout(() => {
     realtimeRefreshTimer = null;
     flushPendingRealtimeRefresh().catch(console.error);
-  }, REALTIME_REFRESH_DEBOUNCE_MS);
+  }, realtimeRefreshRetryDelay || REALTIME_REFRESH_DEBOUNCE_MS);
 }
 
 function getBoardCuringProgress(board) {
+  return resolveBoardCuringProgress(getBoardCuringRecords(board));
+}
+
+function getBoardCuringRecords(board) {
   const entries = board?.entries || {};
   const daySlots = getDaySlotList(entries, board?.settings);
   const visibleDaySet = new Set(daySlots);
-  const total = Math.max(daySlots.length, 1);
-  const completed = countCompletedEntries(entries, PHOTO_TYPES.CURING, visibleDaySet, {
-    pourDate: board?.pourDate || "",
-  });
-  return {
-    completed,
-    total,
-    complete: completed >= total,
-  };
+  const today = getSeoulTodayDateKey();
+  const rainHoldDates = [];
+  let photoCompleted = 0;
+  for (const { entry, dayNo } of getEntryItems(entries)) {
+    if (!visibleDaySet.has(dayNo)) continue;
+    const date = getDateKeyForPourDay(board?.pourDate, dayNo);
+    if (!date) continue;
+    const { photoUrl } = getTypedPhoto(entry, PHOTO_TYPES.CURING);
+    if (photoUrl) {
+      if (date <= today && photoAvailability.get(photoUrl) !== false) photoCompleted += 1;
+    } else if (isBoardRainHoldEntry(entry)) {
+      rainHoldDates.push(date);
+    }
+  }
+  return { total: Math.max(daySlots.length, 1), photoCompleted, rainHoldDates };
 }
 
-function getBoardResultStats(boards) {
-  const list = boards || [];
-  return {
-    total: list.length,
-    completed: list.filter((board) => getBoardCuringProgress(board).complete).length,
-  };
+function resolveBoardCuringProgress({ total, photoCompleted, rainHoldDates }) {
+  let completed = photoCompleted;
+  let uncertain = false;
+  const today = getSeoulTodayDateKey();
+  for (const date of rainHoldDates) {
+    const status = getDailyRainAuditStatus(date, today);
+    if (status === "confirmed") completed += 1;
+    else if (status === "pending" || status === "no-data") uncertain = true;
+  }
+  const checking = weatherLoadState === "idle" || weatherLoadState === "loading";
+  const weatherPending = uncertain ? (checking ? "우천 확인 중" : "우천 미확인") : "";
+  return { completed, total, complete: completed >= total, weatherPending };
 }
 
 function renderBoardList() {
   cancelScheduledBoardListRender();
-  renderBoardListExpandButton();
-
-  const visibleBoards = getVisibleBoardList();
-  renderBoardResultControls(visibleBoards);
-  if (!visibleBoards.length) {
-    elements.boardList.innerHTML = `
-      <div class="empty-list">
-        ${escapeHtml(getEmptyBoardListText())}
-      </div>
-    `;
-    return;
-  }
-
-  elements.boardList.innerHTML = visibleBoards
-    .map(renderBoardListItemHtml)
-    .join("");
+  const inventory = boardListUnavailable ? [] : boardList;
+  const includeCurrent = !workspaceFolder.season || workspaceFolder.season === "seojung";
+  const visible = includeCurrent && !boardListUnavailable ? getVisibleBoardList() : [];
+  renderWorkspaceFolders(inventory);
+  const rows = visible.map(board => renderBoardListItemHtml(board));
+  renderWorkspaceBoardRows(rows, "seojung", boardSearchQuery, {
+    emptyText: getEmptyBoardListText(),
+    currentUnavailable: boardListUnavailable,
+    currentLoading: initialCloudListLoading,
+    showOther: !weatherMismatchFilterActive,
+  });
 }
 
-function renderBoardListItemHtml(board) {
-  const active = board.shareCode === state.shareCode;
-  const pourPartText = getPourPartInlineText(board.pourPart);
-  const progress = getBoardCuringProgress(board);
+function renderBoardListItemHtml(board, progress = getBoardCuringProgress(board)) {
   const boardTemperatureSlots = getTemperatureSlotList(board.entries || {}, board.settings);
   const visibleTemperatureSet = new Set(boardTemperatureSlots);
   const temperatureCount = countCompletedEntries(board.entries || {}, PHOTO_TYPES.TEMPERATURE, visibleTemperatureSet);
-  const rainAudit = getRainAuditStats([board]);
-  return `
-    <div class="board-list-item ${active ? "active" : ""} ${progress.complete ? "" : "incomplete"}">
-      <button class="board-open-button" type="button" data-board-code="${escapeAttribute(board.shareCode)}" aria-current="${active ? "true" : "false"}" aria-label="${escapeAttribute(`${formatListDate(board.pourDate)} ${pourPartText} 사진대지 열기`)}">
-        <span class="board-date">${escapeHtml(formatListDate(board.pourDate))}</span>
-        <span class="board-part">${escapeHtml(pourPartText)}</span>
-        <span class="board-counts">
-          <span class="board-count ${progress.complete ? "complete" : ""}">${progress.completed}/${progress.total} 양생</span>
-          ${
-            temperatureCount > 0
-              ? `<span class="board-count temperature">${temperatureCount}장 측정</span>`
-              : ""
-          }
-          ${
-            isAdminMode && rainAudit.mismatch > 0
-              ? `<span class="board-count weather-mismatch">우천 ${rainAudit.mismatch}건 확인</span>`
-              : ""
-          }
-        </span>
-      </button>
-      ${
-        isAdminMode
-          ? `<button class="board-list-delete-button admin-only" type="button" data-delete-board-code="${escapeAttribute(board.shareCode)}" title="사진대지 삭제" aria-label="${escapeAttribute(pourPartText)} 사진대지 삭제">×</button>`
-          : ""
-      }
-    </div>
-  `;
+  const weatherMismatch = isAdminMode ? getRainAuditStats([board]).mismatch : 0;
+  const badges = [];
+  if (temperatureCount) badges.push(["temperature", `${temperatureCount}장 측정`]);
+  if (weatherMismatch) badges.push(["weather-mismatch", `우천 ${weatherMismatch}건 확인`]);
+  return renderWorkspaceBoardRow({
+    id: board.shareCode, season: "seojung", pourDate: board.pourDate,
+    title: getPourPartInlineText(board.pourPart), details: board.projectName,
+    ...progress, badges, active: board.shareCode === state.shareCode, canDelete: isAdminMode,
+    showWeatherStatus: isAdminMode,
+  });
+}
+
+function findBoardListButton(shareCode) {
+  return Array.from(elements.boardList.querySelectorAll("[data-board-code]")).find(
+    (item) => item.dataset.boardCode === shareCode,
+  );
 }
 
 function renderBoardListItem(board) {
   if (!board?.shareCode) return;
-  const visible = getVisibleBoardList().some((item) => item.shareCode === board.shareCode);
-  const button = Array.from(elements.boardList.querySelectorAll("[data-board-code]")).find(
-    (item) => item.dataset.boardCode === board.shareCode,
-  );
+  const visible = (!workspaceFolder.season || workspaceFolder.season === "seojung") &&
+    getVisibleBoardList().some((item) => item.shareCode === board.shareCode);
+  const button = findBoardListButton(board.shareCode);
+  const wasFocused = document.activeElement === button;
   const container = button?.closest(".board-list-item");
   if (!visible) {
     container?.remove();
@@ -4458,304 +5613,699 @@ function renderBoardListItem(board) {
     return;
   }
   container.outerHTML = renderBoardListItemHtml(board);
+  if (wasFocused) findBoardListButton(board.shareCode)?.focus({ preventScroll: true });
 }
 
-function toggleBoardListExpanded() {
-  if (!elements.boardListSection) return;
+async function loadOtherSeasonBoardSummaries(season) {
+  if (season === "seojung") return readInactiveWinterBoardSummaries();
+  if (season !== "hanjung") throw new Error("Invalid curing season.");
 
-  const expanded = !elements.boardListSection.classList.contains("board-list-expanded");
-  elements.boardListSection.classList.toggle("board-list-expanded", expanded);
-  renderBoardListExpandButton();
-}
-
-function renderBoardListExpandButton() {
-  if (!elements.boardListExpandButton || !elements.boardListSection) return;
-
-  const expanded = elements.boardListSection.classList.contains("board-list-expanded");
-  elements.boardListExpandButton.setAttribute("aria-expanded", String(expanded));
-  elements.boardListExpandButton.setAttribute("aria-label", expanded ? "사진대지 목록 접기" : "사진대지 목록 펼치기");
-  elements.boardListExpandButton.title = expanded ? "사진대지 목록 접기" : "사진대지 목록 펼치기";
-
-  const icon = elements.boardListExpandButton.querySelector(".button-icon");
-  if (icon) icon.textContent = expanded ? "▴" : "▾";
-}
-
-function getVisibleBoardList() {
-  const searchedBoards = getBoardSearchFilteredList();
-  const selection = getActiveBoardResultSelection();
-  const selectedBoards = selection
-    ? searchedBoards.filter((board) => getBoardResultGroupKey(board, selection.mode) === selection.key)
-    : searchedBoards;
-
-  if (!isAdminMode || !weatherMismatchFilterActive) return selectedBoards;
-  return selectedBoards.filter((board) => getRainAuditStats([board]).mismatch > 0);
-}
-
-function getBoardSearchFilteredList(sourceBoards = boardList) {
-  const query = normalizeSearchText(boardSearchQuery);
-  if (!query) return sourceBoards;
-
-  return sourceBoards.filter((board) => (board.searchText || normalizeSearchText(board.pourPart)).includes(query));
-}
-
-function renderBoardResultControls(visibleBoards = getVisibleBoardList()) {
-  const mode = normalizeBoardResultViewMode(boardResultViewMode);
-  const searchedBoards = getBoardSearchFilteredList();
-  const groups = getBoardResultGroups(mode, searchedBoards);
-
-  renderBoardResultToggleButton();
-
-  if (elements.boardResultFilter) {
-    elements.boardResultFilter.hidden = !isBoardResultPanelOpen;
+  let boards;
+  if (canUseCloud()) {
+    await ensureSupabaseClient();
+    const client = window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey, {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    });
+    let { data, error } = await fetchCloudBoardListRows(true, client);
+    if (error && (isMissingBackendFeature(error, "settings") || isMissingBackendFeature(error, "deleted_at"))) {
+      ({ data, error } = await fetchCloudBoardListRows(false, client));
+    }
+    if (error) throw error;
+    const hiddenCodes = loadHiddenBoardCodes();
+    boards = (data || [])
+      .filter((board) => board.share_code && board.pour_date && !hiddenCodes.has(board.share_code) && !isDeletedBoardRecord(board))
+      .map((board) => ({
+        shareCode: board.share_code,
+        pourDate: board.pour_date,
+        pourPart: normalizePourPartValue(board.pour_part),
+        projectName: normalizeProjectName(board.project_name || DEFAULT_PROJECT_NAME),
+        entries: cloudRowsToEntries(board.photo_entries || []),
+        settings: getBoardSettingsForRecord(board, board.share_code, { trackAvailability: false }),
+      }));
+  } else {
+    boards = readLocalBoardList();
   }
+  return { boards: summarizeSummerBoards(boards), bytes: boards.reduce((sum, board) => sum + countPhotoEntries(board.entries), 0) * ESTIMATED_PHOTO_BYTES };
+}
 
-  elements.boardResultViewButtons?.forEach((button) => {
-    const active = normalizeBoardResultViewMode(button.dataset.boardResultView) === mode;
-    button.classList.toggle("active", active);
-    button.setAttribute("aria-pressed", String(active));
+function summarizeSummerBoards(boards) {
+  return boards.map((board) => {
+    const records = getBoardCuringRecords(board);
+    const title = getPourPartInlineText(board.pourPart);
+    return {
+      id: board.shareCode,
+      pourDate: board.pourDate,
+      title,
+      searchText: normalizeSearchText([title, board.projectName].join(" ")),
+      ...records,
+      ...resolveBoardCuringProgress(records),
+    };
   });
+}
 
-  if (elements.boardResultCount) {
-    elements.boardResultCount.textContent = getBoardResultCountText(visibleBoards);
+function getInactiveWinterBoardAccess() {
+  const winterConfig = window.HANJUNG_CONFIG;
+  if (!winterConfig?.supabaseUrl || !winterConfig.supabasePublishableKey) return null;
+  try {
+    const session = JSON.parse(sessionStorage.getItem("hanjung-cloud-session") || "null");
+    if (typeof session?.access_token !== "string" || !session.access_token || !session.user?.id ||
+        !Number.isFinite(session.expires_at) || session.expires_at <= Date.now() / 1000) return null;
+    const workspace = session.user.app_metadata?.hanjung_workspace;
+    const scope = typeof workspace === "string" && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(workspace)
+      ? `team:${workspace}`
+      : `user:${session.user.id}`;
+    return { scope, token: session.access_token, url: winterConfig.supabaseUrl, key: winterConfig.supabasePublishableKey };
+  } catch {
+    return null;
   }
-  renderBoardResultSummary(groups);
 }
 
-function renderBoardResultToggleButton() {
-  if (!elements.boardResultToggleButton) return;
+async function readInactiveWinterBoardSummaries() {
+  const access = getInactiveWinterBoardAccess();
+  const [cached, shared] = await Promise.allSettled([
+    readCachedInactiveWinterBoardSummaries(access?.scope || ""),
+    access ? readSharedInactiveWinterBoardSummaries(access) : Promise.resolve([]),
+  ]);
+  const currentAccess = getInactiveWinterBoardAccess();
+  const sameAccess = access?.token === currentAccess?.token && access?.scope === currentAccess?.scope;
+  const sharedAvailable = Boolean(access && sameAccess && shared.status === "fulfilled");
+  const credentialsDenied = shared.status === "rejected" && [401, 403].includes(shared.reason?.status);
+  if (cached.status === "rejected" && !sharedAvailable) throw cached.reason;
 
-  elements.boardResultToggleButton.setAttribute("aria-expanded", String(isBoardResultPanelOpen));
-  elements.boardResultToggleButton.setAttribute("aria-label", isBoardResultPanelOpen ? "사진대지 결과 닫기" : "사진대지 결과 보기");
-  elements.boardResultToggleButton.title = isBoardResultPanelOpen ? "사진대지 결과 닫기" : "사진대지 결과 보기";
-  elements.boardResultToggleButton.classList.toggle("active", isBoardResultPanelOpen);
-}
-
-function renderBoardResultSummary(groups) {
-  if (!elements.boardResultSummary) return;
-
-  if (!isBoardResultPanelOpen) {
-    elements.boardResultSummary.innerHTML = "";
-    return;
+  const rows = new Map();
+  if (sharedAvailable) {
+    for (const row of shared.value) rows.set(row.id, row);
   }
-
-  if (!groups.length) {
-    elements.boardResultSummary.innerHTML = `<div class="board-result-empty">${escapeHtml(getEmptyBoardListText())}</div>`;
-    return;
+  if (cached.status === "fulfilled") {
+    for (const { cloudScoped, ...row } of cached.value.boards) {
+      if (!cloudScoped || (sameAccess && !credentialsDenied)) rows.set(row.id, row);
+    }
   }
-
-  const activeSelection = getActiveBoardResultSelection();
-  const mode = normalizeBoardResultViewMode(boardResultViewMode);
-  elements.boardResultSummary.innerHTML = `
-    <div class="board-result-summary-grid">
-      ${groups
-        .map((group) => {
-          const active = activeSelection?.mode === mode && activeSelection?.key === group.key;
-          return `
-            <div class="board-result-cell ${active ? "active" : ""}">
-              <span class="board-result-label" title="${escapeAttribute(group.title)}">${escapeHtml(group.label)}</span>
-              <button class="board-result-count-button" type="button" data-board-result-group-key="${escapeAttribute(group.key)}" title="${escapeAttribute(formatBoardResultStatsTitle(group.title, group.stats))}">
-                <span>전체 ${group.stats.total}</span>
-                <span class="board-result-count-divider" aria-hidden="true">/</span>
-                <span>완료 ${group.stats.completed}</span>
-              </button>
-            </div>
-          `;
-        })
-        .join("")}
-    </div>
-  `;
+  const allowScopedCache = sameAccess && !credentialsDenied;
+  const bytes = cached.status !== "fulfilled" ? null : cached.value.localBytes + (allowScopedCache ? cached.value.scopedBytes : 0);
+  return {
+    boards: Array.from(rows.values()).sort((a, b) => b.pourDate.localeCompare(a.pourDate)),
+    bytes,
+    incomplete: cached.status === "rejected" || !sameAccess || Boolean(access && !sharedAvailable),
+  };
 }
 
-function handleBoardResultFilterClick(event) {
-  const groupButton = event.target.closest("[data-board-result-group-key]");
-  if (groupButton) {
-    handleBoardResultGroupClick(groupButton.dataset.boardResultGroupKey);
-    return;
-  }
-
-  const button = event.target.closest("[data-board-result-view]");
-  if (!button) return;
-
-  setBoardResultViewMode(button.dataset.boardResultView);
-}
-
-function toggleBoardResultPanel() {
-  isBoardResultPanelOpen = !isBoardResultPanelOpen;
-  if (!isBoardResultPanelOpen) {
-    boardResultSelectedGroup = null;
-  }
-  saveBoardResultPanelOpen();
-  renderBoardList();
-}
-
-function setBoardResultViewMode(mode) {
-  const nextMode = normalizeBoardResultViewMode(mode);
-  if (nextMode === boardResultViewMode) return;
-
-  boardResultViewMode = nextMode;
-  boardResultSelectedGroup = null;
-  saveBoardResultPreference(BOARD_RESULT_VIEW_STORAGE_KEY, boardResultViewMode);
-  renderBoardList();
-}
-
-function handleBoardResultGroupClick(groupKey) {
-  const mode = normalizeBoardResultViewMode(boardResultViewMode);
-  const group = getBoardResultGroups(mode, getBoardSearchFilteredList()).find((item) => item.key === groupKey);
-  if (!group || !group.boards.length) return;
-
-  if (group.boards.length === 1) {
-    openBoard(group.boards[0].shareCode).catch(console.error);
-    return;
-  }
-
-  boardResultSelectedGroup = { mode, key: group.key };
-  renderBoardList();
-  elements.boardList?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  showToast(`${formatBoardResultStatsTitle(group.title, group.stats)}을 목록에 표시했습니다.`);
-}
-
-function getActiveBoardResultSelection() {
-  if (!isBoardResultPanelOpen || !boardResultSelectedGroup) return null;
-
-  const mode = normalizeBoardResultViewMode(boardResultViewMode);
-  if (boardResultSelectedGroup.mode !== mode) return null;
-  return boardResultSelectedGroup;
-}
-
-function getBoardResultGroups(mode = boardResultViewMode, sourceBoards = getBoardSearchFilteredList()) {
-  const normalizedMode = normalizeBoardResultViewMode(mode);
-  if (normalizedMode === BOARD_RESULT_VIEWS.ALL) {
-    return [
-      {
-        key: BOARD_RESULT_VIEWS.ALL,
-        label: "전체",
-        title: "전체",
-        boards: sourceBoards,
-        stats: getBoardResultStats(sourceBoards),
-      },
-    ].filter((group) => group.boards.length);
-  }
-
-  const groupMap = new Map();
-  sourceBoards.forEach((board) => {
-    const key = getBoardResultGroupKey(board, normalizedMode);
-    if (!key) return;
-
-    if (!groupMap.has(key)) {
-      groupMap.set(key, {
-        key,
-        label: getBoardResultGroupLabel(normalizedMode, key),
-        title: getBoardResultGroupTitle(normalizedMode, key),
-        boards: [],
-        stats: { total: 0, completed: 0 },
+async function readSharedInactiveWinterBoardSummaries(access) {
+  const url = new URL(`${access.url.replace(/\/$/, "")}/rest/v1/hanjung_boards`);
+  url.searchParams.set("select", [
+    "id", "payload_schema:payload->schema", "board_id:payload->board->>id",
+    "pour_date:payload->board->>pourDate", "part:payload->board->>part",
+    "site_name:payload->board->site->>name", "site_area:payload->board->site->>area",
+    "concrete_spec:payload->board->>concreteSpec", "curing_method:payload->board->>curingMethod",
+  ].join(","));
+  url.searchParams.set("order", "id.asc");
+  url.searchParams.set("limit", String(BOARD_LIST_PAGE_SIZE));
+  const summaries = [];
+  let after = "";
+  while (true) {
+    if (after) url.searchParams.set("id", `gt.${after}`);
+    const response = await fetch(url, {
+      method: "GET",
+      credentials: "omit",
+      redirect: "error",
+      cache: "no-store",
+      headers: { apikey: access.key, Authorization: `Bearer ${access.token}` },
+      signal: AbortSignal.timeout(SCRIPT_LOAD_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      const error = new Error("Could not read shared winter board summaries.");
+      error.status = response.status;
+      throw error;
+    }
+    const rows = await response.json();
+    if (!Array.isArray(rows)) throw new Error("Invalid winter board summary response.");
+    if (!rows.length) return summaries;
+    const next = rows.at(-1)?.id;
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(next) || next <= after) {
+      throw new Error("Winter board summary pagination did not advance.");
+    }
+    after = next;
+    for (const row of rows) {
+      if (!row?.id || row.board_id !== row.id || row.payload_schema !== 1) continue;
+      const pourDate = typeof row.pour_date === "string" ? row.pour_date : "";
+      const title = getPourPartInlineText(row.part, "작성 중인 대지");
+      summaries.push({
+        id: row.id,
+        pourDate,
+        title,
+        searchText: normalizeSearchText([title, row.site_name, row.site_area, row.concrete_spec].join(" ")),
+        method: winterCuringMethods.get(row.curing_method),
+        completed: null,
+        total: null,
+        source: "shared",
       });
     }
-    groupMap.get(key).boards.push(board);
-  });
-
-  return Array.from(groupMap.values())
-    .map((group) => ({
-      ...group,
-      stats: getBoardResultStats(group.boards),
-    }))
-    .sort((a, b) => b.key.localeCompare(a.key));
-}
-
-function getBoardResultGroupKey(board, mode = boardResultViewMode) {
-  const normalizedMode = normalizeBoardResultViewMode(mode);
-  if (normalizedMode === BOARD_RESULT_VIEWS.ALL) return BOARD_RESULT_VIEWS.ALL;
-  if (normalizedMode === BOARD_RESULT_VIEWS.MONTH) return getBoardDateMonth(board.pourDate);
-  if (normalizedMode === BOARD_RESULT_VIEWS.DAY) return normalizeBoardResultDay(board.pourDate);
-  return "";
-}
-
-function getBoardDateMonth(dateValue) {
-  const day = normalizeBoardResultDay(dateValue);
-  return day ? day.slice(0, 7) : "";
-}
-
-function getBoardResultCountText(visibleBoards = getVisibleBoardList()) {
-  return formatBoardResultStatsTitle(getBoardResultScopeLabel(), getBoardResultStats(visibleBoards));
-}
-
-function getBoardResultScopeLabel() {
-  const mode = normalizeBoardResultViewMode(boardResultViewMode);
-  const selection = getActiveBoardResultSelection();
-  if (selection) return getBoardResultGroupTitle(mode, selection.key);
-  if (mode === BOARD_RESULT_VIEWS.MONTH) return "월별";
-  if (mode === BOARD_RESULT_VIEWS.DAY) return "일자별";
-  return "전체";
-}
-
-function getEmptyBoardListText() {
-  if (isAdminMode && weatherMismatchFilterActive) return "기상청 0mm 불일치 대지가 없습니다.";
-  if (normalizeSearchText(boardSearchQuery)) return "검색 결과가 없습니다.";
-  if (getActiveBoardResultSelection()) return `${getBoardResultScopeLabel()} 결과가 없습니다.`;
-  return "등록된 사진대지가 없습니다.";
-}
-
-function getBoardResultGroupLabel(mode, key) {
-  const normalizedMode = normalizeBoardResultViewMode(mode);
-  if (normalizedMode === BOARD_RESULT_VIEWS.MONTH) return formatBoardResultMonthShort(key);
-  if (normalizedMode === BOARD_RESULT_VIEWS.DAY) return formatBoardResultDayShort(key);
-  return "전체";
-}
-
-function getBoardResultGroupTitle(mode, key) {
-  const normalizedMode = normalizeBoardResultViewMode(mode);
-  if (normalizedMode === BOARD_RESULT_VIEWS.MONTH) return formatBoardResultMonth(key);
-  if (normalizedMode === BOARD_RESULT_VIEWS.DAY) return formatBoardResultDay(key);
-  return "전체";
-}
-
-function formatBoardResultStatsTitle(label, stats) {
-  const resultStats = stats || { total: 0, completed: 0 };
-  if (label === "전체") {
-    return `전체 ${resultStats.total}건 / 완료 ${resultStats.completed}건`;
   }
-  return `${label} 전체 ${resultStats.total}건 / 완료 ${resultStats.completed}건`;
 }
 
-function normalizeBoardResultViewMode(mode) {
-  return Object.values(BOARD_RESULT_VIEWS).includes(mode) ? mode : BOARD_RESULT_VIEWS.ALL;
+function readCachedInactiveWinterBoardSummaries(scope) {
+  return new Promise((resolve, reject) => {
+    const result = { boards: [], localBytes: 0, scopedBytes: 0 };
+    const request = indexedDB.open("hanjung-field-boards");
+    let missingDatabase = false;
+    // A list visit must not create the other season's database on a new browser.
+    request.onupgradeneeded = () => {
+      missingDatabase = true;
+      request.transaction.abort();
+    };
+    request.onerror = () => {
+      if (missingDatabase && request.error?.name === "AbortError") resolve(result);
+      else reject(request.error);
+    };
+    request.onblocked = () => reject(new Error("The winter board database is blocked."));
+    request.onsuccess = () => {
+      const database = request.result;
+      try {
+        const transaction = database.transaction(["boards", "captures"], "readonly");
+        transaction.oncomplete = () => resolve(result);
+        transaction.onabort = () => reject(transaction.error);
+        const rows = transaction.objectStore("boards").openCursor();
+        rows.onsuccess = () => {
+          const cursor = rows.result;
+          if (!cursor) return;
+          const board = cursor.value;
+          if (typeof board?.id === "string" && board.id && (!board.cloudScope || board.cloudScope === scope)) {
+            const photos = Array.isArray(board.photos) ? board.photos : [];
+            const total = getWinterPhotoDayCount(photos);
+            const completed = photos.slice(0, total).filter((photo) =>
+              (photo?.blob instanceof Blob && photo.blob.size > 0) ||
+              (!photo?.blob && !photo?.asset && (photo?.warmHold === true || photo?.snow === true))
+            ).length;
+            const pourDate = typeof board.pourDate === "string" ? board.pourDate : "";
+            const title = getPourPartInlineText(board.part, "작성 중인 대지");
+            result[board.cloudScope ? "scopedBytes" : "localBytes"] += winterBoardPhotoBytes(board);
+            result.boards.push({
+              id: board.id,
+              pourDate,
+              title,
+              searchText: normalizeSearchText([title, board.site?.name, board.site?.area, board.concreteSpec].join(" ")),
+              method: winterCuringMethods.get(board.curingMethod),
+              completed,
+              total,
+              source: "device",
+              cloudScoped: Boolean(board.cloudScope),
+            });
+          }
+          cursor.continue();
+        };
+        const captures = transaction.objectStore("captures").openCursor();
+        captures.onsuccess = () => {
+          const cursor = captures.result;
+          if (!cursor) return;
+          const capture = cursor.value;
+          if (!capture.cloudScope || capture.cloudScope === scope) {
+            result[capture.cloudScope ? "scopedBytes" : "localBytes"] += capturePhotoBytes(capture);
+          }
+          cursor.continue();
+        };
+      } catch (error) {
+        reject(error);
+      } finally {
+        database.close();
+      }
+    };
+  });
 }
 
-function normalizeBoardResultMonth(value) {
-  const text = String(value || "").trim();
-  return /^\d{4}-\d{2}$/.test(text) ? text : "";
+function capturePhotoBytes(capture) {
+  return (capture?.blob?.size || 0) + (capture?.detailBlob?.size || 0);
 }
 
-function normalizeBoardResultDay(value) {
-  const text = String(value || "").trim();
-  return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : "";
+function winterBoardPhotoBytes(board) {
+  return capturePhotoBytes(board.pendingCapture) + (board.photos || []).reduce((sum, photo) => sum + (photo?.blob?.size || 0), 0);
 }
 
-function loadBoardResultPanelOpen() {
+function getWinterPhotoDayCount(photos) {
+  // Older records have five default placeholders. Keep additional configured days.
+  if (photos.length > 5) return photos.length;
+  return Math.max(HANJUNG_DEFAULT_DAY_COUNT, photos.findLastIndex(hasWinterPhotoSlotRecord) + 1);
+}
+
+function hasWinterPhotoSlotRecord(photo) {
+  return Object.entries(photo || {}).some(([key, value]) =>
+    key !== "id" && value !== undefined && value !== null && value !== false && value !== "");
+}
+
+function getBoardYear(board) {
+  return isValidDateKey(board?.pourDate) ? board.pourDate.slice(0, 4) : "";
+}
+
+const workspaceSeasonNames = { seojung: "서중", hanjung: "한중" };
+const workspaceLocation = new URL(location.href);
+const workspaceFolder = {
+  year: /^\d{4}$/.test(workspaceLocation.searchParams.get("listYear") || "") ? workspaceLocation.searchParams.get("listYear") : "",
+  season: ["seojung", "hanjung"].find(value => workspaceLocation.searchParams.get("listSeason") === value) || "",
+};
+if (!workspaceFolder.year) workspaceFolder.season = "";
+const workspaceNewBoardKey = "concrete-photo-board-ui:new-board-request";
+const workspaceListViewKey = "concrete-photo-board-ui:next-list-view";
+let pendingWorkspaceListScroll = null;
+let otherSeasonBoards = [];
+let otherSeasonListStatus = "loading";
+const workspaceStorageBytes = { seojung: undefined, hanjung: undefined };
+const carriedStorageBytes = { seojung: undefined, hanjung: undefined };
+let renderedWorkspaceFolders = "";
+let renderedWorkspaceRows = new Map();
+const workspaceListSkeleton = elements.boardList.querySelector(".workspace-list-skeleton");
+
+function setWorkspaceFolderParams(url) {
+  for (const [key, value] of [["listYear", workspaceFolder.year], ["listSeason", workspaceFolder.season]]) {
+    if (value) url.searchParams.set(key, value);
+    else url.searchParams.delete(key);
+  }
+}
+
+function getWorkspaceBoardUrl(season, id) {
+  const url = new URL(location.href);
+  for (const key of ["mode", "board", "winterBoard", "newBoardRequest"]) url.searchParams.delete(key);
+  if (url.hash === "#cloud-panel") url.hash = "";
+  if (season === "hanjung") url.searchParams.set("mode", season);
+  if (id) url.searchParams.set(season === "hanjung" ? "winterBoard" : "board", id);
+  setWorkspaceFolderParams(url);
+  return url;
+}
+
+function takeWorkspaceNewBoardRequest(season) {
+  const url = new URL(location.href);
+  const token = url.searchParams.get("newBoardRequest");
+  if (!token) return false;
   try {
-    return localStorage.getItem(BOARD_RESULT_PANEL_OPEN_STORAGE_KEY) === "1";
+    url.searchParams.delete("newBoardRequest");
+    history.replaceState(history.state, "", url);
+    if (sessionStorage.getItem(workspaceNewBoardKey) !== `${season}:${token}`) return false;
+    sessionStorage.removeItem(workspaceNewBoardKey);
+    return true;
   } catch {
     return false;
   }
 }
 
-function loadBoardResultViewMode() {
+function rememberWorkspaceListView(destination, keepListView = true) {
   try {
-    return normalizeBoardResultViewMode(localStorage.getItem(BOARD_RESULT_VIEW_STORAGE_KEY));
-  } catch {
-    return BOARD_RESULT_VIEWS.ALL;
+    const toWinter = new URL(destination).searchParams.get("mode") === "hanjung";
+    const summerRows = keepListView && toWinter && document.documentElement.dataset.season !== "hanjung" &&
+      !boardListUnavailable && !initialCloudListLoading && boardList.length <= 400 ? summarizeSummerBoards(boardList) : undefined;
+    const winterConfig = window.HANJUNG_CONFIG;
+    sessionStorage.setItem(workspaceListViewKey, JSON.stringify({
+      destination,
+      search: keepListView && !elements.boardSearchBar.hidden ? elements.boardSearchInput.value : null,
+      scrollTop: keepListView ? elements.boardList.scrollTop : 0,
+      summerBytes: workspaceStorageBytes.seojung,
+      winterBytes: winterConfig?.supabaseUrl && winterConfig.supabasePublishableKey ? undefined : workspaceStorageBytes.hanjung,
+      summerRows,
+    }));
+  } catch { /* Navigation remains available when tab storage is blocked. */ }
+}
+
+function restoreWorkspaceListView(season) {
+  let view;
+  try {
+    const record = sessionStorage.getItem(workspaceListViewKey);
+    sessionStorage.removeItem(workspaceListViewKey);
+    view = JSON.parse(record);
+  } catch { return; }
+  if (view?.destination !== workspaceLocation.href) return;
+  if (season === "hanjung" && Array.isArray(view.summerRows) && view.summerRows.length <= 400) {
+    otherSeasonBoards = view.summerRows.filter(row => typeof row?.id === "string" && isValidDateKey(row.pourDate) &&
+      typeof row.title === "string" && typeof row.searchText === "string" && Number.isInteger(row.completed) && Number.isInteger(row.total));
+  }
+  for (const [key, bytes] of [["seojung", view.summerBytes], ["hanjung", view.winterBytes]]) {
+    if (Number.isFinite(bytes) && bytes >= 0 && workspaceStorageBytes[key] === undefined) carriedStorageBytes[key] = bytes;
+  }
+  renderWorkspaceStorage();
+  if (typeof view.search === "string") {
+    elements.boardSearchBar.hidden = false;
+    elements.searchButton.setAttribute("aria-expanded", "true");
+    elements.boardSearchInput.value = view.search;
+    if (season === "seojung") boardSearchQuery = view.search;
+  }
+  if (Number.isFinite(view.scrollTop) && view.scrollTop > 0) pendingWorkspaceListScroll = view.scrollTop;
+}
+
+function prepareWorkspaceInventory(season) {
+  return loadOtherSeasonBoardSummaries(season).then(result => ({ result }), error => ({ error }));
+}
+
+function bindWorkspaceLibrary(season, render, createBoard, guardNavigation, initialInventory) {
+  const overviewToggle = document.getElementById("boardOverviewToggle");
+  overviewToggle.addEventListener("click", () => {
+    const open = overviewToggle.getAttribute("aria-expanded") !== "true";
+    overviewToggle.setAttribute("aria-expanded", String(open));
+    document.getElementById("boardOverview").hidden = !open;
+  });
+  const folders = document.getElementById("boardYearFilters");
+  const chooser = document.getElementById("newBoardSeason");
+  const add = elements.newBoardButton;
+  syncStandardPanelSeason();
+  const showChooser = visible => {
+    chooser.hidden = !visible;
+    add.setAttribute("aria-expanded", String(visible));
+    if (visible) chooser.querySelector("button").focus();
+  };
+  const createFor = (targetSeason) => {
+    showChooser(false);
+    add.focus({ preventScroll: true });
+    if (targetSeason === season) return createBoard();
+    void guardNavigation(add, () => {
+      const url = getWorkspaceBoardUrl(targetSeason);
+      const token = createShareCode();
+      sessionStorage.setItem(workspaceNewBoardKey, `${targetSeason}:${token}`);
+      url.searchParams.set("newBoardRequest", token);
+      rememberWorkspaceListView(url.href, false);
+      location.assign(url);
+    });
+  };
+  folders.addEventListener("click", event => {
+    const button = event.target.closest("button[data-board-year]");
+    if (!button) return;
+    const year = button.dataset.boardYear;
+    const leaf = button.dataset.boardSeason || "";
+    if (leaf && year === workspaceFolder.year && leaf === workspaceFolder.season) return;
+    if (!leaf && year === workspaceFolder.year && !workspaceFolder.season) workspaceFolder.year = "";
+    else workspaceFolder.year = year;
+    workspaceFolder.season = leaf;
+    syncStandardPanelSeason();
+    elements.boardSearchInput.value = "";
+    if (season === "seojung") boardSearchQuery = "";
+    const url = new URL(location.href);
+    setWorkspaceFolderParams(url);
+    try { history.replaceState(history.state, "", url); } catch { /* File navigation keeps its current in-memory folder. */ }
+    showChooser(false);
+    pendingWorkspaceListScroll = null;
+    elements.boardList.scrollTop = 0;
+    render();
+  });
+  add.addEventListener("click", () => {
+    if (workspaceFolder.season) return createFor(workspaceFolder.season);
+    if (season === "seojung" && isNewBoardDraft() && elements.pourPartInput.value.trim()) return createFor(season);
+    showChooser(chooser.hidden);
+  });
+  chooser.addEventListener("click", event => {
+    const choice = event.target.closest("[data-new-board-season]");
+    if (choice) createFor(choice.dataset.newBoardSeason);
+  });
+  chooser.addEventListener("keydown", event => {
+    if (event.key !== "Escape") return;
+    showChooser(false);
+    add.focus();
+  });
+  elements.boardList.addEventListener("click", event => {
+    const link = event.target.closest("a[data-workspace-board]");
+    if (!link || event.defaultPrevented || event.button > 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    void guardNavigation(link, () => {
+      if (link.classList.contains("board-open-button")) rememberWorkspaceListView(link.href);
+      location.assign(link.href);
+    });
+  });
+  const releaseListScroll = () => { pendingWorkspaceListScroll = null; };
+  elements.boardList.addEventListener("wheel", releaseListScroll, { passive: true });
+  elements.boardList.addEventListener("pointerdown", releaseListScroll);
+  elements.searchButton.addEventListener("click", releaseListScroll, { capture: true });
+  elements.boardSearchInput.addEventListener("input", releaseListScroll, { capture: true });
+  elements.clearSearchButton.addEventListener("click", releaseListScroll, { capture: true });
+  let refreshSequence = 0;
+  const refresh = async (inventoryRequest = prepareWorkspaceInventory(season)) => {
+    const sequence = ++refreshSequence;
+    const { result, error } = await inventoryRequest;
+    if (sequence !== refreshSequence) return;
+    const opposite = season === "seojung" ? "hanjung" : "seojung";
+    if (result) {
+      otherSeasonBoards = result.boards;
+      otherSeasonListStatus = result.incomplete ? "partial" : "ready";
+      updateWorkspaceStorage(opposite, result.bytes);
+    } else {
+      otherSeasonBoards = [];
+      otherSeasonListStatus = "unavailable";
+      updateWorkspaceStorage(opposite, null);
+      console.warn("Could not read other photo boards", error);
+    }
+    render();
+  };
+  void refresh(initialInventory);
+  if (season === "hanjung") window.addEventListener("workspace-summer-weather-change", render);
+  window.addEventListener("online", () => {
+    if (weatherLoadState === "error" && getWeatherFunctionUrl()) void loadWeatherData();
+  });
+  window.addEventListener("pageshow", event => { if (event.persisted) void refresh(); });
+  const recheckRainHolds = (fromDate) => {
+    if (weatherLoadState === "idle" || weatherLoadState === "loading" || !getWeatherFunctionUrl()) return;
+    const today = getSeoulTodayDateKey();
+    const isUnsettledHold = date => date >= fromDate && date < today && !getWeatherRecord(date)?.isFinal;
+    const needsRecheck = season === "seojung"
+      ? [state, ...boardList].some(board => getBoardCuringRecords(board).rainHoldDates.some(isUnsettledHold))
+      : otherSeasonBoards.some(board => board.rainHoldDates?.some(isUnsettledHold));
+    if (needsRecheck) void loadWeatherData({ recheck: true });
+  };
+  window.addEventListener("workspace-date-change", ({ detail: previousDate }) => {
+    render();
+    if (season === "seojung") renderSummerBoardOverview();
+    recheckRainHolds(previousDate);
+  });
+  let pendingMorningRainCheck = null;
+  const checkMorningRain = ({ previousDate, checkAfter }) => {
+    if (weatherRequestStartedAt >= checkAfter) return;
+    if (weatherLoadState === "loading") pendingMorningRainCheck = { previousDate, checkAfter };
+    else recheckRainHolds(previousDate);
+  };
+  window.addEventListener("workspace-morning-rain-check", ({ detail }) => checkMorningRain(detail));
+  window.addEventListener("workspace-summer-weather-settled", () => {
+    if (!pendingMorningRainCheck) return;
+    const check = pendingMorningRainCheck;
+    pendingMorningRainCheck = null;
+    checkMorningRain(check);
+  });
+  if (lastMorningRainCheck) checkMorningRain(lastMorningRainCheck);
+}
+
+function renderWorkspaceFolders(inventory) {
+  const nav = document.getElementById("boardYearFilters");
+  const year = workspaceFolder.year;
+  renderSummerSeasonPeriod(year || getSeoulTodayDateKey().slice(0, 4));
+  const years = [...new Set([
+    year, getSeoulTodayDateKey().slice(0, 4), ...inventory.map(getBoardYear), ...otherSeasonBoards.map(getBoardYear),
+  ].filter(Boolean))].sort().reverse();
+  const icon = `<svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></svg>`;
+  const markup = `<button type="button" class="workspace-folder" data-folder-key="all" data-board-year="" aria-pressed="${!year}">${icon}전체</button>` + years.map(value => {
+    const expanded = value === year;
+    const children = expanded ? `<div class="workspace-folder-children" id="board-folder-${value}">${Object.entries(workspaceSeasonNames).map(([season, name]) =>
+      `<button type="button" class="workspace-folder" data-folder-key="${value}-${season}" data-board-year="${value}" data-board-season="${season}" aria-pressed="${workspaceFolder.season === season}">${icon}${name}</button>`).join("")}</div>` : "";
+    return `<button type="button" class="workspace-folder" data-folder-key="${value}" data-board-year="${value}" aria-expanded="${expanded}"${expanded ? ` aria-controls="board-folder-${value}"` : ""}>${icon}${value}년</button>${children}`;
+  }).join("");
+  if (markup === renderedWorkspaceFolders) return;
+  const focused = nav.contains(document.activeElement) && document.activeElement.dataset.folderKey;
+  nav.innerHTML = markup;
+  renderedWorkspaceFolders = markup;
+  if (focused) nav.querySelector(`[data-folder-key="${focused}"]`)?.focus({ preventScroll: true });
+}
+
+function renderWorkspaceBoardRow({ id, season, pourDate, title, details = "", completed, total, method, weatherPending, showWeatherStatus = false,
+  badges = [], active = false, canDelete = false, href = "" }) {
+  const date = formatListDate(pourDate);
+  const weatherStatus = showWeatherStatus ? weatherPending : "";
+  const count = weatherPending && !completed ? "–" : completed;
+  const progress = total == null ? "열어서 사진 확인"
+    : weatherStatus ? (completed ? `${completed}/${total} · ${weatherStatus}` : weatherStatus)
+      : `${count}/${total} 양생`;
+  const complete = total > 0 && completed >= total;
+  const label = [`${date} ${title} 사진대지 열기`, workspaceSeasonNames[season], progress, method, ...badges.map(badge => badge[1])].filter(Boolean).join(", ");
+  const tag = href ? "a" : "button";
+  const attributes = href
+    ? `href="${escapeAttribute(href)}" data-workspace-board="${escapeAttribute(id)}"`
+    : `type="button" data-board-code="${escapeAttribute(id)}" aria-current="${active}"`;
+  return `<div class="board-list-item${active ? " active" : ""}" data-list-key="${escapeAttribute(`${season}:${id}`)}" data-pour-date="${escapeAttribute(pourDate || "")}">
+    <${tag} class="board-open-button" ${attributes} aria-label="${escapeAttribute(label)}" title="${escapeAttribute([title, details].filter(Boolean).join("\n"))}">
+      <span class="board-date">${escapeHtml(date)}<span class="board-season-tag">${workspaceSeasonNames[season]}</span></span>
+      <span class="board-part">${escapeHtml(title)}</span>
+      <span class="board-counts">
+        <span class="board-count${complete ? " complete" : weatherStatus ? " is-pending" : ""}">${escapeHtml(progress)}</span>
+        ${badges.map(([className, text]) => `<span class="board-count ${className}">${escapeHtml(text)}</span>`).join("")}
+        ${method ? `<span class="board-curing-method">${escapeHtml(method)}</span>` : ""}
+      </span>
+    </${tag}>
+    ${canDelete ? `<button class="board-list-delete-button admin-only" type="button" data-delete-board-code="${escapeAttribute(id)}" title="사진대지 삭제" aria-label="${escapeAttribute(title)} 사진대지 삭제">×</button>` : ""}
+  </div>`;
+}
+
+function renderWorkspaceBoardRows(currentRows, season, search, {
+  emptyText, currentUnavailable = false, currentLoading = false, showOther = true, showWeatherStatus = false,
+}) {
+  const target = elements.boardList;
+  const scrollTop = pendingWorkspaceListScroll ?? target.scrollTop;
+  const focused = target.contains(document.activeElement) ? document.activeElement : null;
+  const opposite = season === "seojung" ? "hanjung" : "seojung";
+  const waitingForCurrent = currentLoading && (!workspaceFolder.season || workspaceFolder.season === season);
+  const includeOther = showOther && (!workspaceFolder.season || workspaceFolder.season === opposite);
+  const waitingForOther = includeOther && otherSeasonListStatus === "loading";
+  const markup = [...currentRows];
+  if (includeOther) {
+    const query = createBoardSearch(search);
+    const matches = otherSeasonBoards.filter(board => (!workspaceFolder.year || getBoardYear(board) === workspaceFolder.year) &&
+      matchesBoardSearch(query, board.pourDate, board.searchText || normalizeSearchText(board.title)));
+    if (opposite === "seojung" && weatherLoadState === "idle") {
+      const today = getSeoulTodayDateKey();
+      if (matches.some(board => board.rainHoldDates?.some(date => date <= today))) {
+        queueMicrotask(() => {
+          if (weatherLoadState === "idle") void loadWeatherData();
+        });
+      }
+    }
+    for (const board of matches) {
+      const progress = opposite === "seojung" && Array.isArray(board.rainHoldDates) && Number.isInteger(board.photoCompleted)
+        ? resolveBoardCuringProgress(board) : {};
+      markup.push(renderWorkspaceBoardRow({
+        ...board, ...progress, season: opposite, href: getWorkspaceBoardUrl(opposite, board.id).href, showWeatherStatus,
+        details: board.source === "device" ? "이 기기에 보관된 사진대지" : "",
+      }));
+    }
+  }
+  const newMarkup = markup.filter(html => !renderedWorkspaceRows.has(html));
+  const template = document.createElement("template");
+  if (newMarkup.length) template.innerHTML = newMarkup.join("");
+  const parsedRows = new Map(newMarkup.map((html, index) => [html, template.content.children[index]]));
+  const rowMarkup = new Map();
+  const rows = markup.map(html => {
+    const row = renderedWorkspaceRows.get(html) || parsedRows.get(html);
+    rowMarkup.set(row, html);
+    return row;
+  });
+  rows.sort((a, b) => b.dataset.pourDate.localeCompare(a.dataset.pourDate));
+  const messages = [];
+  if (currentUnavailable && (!workspaceFolder.season || workspaceFolder.season === season)) {
+    messages.push(`${workspaceSeasonNames[season]} 목록을 읽지 못했습니다. 연결을 확인해 주세요.`);
+  }
+  if (includeOther && otherSeasonListStatus === "unavailable") messages.push(`${workspaceSeasonNames[opposite]} 목록을 확인하지 못했습니다.`);
+  if (includeOther && otherSeasonListStatus === "partial") messages.push(`${workspaceSeasonNames[opposite]} 공유 목록을 모두 확인하지 못했습니다.`);
+  if (!rows.length && (waitingForCurrent || waitingForOther)) {
+    rows.push(workspaceListSkeleton.cloneNode(true));
+  }
+  if (!rows.length && !messages.length) messages.push(emptyText);
+  for (const [index, message] of messages.entries()) {
+    const notice = document.createElement("p");
+    notice.className = "empty-list";
+    notice.dataset.listKey = `status:${index}`;
+    notice.setAttribute("role", "status");
+    notice.textContent = message;
+    rows.push(notice);
+  }
+  if (opposite === "hanjung" && workspaceFolder.season === opposite && window.HANJUNG_CONFIG?.supabaseUrl &&
+      otherSeasonListStatus !== "loading") {
+    const connection = document.createElement("a");
+    const url = getWorkspaceBoardUrl(opposite);
+    url.hash = "cloud-panel";
+    connection.href = url.href;
+    connection.dataset.workspaceBoard = "cloud-panel";
+    connection.dataset.listKey = "connection:hanjung";
+    connection.className = "workspace-board-connection";
+    connection.textContent = "한중 공유 저장소 열기";
+    rows.push(connection);
+  }
+  const previousRows = new Map(Array.from(target.children, row => [row.dataset.listKey, row]));
+  const updatedCache = new Map();
+  const nextRows = rows.map(row => {
+    const previous = previousRows.get(row.dataset.listKey);
+    const nextLink = row.firstElementChild;
+    const priorLink = previous?.firstElementChild;
+    if (nextLink?.matches("a[data-workspace-board]") && priorLink?.matches("a[data-workspace-board]") &&
+        priorLink.href !== nextLink.href) priorLink.href = nextLink.href;
+    const html = rowMarkup.get(row);
+    if (previous === row || previous?.isEqualNode(row)) {
+      if (html) updatedCache.set(html, previous);
+      return previous;
+    }
+    if (previous) previous.replaceWith(row);
+    if (html) updatedCache.set(html, row);
+    return row;
+  });
+  renderedWorkspaceRows = updatedCache;
+  const retainedRows = new Set(nextRows);
+  for (const row of Array.from(target.children)) {
+    if (!retainedRows.has(row)) row.remove();
+  }
+  let cursor = target.firstElementChild;
+  for (const row of nextRows) {
+    if (row === cursor) cursor = cursor.nextElementSibling;
+    else target.insertBefore(row, cursor);
+  }
+  target.scrollTop = scrollTop;
+  if (target.scrollTop >= scrollTop - 1 ||
+      (!elements.mainLayout.inert && !waitingForCurrent && (!includeOther || otherSeasonListStatus !== "loading"))) {
+    pendingWorkspaceListScroll = null;
+  }
+  if (focused && document.activeElement !== focused) Array.from(target.querySelectorAll("[data-board-code], [data-workspace-board]")).find(node =>
+    (focused.dataset.boardCode && node.dataset.boardCode === focused.dataset.boardCode) ||
+    (focused.dataset.workspaceBoard && node.dataset.workspaceBoard === focused.dataset.workspaceBoard))?.focus({ preventScroll: true });
+}
+
+function renderSelectedBoardOverview(season, board, progress, showWeatherStatus = false) {
+  const overview = document.getElementById("boardOverview");
+  const toggle = document.getElementById("boardOverviewToggle");
+  const boardKey = board ? `${season}:${board.id || board.shareCode}` : "";
+  if (overview.dataset.boardKey !== boardKey) {
+    overview.hidden = true;
+    toggle.setAttribute("aria-expanded", "false");
+    overview.dataset.boardKey = boardKey;
+  }
+  toggle.hidden = !board;
+  if (!board) return;
+  const date = isValidDateKey(board.pourDate) ? board.pourDate : "";
+  const dateNode = document.getElementById("boardOverviewDate");
+  if (dateNode.dateTime !== date) dateNode.dateTime = date;
+  const weatherStatus = showWeatherStatus ? progress.weatherPending : "";
+  const count = progress.weatherPending && !progress.completed ? "–" : progress.completed;
+  const hideProgressCount = Boolean(weatherStatus && !progress.completed);
+  const progressCount = document.getElementById("boardOverviewProgress");
+  progressCount.hidden = hideProgressCount;
+  progressCount.title = progress.dayRange || "";
+  for (const [id, value] of [
+    ["boardOverviewSeasonLabel", `[${season}]`],
+    ["boardOverviewTitle", normalizePourPartValue(board.pourPart ?? board.part).trim() || "작성 중인 대지"],
+    ["boardOverviewDate", date ? formatBoardOverviewDate(date) : "미입력"],
+    ["boardOverviewProgress", hideProgressCount ? "" : `${count}/${progress.total}`],
+    ["boardOverviewProgressLabel", weatherStatus || "양생 진행"],
+  ]) {
+    const node = document.getElementById(id);
+    if (node.textContent !== value) node.textContent = value;
   }
 }
 
-function saveBoardResultPanelOpen() {
-  saveBoardResultPreference(BOARD_RESULT_PANEL_OPEN_STORAGE_KEY, isBoardResultPanelOpen ? "1" : "0");
+function normalizeBoardPeriodRange(from = "", to = "", { fromInvalid = false, toInvalid = false } = {}) {
+  const range = { from: String(from ?? "").trim(), to: String(to ?? "").trim(), valid: true, message: "" };
+  if (fromInvalid || (range.from && !isValidDateKey(range.from))) {
+    return { ...range, valid: false, message: "시작일을 실제 날짜로 끝까지 입력해 주세요.", invalidFields: ["from"] };
+  }
+  if (toInvalid || (range.to && !isValidDateKey(range.to))) {
+    return { ...range, valid: false, message: "종료일을 실제 날짜로 끝까지 입력해 주세요.", invalidFields: ["to"] };
+  }
+  if (range.from && range.to && range.from > range.to) {
+    return { ...range, valid: false, message: "종료일은 시작일과 같거나 그 이후여야 합니다.", invalidFields: ["from", "to"] };
+  }
+  return range;
 }
 
-function saveBoardResultPreference(key, value) {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    // 개인 보기 설정 저장 실패는 무시합니다.
-  }
+function getVisibleBoardList() {
+  const source = workspaceFolder.year ? boardList.filter(board => getBoardYear(board) === workspaceFolder.year) : boardList;
+  const searched = getBoardSearchFilteredList(source);
+  if (!isAdminMode || !weatherMismatchFilterActive) return searched;
+  return searched.filter((board) => getRainAuditStats([board]).mismatch > 0);
+}
+
+function getBoardSearchFilteredList(sourceBoards = boardList) {
+  const query = createBoardSearch(boardSearchQuery);
+  return query.text ? sourceBoards.filter(board => matchesBoardSearch(query, board.pourDate,
+    board.searchText || normalizeSearchText(board.pourPart), normalizeSearchText(board.projectName))) : sourceBoards;
+}
+
+function getEmptyBoardListText() {
+  if (isAdminMode && weatherMismatchFilterActive) return "기상청 0mm 불일치 대지가 없습니다.";
+  if (normalizeSearchText(boardSearchQuery)) return "검색 결과가 없습니다.";
+  if (workspaceFolder.year) return "이 폴더에 사진대지가 없습니다.";
+  return PHOTO_BOARD_LIST_EMPTY_TEXT;
 }
 
 function scheduleBoardListRender() {
@@ -4800,7 +6350,6 @@ function toggleBoardSearch() {
 
 function clearBoardSearch() {
   boardSearchQuery = "";
-  boardResultSelectedGroup = null;
   elements.boardSearchInput.value = "";
   renderBoardList();
   elements.boardSearchInput.focus();
@@ -4811,7 +6360,6 @@ function handleBoardSearchInput() {
   if (applyAdminCode(value)) return;
 
   boardSearchQuery = value;
-  boardResultSelectedGroup = null;
   scheduleBoardListRender();
 }
 
@@ -4829,7 +6377,7 @@ function applyAdminCode(value) {
 
 function isAdminCode(value) {
   const normalized = normalizeSearchText(value).replace(/["'`“”‘’]/g, "");
-  return normalized === ADMIN_TOGGLE_CODE || normalized.includes(ADMIN_TOGGLE_CODE);
+  return normalized === ADMIN_TOGGLE_CODE;
 }
 
 function normalizeSearchText(value) {
@@ -4839,44 +6387,372 @@ function normalizeSearchText(value) {
     .replace(/\s+/g, "");
 }
 
+function createBoardSearch(value) {
+  const text = normalizeSearchText(value);
+  const raw = String(value || "").normalize("NFKC").trim();
+  const digits = raw
+    .replace(/\s*\([일월화수목금토](?:요일)?\)\s*$/, "")
+    .replace(/(?:년|월)\s*/g, "-").replace(/일\s*$/, "").replace(/[.\/\s-]+$/g, "");
+  const separated = digits.match(/^(\d{1,4})(?:[.\/\s-]+(\d{1,2}))?(?:[.\/\s-]+(\d{1,2}))?$/);
+  let year, month, day;
+  if (/^[12]\d{7}$/.test(digits)) {
+    [year, month, day] = [digits.slice(0, 4), digits.slice(4, 6), digits.slice(6)];
+  } else if (/^\d{6}$/.test(digits)) {
+    if (/^\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/.test(digits)) {
+      [year, month, day] = [`20${digits.slice(0, 2)}`, digits.slice(2, 4), digits.slice(4)];
+    } else if (/^[12]\d{3}(?:0[1-9]|1[0-2])$/.test(digits)) {
+      [year, month] = [digits.slice(0, 4), digits.slice(4)];
+    }
+  } else if (separated) {
+    const [, first, second, third] = separated;
+    if (/^[12]\d{3}$/.test(first)) [year, month, day] = [first, second, third];
+    else if (third && first.length === 2) [year, month, day] = [`20${first}`, second, third];
+    else if (!third && second && first.length < 3) [month, day] = [first, second];
+    else if (!second && first.length === 4) [month, day] = [first.slice(0, 2), first.slice(2)];
+    else if (/^\d{1,2}\s*월$/.test(raw)) month = first;
+  }
+  const validDate = (year || month) && (!month || (+month >= 1 && +month <= 12)) &&
+    (!day || (+day >= 1 && +day <= 31));
+  return { text, date: validDate ? [year, month?.padStart(2, "0"), day?.padStart(2, "0")] : null };
+}
+
+function matchesBoardSearch(query, date, ...fields) {
+  if (!query.text || fields.some(field => field.includes(query.text))) return true;
+  if (!query.date || !isValidDateKey(date)) return false;
+  const parts = date.split("-");
+  return query.date.every((part, index) => !part || part === parts[index]);
+}
+
+function createDayWorkspace(summary, grid, clearPaste) {
+  let scope;
+  let activeDay;
+  let revealActive = false;
+  const buttons = () => Array.from(summary.querySelectorAll("[data-summary-day]"));
+
+  function prepare(nextScope, days, preferredDay) {
+    const sameScope = scope === nextScope;
+    if (!sameScope) {
+      scope = nextScope;
+      activeDay = preferredDay ?? days[0];
+      revealActive = true;
+    } else if (!days.includes(activeDay)) {
+      activeDay = days.filter(day => day < activeDay).at(-1) ?? days[0];
+      revealActive = true;
+    }
+    return sameScope;
+  }
+
+  function focusSelected() {
+    buttons().find(button => Number(button.dataset.summaryDay) === activeDay)?.focus({ preventScroll: true });
+  }
+
+  function sync() {
+    const days = buttons();
+    const activeIndex = days.findIndex(button => Number(button.dataset.summaryDay) === activeDay);
+    const activeButton = days[activeIndex];
+    for (const button of days) {
+      const selected = Number(button.dataset.summaryDay) === activeDay;
+      button.setAttribute("aria-pressed", String(selected));
+      button.tabIndex = selected ? 0 : -1;
+    }
+    if (revealActive && activeButton) {
+      const rail = summary.getBoundingClientRect();
+      const edge = activeButton.getBoundingClientRect();
+      if (edge.left < rail.left) summary.scrollLeft += edge.left - rail.left;
+      else if (edge.right > rail.right) summary.scrollLeft += edge.right - rail.right;
+      revealActive = false;
+    }
+    for (const card of grid.querySelectorAll("[data-day-card]")) {
+      const selected = Number(card.dataset.dayCard) === activeDay;
+      card.hidden = !selected;
+      card.classList.toggle("is-day-active", selected);
+    }
+  }
+
+  function select(day, focus = false) {
+    const button = buttons().find(item => Number(item.dataset.summaryDay) === day);
+    if (!button) return;
+    if (day !== activeDay) {
+      clearPaste();
+      activeDay = day;
+      revealActive = true;
+      sync();
+    }
+    if (focus) button.focus();
+  }
+
+  function step(direction, keyboard = false) {
+    const days = buttons();
+    const index = days.findIndex(button => Number(button.dataset.summaryDay) === activeDay);
+    const next = index < 0 ? null : days[index + direction];
+    if (!next) return false;
+    select(Number(next.dataset.summaryDay));
+    if (keyboard) {
+      const card = grid.querySelector(".is-day-active");
+      (card?.querySelector(".photo-preview button:not(:disabled)") ?? card?.querySelector("h3"))?.focus({ preventScroll: true });
+    }
+    return true;
+  }
+
+  function bind() {
+    summary.addEventListener("click", event => {
+      const button = event.target.closest("[data-summary-day]");
+      if (button) select(Number(button.dataset.summaryDay));
+    });
+    summary.addEventListener("keydown", event => {
+      const button = event.target.closest("[data-summary-day]");
+      if (!button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const items = buttons();
+      const index = items.indexOf(button);
+      const offsets = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
+      const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
+        : index + offsets[event.key];
+      if (!Number.isInteger(next)) return;
+      event.preventDefault();
+      const target = items[Math.min(items.length - 1, Math.max(0, next))];
+      select(Number(target.dataset.summaryDay), true);
+    });
+    grid.addEventListener("keydown", event => {
+      if (!event.target.closest(".photo-preview") || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      step(event.key === "ArrowRight" ? 1 : -1, true);
+    });
+    let pointer;
+    let suppressClickUntil = 0;
+    grid.addEventListener("pointerdown", event => {
+      suppressClickUntil = 0;
+      const surface = event.target.closest(".photo-preview");
+      pointer = event.isPrimary && event.button === 0 && surface
+        ? { id: event.pointerId, x: event.clientX, y: event.clientY, scope, day: activeDay } : null;
+    });
+    grid.addEventListener("pointercancel", event => {
+      if (pointer?.id === event.pointerId) pointer = null;
+    });
+    grid.addEventListener("pointerleave", event => {
+      if (event.pointerType === "mouse" && pointer?.id === event.pointerId) pointer = null;
+    });
+    grid.addEventListener("dragstart", event => {
+      if (event.target.closest(".photo-preview")) event.preventDefault();
+    });
+    grid.addEventListener("pointerup", event => {
+      if (pointer?.id !== event.pointerId) return;
+      const start = pointer;
+      pointer = null;
+      if (start.scope !== scope || start.day !== activeDay) return;
+      const dx = event.clientX - start.x;
+      const dy = event.clientY - start.y;
+      if (Math.abs(dx) < 44 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+      suppressClickUntil = performance.now() + 450;
+      step(dx < 0 ? 1 : -1);
+    });
+    grid.addEventListener("click", event => {
+      if (event.detail === 0 || performance.now() >= suppressClickUntil || !event.target.closest(".photo-preview")) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }, true);
+    let wheel;
+    grid.addEventListener("wheel", event => {
+      const surface = event.target.closest(".photo-preview");
+      if (!surface || event.ctrlKey || event.metaKey) return;
+      const delta = event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX;
+      if (!delta || (!event.shiftKey && Math.abs(delta) <= Math.abs(event.deltaY))) return;
+      const units = event.deltaMode === 2 ? surface.clientWidth : event.deltaMode === 1 ? 16 : 1;
+      const distance = delta * units;
+      const direction = Math.sign(distance);
+      const now = performance.now();
+      if (!wheel || wheel.scope !== scope || now - wheel.time > 180 ||
+          (wheel.direction !== direction && Math.abs(distance) >= 8)) {
+        wheel = { scope, direction, delta: 0, stepped: false, time: now };
+      }
+      wheel.time = now;
+      if (event.cancelable) event.preventDefault();
+      if (wheel.stepped || wheel.direction !== direction) return;
+      wheel.delta += Math.abs(distance);
+      if (wheel.delta < 48) return;
+      wheel.stepped = true;
+      step(direction);
+    }, { passive: false });
+  }
+
+  return { prepare, sync, select, bind, focusSelected };
+}
+
+function renderDayThumbnailContent(label, date, mediaStatus, image = "", photoStatus = "") {
+  return `<span class="day-thumbnail-media">${image}<span class="day-thumbnail-status">${escapeHtml(mediaStatus)}</span></span>
+    <span class="day-thumbnail-meta">
+      <strong>${escapeHtml(label)}</strong>
+      <small>${escapeHtml(date)}</small>
+      ${photoStatus ? `<span class="summary-status">${escapeHtml(photoStatus)}</span>` : ""}
+    </span>`;
+}
+
+function dayThumbnailRemoveButton(label) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "day-thumbnail-remove";
+  button.setAttribute("aria-label", `${label} 일차칸 삭제`);
+  button.title = `${label} 일차칸 삭제`;
+  button.textContent = "×";
+  return button;
+}
+
+function renderDayCardHeader({ label, date, headingId = "", weatherButtons = "", extra = "" }) {
+  return `<div class="day-card-header">
+    <h3${headingId ? ` id="${escapeAttribute(headingId)}"` : ""} tabindex="-1">${escapeHtml(label)}</h3>
+    ${weatherButtons ? `<div class="photo-day-toggles" role="group" aria-label="${escapeAttribute(label)} 양생 대기">${weatherButtons}</div>` : ""}
+    <span class="date-pill">${escapeHtml(date)}</span>${extra}
+  </div>`;
+}
+
+function renderPhotoFileLabel(action, inputId = "") {
+  const path = action === "take"
+    ? "M3 7h4l2-2h6l2 2h4v13H3zM12 9a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"
+    : "M12 5v14M5 12h14";
+  const tag = inputId ? "label" : "span";
+  const target = inputId ? ` for="${escapeAttribute(inputId)}"` : "";
+  return `<${tag} class="file-control-title"${target}>
+    <svg class="control-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg><span>${PHOTO_FILE_LABELS[action]}</span>
+  </${tag}>`;
+}
+
 function renderSummary() {
+  renderSummerBoardOverview();
   const photoType = activePhotoType;
-  elements.summaryList.innerHTML = days(photoType)
+  const slots = days(photoType);
+  const thumbFocus = elements.summaryList.contains(document.activeElement);
+  const preferred = slots.filter(day => {
+    const url = getTypedPhoto(getEntry(day), photoType).photoUrl;
+    return url && photoAvailability.get(url) !== false;
+  }).at(-1);
+  const sameScope = summerDayWorkspace.prepare(`${state.shareCode}:${photoType}`, slots, preferred);
+  const canRemove = Boolean(isAdminMode && state.shareCode && photoType === PHOTO_TYPES.CURING && slots.length > 1);
+  const markup = slots
     .map((day) => {
       const entry = getEntry(day);
       const rainHold = photoType === PHOTO_TYPES.CURING && isRainHoldEntry(entry);
       const slotLabel = getPhotoSlotLabel(day, photoType);
       const completion = getEntryCompletionDisplay(entry, photoType, day, state.pourDate);
-      return `
-        <button class="summary-item ${completion.complete ? "done" : ""} ${rainHold ? "rain-hold" : ""}" type="button" data-summary-day="${day}">
-          <strong>${escapeHtml(slotLabel)}</strong>
-          <small>${escapeHtml(getPhotoSlotCompactLabel(day, photoType))}</small>
-          <span class="summary-status">${escapeHtml(completion.statusText)}</span>
-        </button>
+      const photo = getTypedPhoto(entry, photoType);
+      const url = completion.statusText === PHOTO_UNAVAILABLE_TEXT ? "" : photo.photoUrl;
+      const image = url ? `<img class="day-thumbnail-img" src="${escapeAttribute(url)}" alt="" crossorigin="anonymous" loading="lazy" decoding="async">` : "";
+      const status = url ? "" : photo.photoUrl ? PHOTO_UNAVAILABLE_TEXT : rainHold ? RAIN_HOLD_THUMBNAIL_TEXT : PHOTO_MISSING_TEXT;
+      const photoStatus = url && completion.statusText === "사전등록·미집계" ? completion.statusText : "";
+      const remove = canRemove ? dayThumbnailRemoveButton(slotLabel) : null;
+      if (remove) remove.dataset.removeDay = String(day);
+      return `<div class="day-thumbnail-slot">
+        <button class="summary-item day-thumbnail ${completion.complete ? "done" : ""} ${rainHold ? "rain-hold" : ""}" type="button" data-summary-day="${day}" aria-controls="dayCard-${day}">
+          ${renderDayThumbnailContent(slotLabel, getPhotoSlotCompactLabel(day, photoType), status, image, photoStatus)}
+        </button>${remove?.outerHTML || ""}
+      </div>
       `;
-    })
-    .join("");
+    });
+  if (!sameScope || renderedSummerSummary.length !== markup.length) {
+    elements.summaryList.innerHTML = markup.join("");
+  } else {
+    markup.forEach((html, index) => {
+      if (renderedSummerSummary[index] !== html) elements.summaryList.children[index].outerHTML = html;
+    });
+  }
+  renderedSummerSummary = markup;
+  summerDayWorkspace.sync();
+  if (sameScope && thumbFocus) summerDayWorkspace.focusSelected();
 }
 
-async function renderStorageMeter() {
-  if (!elements.storageMeterText || !elements.storageMeterBar) return;
+function renderSummerBoardOverview() {
+  const board = state.shareCode && !getCurrentCloudReadBlockReason() ? state : null;
+  renderSelectedBoardOverview("서중", board, board && getBoardCuringProgress(board), isAdminMode);
+}
 
-  const usage = getKnownPhotoBytes();
-  const quota = getStorageDisplayLimitBytes();
-  const percent = quota ? Math.min(100, Math.round((usage / quota) * 100)) : 0;
-  elements.storageMeterText.textContent = `${formatBytes(usage)} / ${formatBytes(quota)}`;
-  elements.storageMeterBar.style.width = `${percent}%`;
-  elements.storageMeterBar.classList.toggle("warn", percent >= 80);
+function updateWorkspaceStorage(season, bytes) {
+  if (workspaceStorageBytes[season] === bytes) return;
+  workspaceStorageBytes[season] = bytes;
+  carriedStorageBytes[season] = undefined;
+  renderWorkspaceStorage();
+}
+
+function renderWorkspaceStorage() {
+  const values = Object.values(workspaceStorageBytes);
+  const available = values.filter(Number.isFinite);
+  const total = available.reduce((sum, value) => sum + value, 0);
+  const pending = values.includes(undefined);
+  const partial = available.length < values.length;
+  const carried = Object.values(carriedStorageBytes).filter(Number.isFinite);
+  const carry = carried.length > 0;
+  const shownBytes = carried.reduce((sum, value) => sum + value, total);
+  const amount = `${workspaceStorageBytes.seojung || carriedStorageBytes.seojung ? "약 " : ""}${formatBytes(shownBytes)}`;
+  const text = carry ? `${amount} · 갱신 중` : !available.length ? pending ? "—" : "확인 불가"
+    : partial ? total ? `${amount} · 일부` : pending ? "—" : "0 B · 일부" : amount;
+  if (elements.storageMeterText.textContent !== text) elements.storageMeterText.textContent = text;
+  const gauge = document.getElementById("storageMeterGauge");
+  const configuredMb = Number(config.storageLimitMb);
+  const limit = Number.isFinite(configuredMb) && configuredMb > 0 ? configuredMb * 1024 ** 2 : STORAGE_DISPLAY_LIMIT_BYTES;
+  if (gauge.max !== limit) gauge.max = limit;
+  const fill = Math.min(shownBytes, limit);
+  if (gauge.value !== fill) gauge.value = fill;
+  const hasEstimate = carry || !partial || total > 0;
+  const prefix = carry ? "이전 용량 포함 · 갱신 중 · " : partial ? "확인된 일부 용량 · " : "";
+  const description = hasEstimate ? `${prefix}표시 기준 ${formatBytes(limit)} 대비 ${Math.round(shownBytes / limit * 100)}%`
+    : pending ? "용량 확인 중" : "전체 용량 확인 불가";
+  gauge.title = description;
+  gauge.setAttribute("aria-hidden", String(!hasEstimate));
+  gauge.setAttribute("aria-valuetext", description);
+}
+
+function renderStorageMeter() {
+  updateWorkspaceStorage("seojung", initialCloudListLoading ? undefined : boardListUnavailable ? null : getKnownPhotoBytes());
+}
+
+function renderWeatherHoldIcon(kind) {
+  return `<span class="weather-hold-icon" data-weather-icon="${kind}" aria-hidden="true">${WEATHER_HOLD_ICONS[kind]}</span>`;
+}
+
+let renderedDayGrid = null;
+
+function updateDayGridCards(gridHtml, sameBoardAndType) {
+  const grid = elements.dayGrid;
+  if (!sameBoardAndType) {
+    grid.innerHTML = gridHtml;
+    return;
+  }
+
+  const template = document.createElement("template");
+  template.innerHTML = gridHtml;
+  const currentCards = Array.from(grid.children);
+  const nextCards = Array.from(template.content.children);
+  if (currentCards.length !== nextCards.length || currentCards.some((card, index) =>
+    card.dataset.dayCard !== nextCards[index].dataset.dayCard)) {
+    grid.replaceChildren(template.content);
+    return;
+  }
+
+  currentCards.forEach((card, index) => {
+    const nextCard = nextCards[index];
+    if (!card.dataset.dayCard || card.children.length !== nextCard.children.length) {
+      if (!card.isEqualNode(nextCard)) card.replaceWith(nextCard);
+      return;
+    }
+    if (card.className !== nextCard.className) card.className = nextCard.className;
+    const retryUnavailable = card.classList.contains("photo-unavailable");
+    const nextSections = Array.from(nextCard.children);
+    // 기상 표시나 날짜가 바뀌어도 같은 사진과 파일 입력은 화면에 유지합니다.
+    Array.from(card.children).forEach((section, sectionIndex) => {
+      const nextSection = nextSections[sectionIndex];
+      const retryPhoto = retryUnavailable && section.matches(".photo-preview") && section.querySelector("img");
+      if (retryPhoto || !section.isEqualNode(nextSection)) section.replaceWith(nextSection);
+    });
+  });
 }
 
 function renderDayGrid() {
+  const focusedId = document.activeElement?.id;
+  const restoreFocus = focusedId && elements.dayGrid.contains(document.activeElement);
   const photoType = activePhotoType;
   const typeConfig = getPhotoTypeConfig(photoType);
-  const canEditSlots = isAdminMode && (photoType === PHOTO_TYPES.CURING || photoType === PHOTO_TYPES.TEMPERATURE);
-  const canRenameSlots = isAdminMode && photoType === PHOTO_TYPES.CURING;
-  const maxSlotCount = photoType === PHOTO_TYPES.TEMPERATURE ? MAX_TEMPERATURE_SLOT_COUNT : MAX_DAY_SLOT_COUNT;
+  const canEditSlots = isAdminMode && photoType === PHOTO_TYPES.CURING;
+  const maxSlotCount = dbClient ? CLOUD_MAX_DAY_SLOT_COUNT : MAX_DAY_SLOT_COUNT;
   let gridHtml = days(photoType)
-    .map((day, index) => {
+    .map(day => {
       const entry = getEntry(day);
       const photo = getTypedPhoto(entry, photoType);
       const hasPhoto = Boolean(photo.photoUrl);
@@ -4885,60 +6761,46 @@ function renderDayGrid() {
       const slotLabel = getPhotoSlotLabel(day, photoType);
       const slotDateLabel = getPhotoSlotDateLabel(day, photoType);
       const completion = getEntryCompletionDisplay(entry, photoType, day, state.pourDate);
+      const unavailable = completion.statusText === "사진 확인 필요";
+      const unsupportedSlot = dbClient && day > CLOUD_MAX_DAY_SLOT_COUNT;
+      const weatherButtons = photoType === PHOTO_TYPES.CURING
+        ? `<button class="rain-toggle" type="button" data-rain-day="${day}" ${unsupportedSlot ? "disabled" : ""} aria-pressed="${rainHold}" title="${escapeAttribute(slotLabel)} 우천 대기 표시" aria-label="${escapeAttribute(slotLabel)} 우천 대기 표시">${renderWeatherHoldIcon("rain")}</button>`
+        : "";
       return `
-        <article class="day-card ${completion.complete ? "complete" : ""} ${hasPhoto && !completion.complete ? "pre-registered" : ""} ${rainHold ? "rain-hold" : ""}" data-day-card="${day}">
-          <div class="day-card-header">
-            <h3>${escapeHtml(slotLabel)}</h3>
-            ${
-              photoType === PHOTO_TYPES.CURING
-                ? `<button class="rain-toggle ${rainHold ? "active" : ""}" type="button" data-rain-day="${day}" aria-pressed="${rainHold}" title="${escapeAttribute(slotLabel)} 우천 대기 표시" aria-label="${escapeAttribute(slotLabel)} 우천 대기 표시">
-                    <span aria-hidden="true">☔</span>
-                  </button>`
-                : ""
-            }
-            ${
-              canEditSlots
-                ? `<span class="slot-admin-controls ${canRenameSlots ? "" : "single"} admin-only">
-                    ${
-                      canRenameSlots
-                        ? `<button class="icon-mini" type="button" data-rename-day="${day}" title="일차 이름 변경" aria-label="${escapeAttribute(slotLabel)} 이름 변경"><span aria-hidden="true">✎</span></button>`
-                        : ""
-                    }
-                    <button class="icon-mini danger" type="button" data-remove-day="${day}" data-remove-type="${escapeAttribute(photoType)}" title="${escapeAttribute(slotLabel)} 삭제" aria-label="${escapeAttribute(slotLabel)} 삭제"><span aria-hidden="true">🗑</span></button>
-                  </span>`
-                : ""
-            }
-            <span class="date-pill">${escapeHtml(slotDateLabel)}</span>
-            ${renderWeatherProof(day, rainHold)}
-          </div>
+        <article class="day-card ${completion.complete ? "complete" : ""} ${completion.statusText === "사전등록·미집계" ? "pre-registered" : ""} ${unavailable ? "photo-unavailable" : ""} ${rainHold ? "rain-hold" : ""}" id="dayCard-${day}" data-day-card="${day}">
+          ${renderDayCardHeader({ label: slotLabel, date: slotDateLabel, headingId: `dayHeading-${day}`,
+            weatherButtons, extra: renderWeatherProof(day, rainHold) })}
           <div class="photo-preview" data-photo-slot="${day}">
             ${
               hasPhoto
                 ? `<button class="photo-preview-button" type="button" data-preview-day="${day}" data-preview-type="${escapeAttribute(photoType)}" title="${escapeAttribute(slotLabel)} 사진 크게 보기">
-                    <img src="${escapeAttribute(photo.photoUrl)}" alt="${escapeAttribute(slotLabel)} ${escapeAttribute(typeConfig.label)} 사진" crossorigin="anonymous" loading="${index < 2 ? "eager" : "lazy"}" decoding="async" fetchpriority="${index < 2 ? "high" : "auto"}">
-                  </button>`
-                : `<button class="empty-photo ${rainHold ? "rain-hold" : ""}" type="button" data-paste-day="${day}" title="여기를 누른 뒤 Ctrl+V로 붙여넣기" aria-label="${escapeAttribute(`${slotLabel} ${typeConfig.label} 사진 붙여넣기 대상 선택`)}"><span>${escapeHtml(emptyPhotoText)}</span></button>`
+                    <img src="${escapeAttribute(photo.photoUrl)}" alt="${escapeAttribute(slotLabel)} ${escapeAttribute(typeConfig.label)} 사진" crossorigin="anonymous" loading="lazy" decoding="async">
+                  </button><span class="photo-load-message" ${unavailable ? "" : "hidden"}>${PHOTO_LOAD_ERROR_TEXT}</span>`
+                : `<button class="empty-photo ${rainHold ? "rain-hold" : ""}" type="button" data-paste-day="${day}" title="${PHOTO_PASTE_SLOT_TITLE}" aria-label="${escapeAttribute(`${slotLabel} ${typeConfig.label} 사진 붙여넣기 대상 선택`)}"><span>${escapeHtml(emptyPhotoText)}</span></button>`
             }
           </div>
           <div class="day-card-body">
             <div class="upload-row">
               <div class="file-control">
-                <label class="file-control-title" for="camera-${day}">▣ 촬영</label>
-                <input id="camera-${day}" class="file-input" data-day="${day}" data-photo-type="${escapeAttribute(photoType)}" type="file" accept="image/*" capture="environment" aria-label="${escapeAttribute(slotLabel)} ${escapeAttribute(typeConfig.label)} 사진 촬영">
+                ${renderPhotoFileLabel("take", `camera-${day}`)}
+                <input id="camera-${day}" class="file-input" data-day="${day}" data-photo-type="${escapeAttribute(photoType)}" type="file" accept="image/*" capture="environment" ${unsupportedSlot ? "disabled" : ""} aria-label="${escapeAttribute(slotLabel)} ${escapeAttribute(typeConfig.label)} 사진 촬영">
               </div>
               <div class="file-control">
-                <label class="file-control-title" for="gallery-${day}">＋ 첨부</label>
-                <input id="gallery-${day}" class="file-input" data-day="${day}" data-photo-type="${escapeAttribute(photoType)}" type="file" accept="image/*" multiple aria-label="${escapeAttribute(slotLabel)} ${escapeAttribute(typeConfig.label)} 사진 첨부">
+                ${renderPhotoFileLabel("choose", `gallery-${day}`)}
+                <input id="gallery-${day}" class="file-input" data-day="${day}" data-photo-type="${escapeAttribute(photoType)}" type="file" accept="image/*" multiple ${unsupportedSlot ? "disabled" : ""} aria-label="${escapeAttribute(slotLabel)} ${escapeAttribute(typeConfig.label)} 사진 첨부">
               </div>
               ${
-                hasPhoto
+                hasPhoto && isAdminMode
                   ? `<button class="small-button danger-button" type="button" data-delete-day="${day}" data-delete-type="${escapeAttribute(photoType)}" aria-label="${escapeAttribute(`${slotLabel} ${typeConfig.label} 사진 삭제`)}">
                       <span class="button-icon" aria-hidden="true">×</span>
                       <span>삭제</span>
                     </button>`
-                  : ""
+                  : canEditSlots && state.shareCode && getDaySlotList().length > 1
+                    ? `<button class="small-button danger-button" type="button" data-remove-day="${day}" aria-label="${escapeAttribute(slotLabel)} 일차칸 삭제">× 삭제</button>`
+                    : ""
               }
             </div>
+            ${unsupportedSlot ? `<p role="status">현재 공유 저장소는 5일차까지만 등록할 수 있습니다. 기존 자료는 유지됩니다.</p>` : ""}
             ${hasPhoto && isAdminMode ? `<div class="uploaded-meta admin-only">${renderUploadedMeta(photo)}</div>` : ""}
           </div>
         </article>
@@ -4958,106 +6820,279 @@ function renderDayGrid() {
     `;
   }
 
-  elements.dayGrid.innerHTML = gridHtml;
+  const sameBoardAndType = renderedDayGrid?.shareCode === state.shareCode && renderedDayGrid.photoType === photoType;
+  if (sameBoardAndType && renderedDayGrid.html === gridHtml && !elements.dayGrid.querySelector(".photo-unavailable img")) return;
+  updateDayGridCards(gridHtml, sameBoardAndType);
+  summerDayWorkspace.sync();
+  renderedDayGrid = { shareCode: state.shareCode, photoType, html: gridHtml };
+  if (restoreFocus && document.activeElement?.id !== focusedId) {
+    const target = document.getElementById(focusedId);
+    if (target && !target.closest("[hidden]")) target.focus({ preventScroll: true });
+    else summerDayWorkspace.focusSelected();
+  }
 
-  if (pasteTargetDay) {
-    const armed = elements.dayGrid.querySelector(`[data-paste-day="${pasteTargetDay}"]`);
+  if (pasteTarget) {
+    const armed = getCurrentPasteSlot();
     if (armed) armed.classList.add("paste-armed");
-    else pasteTargetDay = null;
+    else clearPasteTarget();
   }
 }
 
 const PRINT_PREVIEW_VIEWPORT_MARGIN_PX = 200;
 
+function observeWorkspacePreview(section, onVisibility, margin = 0) {
+  const refresh = () => {
+    const rect = section.getBoundingClientRect();
+    onVisibility(rect.top < window.innerHeight + margin && rect.bottom > -margin);
+  };
+
+  if (typeof window.IntersectionObserver === "function") {
+    const observer = new IntersectionObserver(([entry]) => onVisibility(entry.isIntersecting), { rootMargin: `${margin}px 0px` });
+    observer.observe(section);
+  } else {
+    let frame = 0;
+    const schedule = () => {
+      if (!frame) frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        refresh();
+      });
+    };
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule, { passive: true });
+  }
+  refresh();
+}
+
 function setupPrintPreviewVisibility() {
   if (!elements.printArea) return;
   const previewSection = elements.printArea.closest(".preview-section") || elements.printArea;
 
-  const setNearViewport = (near) => {
-    const wasNearViewport = isPrintPreviewNearViewport;
-    isPrintPreviewNearViewport = Boolean(near);
-    if (isPrintPreviewNearViewport && !wasNearViewport) renderPrintArea();
+  let previewScale = getPrintPreviewScale();
+  const refreshAfterScaleChange = () => {
+    const nextScale = getPrintPreviewScale();
+    if (nextScale === previewScale) return;
+    previewScale = nextScale;
+    if (isPrintPreviewNearViewport) renderPrintArea();
   };
+  const watchPixelDensity = () => {
+    const query = window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    query?.addEventListener?.("change", () => {
+      refreshAfterScaleChange();
+      watchPixelDensity();
+    }, { once: true });
+  };
+  window.addEventListener("resize", refreshAfterScaleChange, { passive: true });
+  watchPixelDensity();
 
-  // 예전에는 "스크롤이 한 번이라도 일어났는가"를 조건에 넣어서,
-  // 세로 모니터처럼 페이지가 한 화면에 다 들어가면 스크롤 이벤트가 아예 발생하지 않아
-  // 미리보기가 계속 "아래로 이동하면..." 상태로 남았습니다.
-  // 화면에 보이는지만 보고 판단합니다.
-  if (typeof window.IntersectionObserver === "function") {
-    const observer = new window.IntersectionObserver(
-      (entries) => entries.forEach((entry) => setNearViewport(entry.isIntersecting)),
-      { rootMargin: `${PRINT_PREVIEW_VIEWPORT_MARGIN_PX}px 0px` },
-    );
-    observer.observe(previewSection);
-    return;
-  }
-
-  const updateVisibility = () => {
-    printPreviewVisibilityFrame = 0;
-    const rect = previewSection.getBoundingClientRect();
-    setNearViewport(
-      rect.top < window.innerHeight + PRINT_PREVIEW_VIEWPORT_MARGIN_PX
-      && rect.bottom > -PRINT_PREVIEW_VIEWPORT_MARGIN_PX,
-    );
-  };
-  const scheduleVisibilityUpdate = () => {
-    if (printPreviewVisibilityFrame) return;
-    printPreviewVisibilityFrame = window.requestAnimationFrame(updateVisibility);
-  };
-  window.addEventListener("scroll", scheduleVisibilityUpdate, { passive: true });
-  window.addEventListener("resize", scheduleVisibilityUpdate, { passive: true });
-  scheduleVisibilityUpdate();
+  observeWorkspacePreview(previewSection, (near) => {
+    if (isPrintPreviewNearViewport === near) return;
+    isPrintPreviewNearViewport = near;
+    if (near) renderPrintArea();
+    else cancelScheduledPrintPreview();
+  }, PRINT_PREVIEW_VIEWPORT_MARGIN_PX);
 }
 
-function renderPrintArea() {
-  const token = ++printPreviewRenderToken;
-  const hasVisiblePreview = Boolean(elements.printArea.querySelector(".print-raster-page"));
-
+function cancelScheduledPrintPreview() {
   window.clearTimeout(printPreviewTimer);
+  printPreviewTimer = null;
+  scheduledPrintPreviewSignature = "";
+}
 
-  // 미리보기가 화면 밖이면 서명 계산(전체 entries JSON.stringify)도 하지 않습니다.
+function setPrintPreviewUpdating(updating) {
+  if (updating) elements.printArea.setAttribute("aria-busy", "true");
+  else elements.printArea.removeAttribute("aria-busy");
+}
+
+function renderPrintArea({ typing = false } = {}) {
+  const dateIssue = getCurrentCloudBoardDateIssueReason();
+  if (dateIssue || !state.shareCode || (dbClient && !state.boardId)) {
+    cancelScheduledPrintPreview();
+    printPreviewRenderToken += 1;
+    showPrintPreviewMessage(dateIssue || PHOTO_PREVIEW_EMPTY_TEXT);
+    return;
+  }
+  const hasCurrentPreview = displayedPrintImages && displayedPrintBoardKey === state.shareCode &&
+    displayedPrintPhotoType === activePhotoType && displayedPrintPourDate === state.pourDate;
+  const countUnavailable = countObservedPrintPhotoFailures();
+
+  // 화면 밖에 남아 있는 미리보기만 확인해, 다시 보일 때 오래된 출력이 최신처럼 보이지 않게 합니다.
   if (!isPrintPreviewNearViewport) {
-    if (!hasVisiblePreview) {
-      elements.printArea.innerHTML = `<div class="print-render-loading">아래로 이동하면 출력 미리보기를 준비합니다.</div>`;
+    cancelScheduledPrintPreview();
+    if (countUnavailable) {
+      renderPrintPreviewImages([], countUnavailable);
+    } else if (!hasCurrentPreview) {
+      showPrintPreviewMessage("아래로 이동하면 출력 미리보기를 준비합니다.");
+    } else if (displayedPrintSignature !== getPrintImageSignature()) {
+      setPrintPreviewUpdating(true);
+    } else {
+      setPrintPreviewUpdating(false);
     }
     return;
   }
 
   const signature = getPrintImageSignature();
-  if (printImageCache.signature === signature && Array.isArray(printImageCache.images)) {
+  if (printImageCache.signature === signature && Array.isArray(printImageCache.images) && !printImageCache.failedCount && !countUnavailable) {
+    cancelScheduledPrintPreview();
     renderPrintPreviewImages(printImageCache.images);
     return;
   }
 
-  if (!hasVisiblePreview) {
-    elements.printArea.innerHTML = `<div class="print-render-loading">출력 미리보기 준비 중</div>`;
-  }
+  if (countUnavailable) renderPrintPreviewImages([], countUnavailable);
+  else if (hasCurrentPreview) setPrintPreviewUpdating(true);
+  else showPrintPreviewMessage("출력 미리보기 준비 중");
+  if (scheduledPrintPreviewSignature === signature) return;
+  cancelScheduledPrintPreview();
+  const token = printPreviewRenderToken;
+  if (activePrintPreviewSignatures.get(signature) === token) return;
+  scheduledPrintPreviewSignature = signature;
   printPreviewTimer = window.setTimeout(async () => {
+    cancelScheduledPrintPreview();
+    if (token !== printPreviewRenderToken || !isPrintPreviewNearViewport || signature !== getPrintImageSignature()) return;
+    activePrintPreviewSignatures.set(signature, token);
     try {
-      const { images, signature: builtSignature } = await getPrintPageImages();
-      // 만드는 사이에 내용이 바뀌었으면 버리고, 그대로면 그립니다.
-      // (다른 렌더가 끼어들었는지는 따지지 않습니다 — 결과물은 여전히 유효합니다.)
-      if (!builtSignature || builtSignature !== getPrintImageSignature()) return;
-      renderPrintPreviewImages(images);
+      const { images, failedCount, signature: builtSignature } = await getPrintPageImages(token);
+      if (token !== printPreviewRenderToken || !isPrintPreviewNearViewport || !builtSignature || builtSignature !== getPrintImageSignature()) return;
+      renderPrintPreviewImages(images, failedCount);
     } catch (error) {
       console.error(error);
-      if (token !== printPreviewRenderToken) return;
-      elements.printArea.innerHTML = `<div class="print-render-loading">출력 미리보기를 만들지 못했습니다.</div>`;
+      if (token !== printPreviewRenderToken || signature !== getPrintImageSignature()) return;
+      showPrintPreviewMessage("출력 미리보기를 만들지 못했습니다.");
+    } finally {
+      if (activePrintPreviewSignatures.get(signature) === token) activePrintPreviewSignatures.delete(signature);
     }
-  }, PRINT_PREVIEW_DEBOUNCE_MS);
+  }, typing ? PRINT_PREVIEW_EDIT_DELAY_MS : 0);
 }
 
-function renderPrintPreviewImages(images) {
+function setWorkspacePreviewMessage(area, message) {
+  previewHeaders.delete(area);
+  updateWorkspacePreviewTextDetails(null);
+  const current = area.firstElementChild;
+  if (area.childElementCount === 1 && current.classList.contains("print-render-loading") &&
+      current.textContent === message) return;
+  const notice = document.createElement("div");
+  notice.className = "print-render-loading";
+  notice.setAttribute("role", "status");
+  notice.textContent = message;
+  area.replaceChildren(notice);
+}
+
+function createWorkspacePreviewImage(src, position, evidence = false) {
+  const image = document.createElement("img");
+  image.className = "print-raster-page";
+  image.width = Math.round(PRINT_PAGE_WIDTH_MM * PRINT_MM_SCALE_EXPORT);
+  image.height = Math.round(PRINT_PAGE_HEIGHT_MM * PRINT_MM_SCALE_EXPORT);
+  image.loading = position === 1 ? "eager" : "lazy";
+  image.decoding = "async";
+  image.alt = evidence ? "기상청 예보 증빙" : `사진대지 ${position}쪽`;
+  image.src = src;
+  return image;
+}
+
+const previewHeaders = new WeakMap();
+
+function renderWorkspacePreviewPages(area, pages, printContext, hasEvidence = false) {
+  const frames = pages.map((src, index) => {
+    const evidence = hasEvidence && index === pages.length - 1;
+    const frame = document.createElement("div");
+    frame.className = "print-preview-page";
+    if (!evidence) frame.dataset.photoPage = "";
+    frame.append(createWorkspacePreviewImage(src, index + 1, evidence));
+    return frame;
+  });
+  previewHeaders.set(area, { projectName: printContext.projectName, pourPart: printContext.pourPart, date: printContext.pourDate });
+  area.replaceChildren(...frames);
+  updateWorkspacePreviewPourDate(area);
+}
+
+function updateWorkspacePreviewPourDate(area) {
+  const header = previewHeaders.get(area);
+  updateWorkspacePreviewTextDetails(header);
+  if (!header || !isValidDateKey(header.date)) return;
+  for (const frame of area.querySelectorAll("[data-photo-page]")) {
+    let layer = frame.querySelector(".print-preview-pour-date");
+    if (!layer && printPourDateVisible) {
+      if (!header.layer) {
+        const previousScale = printMmScale;
+        printMmScale = PRINT_MM_SCALE_EXPORT;
+        try {
+          const rowY = getPrintProjectNameY();
+          const top = Math.floor(rowY) - 1;
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.round(printMm(PRINT_PAGE_WIDTH_MM));
+          canvas.height = Math.ceil(printMm(5)) + 1;
+          const ctx = canvas.getContext("2d");
+          ctx.fillStyle = "#fff";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.translate(0, -top);
+          drawPrintProjectName(ctx, { projectName: header.projectName, pourDate: header.date, showPourDate: true });
+          header.layer = document.createElement("img");
+          header.layer.className = "print-preview-pour-date";
+          header.layer.alt = `타설일 ${header.date}`;
+          header.layer.style.top = `${100 * top / Math.round(printMm(PRINT_PAGE_HEIGHT_MM))}%`;
+          header.layer.src = canvas.toDataURL();
+        } finally {
+          printMmScale = previousScale;
+        }
+      }
+      layer = header.layer.cloneNode();
+      frame.append(layer);
+    }
+    if (layer) layer.hidden = !printPourDateVisible;
+  }
+}
+
+function updateWorkspacePreviewTextDetails(header) {
+  const details = document.getElementById("previewTextDetails");
+  const lines = [];
+  if (header) {
+    if (isPrintProjectNameOverflowing(header.projectName, header.date, printPourDateVisible)) {
+      lines.push(`전체 현장명 · ${normalizeProjectName(header.projectName)}`);
+    }
+    if (isPrintMainTextOverflowing(header.pourPart)) {
+      lines.push(`전체 타설부위 · ${normalizePourPartValue(header.pourPart)}`);
+    }
+    if (lines.length && printPourDateVisible && isValidDateKey(header.date)) {
+      lines.push(`타설일 · ${header.date}`);
+    }
+  }
+  details.textContent = lines.join("\n");
+  details.hidden = !lines.length;
+}
+
+function showPrintPreviewMessage(message) {
+  setPrintPreviewUpdating(false);
+  displayedPrintBoardKey = "";
+  displayedPrintPhotoType = "";
+  displayedPrintPourDate = "";
+  displayedPrintSignature = "";
+  displayedPrintImages = null;
+  setWorkspacePreviewMessage(elements.printArea, message);
+}
+
+function renderPrintPreviewImages(images, failedCount = 0) {
+  const dateIssue = getCurrentCloudBoardDateIssueReason();
+  if (dateIssue) {
+    showPrintPreviewMessage(dateIssue);
+    return;
+  }
+  if (failedCount > 0) {
+    showPrintPreviewMessage(`등록 사진 ${failedCount}장을 불러오지 못했습니다. 사진과 연결 상태를 확인한 뒤 다시 시도해 주세요.`);
+    return;
+  }
   if (!images.length) {
-    elements.printArea.innerHTML = `<div class="print-render-loading">${escapeHtml(getPhotoTypeConfig(activePhotoType).sectionTitle)} 미등록</div>`;
+    showPrintPreviewMessage(`${getPhotoTypeConfig(activePhotoType).sectionTitle} 미등록`);
     return;
   }
 
-  elements.printArea.innerHTML = images
-    .map((src, index) => {
-      return `<img class="print-raster-page" src="${escapeAttribute(src)}" alt="사진대지 ${index + 1}쪽">`;
-    })
-    .join("");
+  setPrintPreviewUpdating(false);
+  if (displayedPrintImages === images && displayedPrintBoardKey === state.shareCode &&
+      displayedPrintPhotoType === activePhotoType) return;
+  displayedPrintBoardKey = state.shareCode;
+  displayedPrintPhotoType = activePhotoType;
+  displayedPrintPourDate = state.pourDate;
+  displayedPrintSignature = printImageCache.signature;
+  displayedPrintImages = images;
+  renderWorkspacePreviewPages(elements.printArea, images, state);
 }
 
 function getPrintTextLengthScore(text) {
@@ -5125,17 +7160,20 @@ function createPrintRenderContext(photoType = activePhotoType) {
   const entries = createPrintEntriesSnapshot(state.entries);
   const settings = normalizeBoardSettings(state.settings);
   const slots = getPhotoSlotList(normalizedType, entries, settings);
+  const pourDate = state.pourDate || "";
   return {
     shareCode: state.shareCode || "",
     boardId: state.boardId || null,
     projectName: normalizeProjectName(state.projectName || DEFAULT_PROJECT_NAME),
     pourPart: normalizePourPartValue(state.pourPart),
-    pourDate: state.pourDate || "",
+    pourDate,
+    showPourDate: printPourDateVisible,
     photoType: normalizedType,
     entries,
     settings,
     slots,
-    printDayLabelBlind: loadPrintDayLabelBlindMode(),
+    rainAuditStatuses: getPrintRainAuditStatuses(entries, slots, pourDate, normalizedType),
+    rainEvidenceNotices: getPrintRainEvidenceNotices(entries, slots, pourDate, normalizedType),
   };
 }
 
@@ -5159,7 +7197,35 @@ function createPrintEntriesSnapshot(entries) {
   return snapshot;
 }
 
-function getPrintImageSignature(printContext = null) {
+function getPrintRainAuditStatuses(entries, slots, pourDate, photoType = activePhotoType, capturedStatuses = null) {
+  const statuses = {};
+  if (normalizePhotoType(photoType) !== PHOTO_TYPES.CURING) return statuses;
+  slots.forEach((day) => {
+    if (!isRainHoldEntry(entries?.[day])) return;
+    statuses[day] = capturedStatuses && Object.prototype.hasOwnProperty.call(capturedStatuses, day)
+      ? capturedStatuses[day]
+      : getRainAuditStatus(pourDate, day);
+  });
+  return statuses;
+}
+
+function getPrintRainEvidenceNotices(entries, slots, pourDate, photoType = activePhotoType) {
+  const notices = {};
+  if (!weatherHasSuccessfulLoad || normalizePhotoType(photoType) !== PHOTO_TYPES.CURING) return notices;
+  const previousSnapshot = weatherLoadState !== "loaded" || Boolean(weatherLiveWarning);
+  slots.forEach((day) => {
+    if (!isRainHoldEntry(entries?.[day])) return;
+    const previous = getWeatherRecord(getDateKeyForPourDay(pourDate, day));
+    if (!previous || (!previousSnapshot && !previous.retained)) return;
+    const fetchedAt = previous.fetchedAt || (previous.retained ? "" : weatherFetchedAt);
+    notices[day] = Number.isFinite(Date.parse(fetchedAt))
+      ? `이전 기상자료 · ${formatDateTime(fetchedAt)} 조회`
+      : "이전 기상자료 · 조회 시각 미확인";
+  });
+  return notices;
+}
+
+function getPrintImageSignature(printContext = null, exportSignature = false) {
   const photoType = printContext?.photoType || activePhotoType;
   const printSlots = getPrintSlots(photoType, printContext);
   const entriesSource = printContext?.entries || state.entries;
@@ -5178,14 +7244,24 @@ function getPrintImageSignature(printContext = null) {
   });
 
   return JSON.stringify({
+    shareCode: printContext?.shareCode ?? state.shareCode,
     photoType,
     projectName: printContext?.projectName ?? state.projectName ?? "",
     pourPart: printContext?.pourPart ?? state.pourPart ?? "",
     pourDate: printContext?.pourDate ?? state.pourDate ?? "",
+    showPourDate: exportSignature && (printContext?.showPourDate ?? printPourDateVisible),
     printSlots,
     entries,
+    rainAuditStatuses: getPrintRainAuditStatuses(
+      entriesSource,
+      printSlots,
+      printContext?.pourDate ?? state.pourDate,
+      photoType,
+      printContext?.rainAuditStatuses,
+    ),
+    rainEvidenceNotices: printContext?.rainEvidenceNotices ??
+      getPrintRainEvidenceNotices(entriesSource, printSlots, printContext?.pourDate ?? state.pourDate, photoType),
     dayLabels: getNormalizedBoardSettings(printContext?.settings || state.settings).dayLabels,
-    printDayLabelBlind: printContext?.printDayLabelBlind ?? loadPrintDayLabelBlindMode(),
     // 브라우저 확대/모니터 이동으로 화소 밀도가 바뀌면 미리보기를 다시 그립니다.
     previewScale: getPrintPreviewScale(),
   });
@@ -5222,13 +7298,16 @@ function getPrintPreviewScale() {
 }
 
 // 화면 미리보기용(캐시함)
-async function getPrintPageImages() {
+async function getPrintPageImages(token) {
   const printContext = createPrintRenderContext();
+  printContext.showPourDate = false;
   const signature = getPrintImageSignature(printContext);
-  if (printImageCache.signature === signature && Array.isArray(printImageCache.images)) {
+  if (printImageCache.signature === signature && Array.isArray(printImageCache.images) && !printImageCache.failedCount && !countObservedPrintPhotoFailures()) {
     return { images: printImageCache.images, failedCount: printImageCache.failedCount || 0, signature };
   }
 
+  const isCurrent = () => token === printPreviewRenderToken && !getCurrentCloudBoardDateIssueReason() &&
+    getPrintImageSignature() === signature;
   const result = await buildPrintPageImages({
     scale: getPrintPreviewScale(),
     quality: PRINT_PREVIEW_JPEG_QUALITY,
@@ -5236,9 +7315,12 @@ async function getPrintPageImages() {
     // 중단 기준은 "내용이 바뀌었는가"입니다.
     // 렌더 토큰으로 판단하면 다른 렌더가 잠깐 끼어들기만 해도 다 만든 결과를 버리고
     // 캐시도 못 채워서, 렌더가 잦을 때 미리보기가 "준비 중"에서 안 넘어갑니다.
-    shouldAbort: () => getPrintImageSignature() !== signature,
+    shouldAbort: () => !isCurrent(),
   });
-  if (result.aborted) return { images: [], failedCount: 0, signature: "" };
+  if (result.aborted || !isCurrent()) return { images: [], failedCount: 0, signature: "" };
+  if (!result.failedCount && printImageCache.signature === signature && !printImageCache.failedCount) {
+    return { images: printImageCache.images, failedCount: 0, signature };
+  }
 
   printImageCache = { signature, images: result.images, failedCount: result.failedCount };
   return { images: result.images, failedCount: result.failedCount, signature };
@@ -5261,6 +7343,7 @@ async function buildPrintPageImages({ scale, quality, shouldAbort = null, printC
   if (shouldAbort && shouldAbort()) return { images: [], failedCount: 0, aborted: true };
 
   const failedCount = countPrintPhotoFailures(photos);
+  if (failedCount > 0) return { images: [], failedCount, aborted: false };
   const images = [];
   for (const group of groups) {
     // 페이지를 하나씩 순차 처리해 한 번에 여러 캔버스가 메모리에 남지 않게 합니다.
@@ -5275,16 +7358,28 @@ async function loadPrintPhotos(photoType = activePhotoType, printContext = null)
   const normalizedType = normalizePhotoType(photoType);
   const entries = printContext?.entries || state.entries;
   const slots = getPrintSlots(normalizedType, printContext);
+  let changed = false;
   const photoPairs = await Promise.all(
     slots.map(async (day) => {
       const photoUrl = getTypedPhoto(entries?.[day] || {}, normalizedType).photoUrl;
       if (!photoUrl) return [day, { image: null, failed: false }];
       const image = await loadPrintPhoto(photoUrl);
+      if (!printContext || printContext.shareCode === state.shareCode) {
+        const wasUnavailable = photoAvailability.get(photoUrl) === false;
+        recordPhotoAvailability(photoUrl, Boolean(image));
+        changed ||= wasUnavailable !== !image;
+      }
       return [day, { image, failed: !image }];
     })
   );
+  if (changed) refreshPhotoAvailabilityDisplay();
 
   return Object.fromEntries(photoPairs);
+}
+
+function countObservedPrintPhotoFailures() {
+  return getPrintSlots().filter((day) =>
+    photoAvailability.get(getTypedPhoto(state.entries[day] || {}, activePhotoType).photoUrl) === false).length;
 }
 
 function countPrintPhotoFailures(photos) {
@@ -5294,11 +7389,24 @@ function countPrintPhotoFailures(photos) {
 function loadPrintPhoto(src) {
   return new Promise((resolve) => {
     const image = new Image();
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeoutId);
+      image.onload = null;
+      image.onerror = null;
+      resolve(result);
+    };
+    const timeoutId = window.setTimeout(() => {
+      finish(null);
+      image.removeAttribute?.("src");
+    }, PRINT_PHOTO_LOAD_TIMEOUT_MS);
     if (!String(src).startsWith("data:")) {
       image.crossOrigin = "anonymous";
     }
-    image.onload = () => resolve(image);
-    image.onerror = () => resolve(null);
+    image.onload = () => finish(image);
+    image.onerror = () => finish(null);
     image.src = src;
   });
 }
@@ -5309,29 +7417,29 @@ async function createPrintPageImage(group, photos, photoType = activePhotoType, 
   const scale = options.scale || PRINT_MM_SCALE_EXPORT;
   const quality = options.quality || PRINT_EXPORT_JPEG_QUALITY;
 
-  let canvas = drawPrintPage(group, photos, true, photoType, scale, options.printContext || null);
-  try {
-    return await canvasToJpegDataUrl(canvas, quality);
-  } catch (error) {
-    console.warn("Photo canvas export failed. Retrying without photos.", error);
-    canvas = drawPrintPage(group, photos, false, photoType, scale, options.printContext || null);
-    return await canvasToJpegDataUrl(canvas, quality);
-  }
+  const canvas = drawPrintPage(group, photos, true, photoType, scale, options.printContext || null);
+  return await canvasToJpegDataUrl(canvas, quality);
 }
 
 async function canvasToJpegDataUrl(canvas, quality) {
-  let dataUrl = "";
   try {
-    dataUrl = await blobToDataUrl(await canvasToJpegBlob(canvas, quality));
-  } catch (error) {
-    // 일부 모바일 브라우저에서 toBlob이 null을 주는 경우가 있어 동기 방식으로 한 번 더 시도합니다.
-    console.warn("toBlob JPEG 변환 실패. toDataURL로 대체합니다.", error);
-    dataUrl = canvas.toDataURL("image/jpeg", quality);
+    let dataUrl = "";
+    try {
+      dataUrl = await blobToDataUrl(await canvasToJpegBlob(canvas, quality));
+    } catch (error) {
+      // 일부 모바일 브라우저에서 toBlob이 null을 주는 경우가 있어 동기 방식으로 한 번 더 시도합니다.
+      console.warn("toBlob JPEG 변환 실패. toDataURL로 대체합니다.", error);
+      dataUrl = canvas.toDataURL("image/jpeg", quality);
+    }
+    if (typeof dataUrl !== "string" || !/^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/]/.test(dataUrl)) {
+      throw new Error("출력 페이지의 이미지 변환 결과를 확인하지 못했습니다.");
+    }
+    return dataUrl;
+  } finally {
+    // 실패한 페이지도 큰 픽셀 버퍼를 놓아 반복 시도의 메모리 압박을 줄입니다.
+    canvas.width = 1;
+    canvas.height = 1;
   }
-  // 캔버스 픽셀 버퍼를 즉시 놓아주도록 크기를 줄여 둡니다. (모바일 메모리 압박 완화)
-  canvas.width = 1;
-  canvas.height = 1;
-  return dataUrl;
 }
 
 function printMm(value) {
@@ -5372,7 +7480,6 @@ function drawPrintPage(
     drawPrintTitle(ctx);
     drawPrintProjectName(ctx, printContext);
     drawPrintTable(ctx, group, photos, allowPhotos, photoType, printContext);
-
     return canvas;
   } finally {
     printMmScale = previousScale;
@@ -5402,21 +7509,50 @@ function drawPrintTitle(ctx) {
   ctx.restore();
 }
 
+function getPrintProjectNameY() {
+  return printMm(PRINT_TITLE_TOP_MARGIN_MM + 22 * 25.4 / 72 + 16.9 - 5.8);
+}
+
 function drawPrintProjectName(ctx, printContext = null) {
   const tableX = printMm((PRINT_PAGE_WIDTH_MM - PRINT_TABLE_WIDTH_MM) / 2);
-  const titleHeightMm = 22 * 25.4 / 72;
-  const tableY = printMm(PRINT_TITLE_TOP_MARGIN_MM + titleHeightMm + 16.9);
-  const text = `□ ${normalizeProjectName(printContext?.projectName ?? state.projectName ?? DEFAULT_PROJECT_NAME)}`;
   const fontPx = printPt(11);
-  const textY = tableY - printMm(5.8);
+  const textY = getPrintProjectNameY();
 
   ctx.save();
   ctx.fillStyle = "#000000";
   ctx.font = `${fontPx}px "Batang", "HCR Batang", serif`;
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
-  ctx.fillText(fitPrintCanvasText(ctx, text, printMm(PRINT_TABLE_WIDTH_MM)), tableX, textY);
+  const { text, date, maxWidth, siteWidth } = getPrintProjectNameLine(
+    ctx, printContext?.projectName ?? state.projectName ?? DEFAULT_PROJECT_NAME,
+    printContext?.pourDate ?? state.pourDate, printContext?.showPourDate ?? printPourDateVisible, printMmScale,
+  );
+  const truncated = ctx.measureText(text).width > siteWidth;
+  ctx.fillText(fitPrintCanvasText(ctx, text, siteWidth, truncated ? "…" : ""), tableX, textY);
+  if (date) {
+    ctx.textAlign = "right";
+    ctx.fillText(date, tableX + maxWidth, textY);
+  }
   ctx.restore();
+}
+
+function getPrintProjectNameLine(ctx, projectName, pourDate, showPourDate, scale) {
+  const text = `□ ${normalizeProjectName(projectName)}`;
+  const date = showPourDate && isValidDateKey(pourDate) ? `타설일 ${pourDate}` : "";
+  const maxWidth = PRINT_TABLE_WIDTH_MM * scale;
+  const siteWidth = date ? maxWidth - ctx.measureText(date).width - 4 * scale : maxWidth;
+  return { text, date, maxWidth, siteWidth };
+}
+
+function bindPrintPourDateToggle(area) {
+  const button = document.getElementById("printPourDateButton");
+  button.setAttribute("aria-pressed", String(printPourDateVisible));
+  button.addEventListener("click", () => {
+    printPourDateVisible = !printPourDateVisible;
+    button.setAttribute("aria-pressed", String(printPourDateVisible));
+    try { localStorage.setItem(PRINT_POUR_DATE_KEY, printPourDateVisible ? "1" : "0"); } catch { /* The toggle still applies in this session. */ }
+    updateWorkspacePreviewPourDate(area);
+  });
 }
 
 function drawPrintTable(ctx, group, photos, allowPhotos, photoType = activePhotoType, printContext = null) {
@@ -5454,21 +7590,19 @@ function drawPrintBlockCanvas(ctx, day, x, y, photos, allowPhotos, photoType = a
   drawPrintPhoto(ctx, day, x, y, tableW, photoH, photoInfo, allowPhotos, photoType, printContext);
   drawCenteredPrintText(ctx, "위  치", x, infoY, labelW, infoH, 13, "Batang, serif");
   drawPrintMainTextCanvas(ctx, printContext?.pourPart ?? state.pourPart ?? "", x + labelW, infoY, mainW, infoH);
-  const printDayLabelBlind = printContext?.printDayLabelBlind ?? loadPrintDayLabelBlindMode();
-  if (!printDayLabelBlind) {
-    drawCenteredPrintText(
-      ctx,
-      getPhotoSlotLabel(day, photoType, printContext?.settings || state.settings),
-      x + labelW + mainW,
-      infoY,
-      dayW,
-      infoH,
-      13,
-      "Batang, serif"
-    );
-  }
+  drawCenteredPrintText(
+    ctx,
+    getPhotoSlotLabel(day, photoType, printContext?.settings || state.settings),
+    x + labelW + mainW,
+    infoY,
+    dayW,
+    infoH,
+    13,
+    "Batang, serif"
+  );
   drawCenteredPrintText(ctx, "내  용", x, contentY, labelW, contentH, 13, "Batang, serif");
-  drawPrintMainTextCanvas(ctx, getPhotoTypeConfig(photoType).contentText, x + labelW, contentY, mainW + dayW, contentH);
+  const content = printContext?.dayContent?.[day] ?? getPhotoTypeConfig(photoType).contentText;
+  drawPrintMainTextCanvas(ctx, content, x + labelW, contentY, mainW + dayW, contentH);
 }
 
 function drawPrintCell(ctx, x, y, width, height) {
@@ -5504,43 +7638,76 @@ function drawPrintPhoto(
   ctx.fillRect(photoX, photoY, photoW, photoH);
 
   if (allowPhotos && info.image) {
-    drawCoverImage(ctx, info.image, photoX, photoY, photoW, photoH);
+    drawCuringPrintPhoto(ctx, info.image, photoX, photoY, photoW, photoH);
   } else if (info.failed) {
     drawCenteredPrintText(ctx, "사진 불러오기 실패", photoX, photoY, photoW, photoH, 13, "Batang, serif");
   } else {
     const entry = printContext ? printContext.entries?.[day] : undefined;
-    drawCenteredPrintText(
-      ctx,
-      getPrintMissingPhotoText(day, photoType, entry, Boolean(printContext)),
-      photoX,
-      photoY,
-      photoW,
-      photoH,
-      13,
-      "Batang, serif"
-    );
+    const sourceEntry = printContext ? entry : getEntry(day);
+    if (normalizePhotoType(photoType) === PHOTO_TYPES.CURING && isRainHoldEntry(sourceEntry)) {
+      const statuses = getPrintRainAuditStatuses(
+        { [day]: sourceEntry },
+        [day],
+        printContext?.pourDate ?? state.pourDate,
+        photoType,
+        printContext?.rainAuditStatuses,
+      );
+      const statusLabels = {
+        confirmed: "",
+        mismatch: "우천 현장확인",
+        "no-data": "우천 자료없음",
+        future: "우천예정·미집계",
+        pending: "우천 확인중",
+      };
+      const evidenceNotice = (printContext?.rainEvidenceNotices ??
+        getPrintRainEvidenceNotices({ [day]: sourceEntry }, [day], printContext?.pourDate ?? state.pourDate, photoType))[day];
+      const statusLabel = statusLabels[statuses[day]] ?? statusLabels.pending;
+      const lines = [
+        [RAIN_HOLD_TEXT, 13],
+        [statusLabel, 11],
+        [evidenceNotice, 10],
+      ].filter(([text]) => Boolean(text));
+      const lineHeight = printMm(7);
+      const textY = photoY + (photoH - lineHeight * lines.length) / 2;
+      lines.forEach(([text, size], index) => {
+        drawCenteredPrintText(ctx, text, photoX, textY + lineHeight * index, photoW, lineHeight, size, "Batang, serif");
+      });
+    } else {
+      drawCenteredPrintText(
+        ctx,
+        printContext?.dayPlaceholder?.[day] ?? getPrintMissingPhotoText(day, photoType, entry, Boolean(printContext)),
+        photoX,
+        photoY,
+        photoW,
+        photoH,
+        13,
+        "Batang, serif"
+      );
+    }
   }
 
   ctx.restore();
 }
 
-function drawCoverImage(ctx, image, x, y, width, height) {
-  const sourceRatio = image.naturalWidth / image.naturalHeight;
+function drawCuringPrintPhoto(ctx, image, x, y, width, height) {
+  const sourceWidth = image.naturalWidth;
+  const sourceHeight = image.naturalHeight;
+  if (!(sourceWidth > 0 && sourceHeight > 0)) throw new Error("출력 사진 크기를 확인하지 못했습니다.");
   const targetRatio = width / height;
-  let sx = 0;
-  let sy = 0;
-  let sw = image.naturalWidth;
-  let sh = image.naturalHeight;
+  const cropWidth = Math.min(sourceWidth, sourceHeight * targetRatio);
+  const cropHeight = Math.min(sourceHeight, sourceWidth / targetRatio);
+  ctx.drawImage(image, (sourceWidth - cropWidth) / 2, (sourceHeight - cropHeight) / 2,
+    cropWidth, cropHeight, x, y, width, height);
+}
 
-  if (sourceRatio > targetRatio) {
-    sw = image.naturalHeight * targetRatio;
-    sx = (image.naturalWidth - sw) / 2;
-  } else {
-    sh = image.naturalWidth / targetRatio;
-    sy = (image.naturalHeight - sh) / 2;
-  }
-
-  ctx.drawImage(image, sx, sy, sw, sh, x, y, width, height);
+function drawContainedPrintImage(ctx, image, x, y, width, height) {
+  const sourceWidth = Number(image.naturalWidth);
+  const sourceHeight = Number(image.naturalHeight);
+  if (!(sourceWidth > 0 && sourceHeight > 0)) throw new Error("출력 사진 크기를 확인하지 못했습니다.");
+  const scale = Math.min(width / sourceWidth, height / sourceHeight);
+  const targetWidth = sourceWidth * scale;
+  const targetHeight = sourceHeight * scale;
+  ctx.drawImage(image, x + (width - targetWidth) / 2, y + (height - targetHeight) / 2, targetWidth, targetHeight);
 }
 
 function drawCenteredPrintText(ctx, text, x, y, width, height, fontPt, fontFamily) {
@@ -5702,70 +7869,140 @@ function fitPrintCanvasText(ctx, text, maxWidth, suffix = "") {
   return `${chars.join("")}${suffix}`;
 }
 
-async function handlePrint() {
+function setOutputButtonsDisabled(disabled) {
+  elements.printButton.disabled = disabled;
+  if (elements.nativePrintButton) elements.nativePrintButton.disabled = disabled;
+}
+
+function showPrintDialogBlock() {
+  if (isViewerOpen()) {
+    showToast("사진 또는 기준 문서 창을 닫은 뒤 사진대지를 출력해 주세요.");
+    return true;
+  }
+  if (document.querySelectorAll(".confirm-overlay").length) {
+    showToast("열린 확인 창을 마친 뒤 사진대지를 출력해 주세요.");
+    return true;
+  }
+  return false;
+}
+
+function confirmPreparedOutput(signature) {
+  if (showPrintDialogBlock() || showCurrentBoardActionBlock()) return false;
+  if (signature === getPrintImageSignature(null, true) && !isMetaInputDirty()) return true;
+  showToast("출력 준비 중 정보가 갱신되었습니다. 최신 미리보기를 확인한 뒤 다시 시도해 주세요.");
+  renderPrintArea();
+  return false;
+}
+
+async function handlePrint(action = "save") {
+  if (showPrintDialogBlock()) return;
+  const dateIssue = getCurrentCloudBoardDateIssueReason();
+  if (dateIssue) {
+    showToast(dateIssue);
+    return;
+  }
   if (!state.shareCode || (dbClient && !state.boardId)) {
     showToast("먼저 사진대지를 선택하거나 만들어 주세요.");
     return;
   }
   if (activePhotoMutationCount > 0) {
-    showToast("현재 저장 작업이 끝난 뒤 PDF를 만들어 주세요.");
+    showToast("현재 저장 작업이 끝난 뒤 다시 시도해 주세요.");
     return;
   }
-  await flushMetaSave();
-
-  elements.printButton.disabled = true;
+  if (showCurrentBoardActionBlock()) return;
+  if (isKakaoInAppBrowser()) {
+    showKakaoPdfNotice(action);
+    return;
+  }
+  const nativePrint = action === "print" && supportsNativePhotoPrint();
+  if (nativePrint && nativePrintPages) return;
+  setOutputButtonsDisabled(true);
   beginPhotoMutation();
   setPrintInteractionLocked(true);
   showToast("출력 파일을 준비하는 중입니다.");
   try {
+    if (await flushMetaSave() === "cancelled") {
+      showToast("정보 변경을 취소해 출력을 중단했습니다.");
+      return;
+    }
+    await boardSettingsSaveChain;
+    if (showCloudReadBlock()) return;
+    if (isMetaInputDirty()) {
+      showToast("사진대지 정보 저장을 확인하지 못해 출력을 중단했습니다. 저장 후 다시 시도해 주세요.");
+      return;
+    }
     const printContext = createPrintRenderContext();
-    const filename = buildPdfFilename(printContext);
     // 미리보기 캐시(저해상도)가 아니라 인쇄 해상도로 새로 만듭니다.
     const { images, failedCount } = await getPrintExportImages(printContext);
-    if (!images.length) {
+    if (!images.length && !failedCount) {
       showToast(`${getPhotoTypeConfig(activePhotoType).sectionTitle}이 없습니다.`);
       return;
     }
 
-    // 버튼을 누르기 직전 입력까지 실제 PDF와 같은 이미지로 미리보기에 먼저 반영합니다.
-    const printSignature = getPrintImageSignature(printContext);
-    if (printSignature !== getPrintImageSignature()) {
-      showToast("출력 준비 중 정보가 갱신되었습니다. 최신 미리보기를 확인한 뒤 PDF를 다시 눌러 주세요.");
-      renderPrintArea();
-      return;
+    // 현재 입력까지 저장·인쇄와 같은 이미지로 미리보기에 반영합니다.
+    const printSignature = getPrintImageSignature(printContext, true);
+    if (!confirmPreparedOutput(printSignature)) return;
+    if (!printContext.showPourDate || failedCount) {
+      printImageCache = { signature: getPrintImageSignature(printContext), images, failedCount };
+      renderPrintPreviewImages(images, failedCount);
     }
-    printImageCache = { signature: printSignature, images, failedCount };
-    renderPrintPreviewImages(images);
-    await waitForPrintPreviewPaint();
-
-    if (
-      isPrintMainTextOverflowing(printContext.pourPart) &&
-      !window.confirm("타설부위 일부가 출력 칸을 넘어 ‘…’로 표시됩니다. 최신 미리보기 내용대로 계속할까요?")
-    ) {
-      return;
-    }
-
     if (failedCount > 0) {
-      showToast(`사진 ${failedCount}장을 불러오지 못해 '사진 불러오기 실패'로 표시됩니다. 잠시 후 다시 시도해 보세요.`);
+      showToast(`등록 사진 ${failedCount}장을 불러오지 못해 출력을 중단했습니다. 사진과 연결 상태를 확인해 주세요.`);
+      return;
     }
+    if (!nativePrint && !document.hidden) await waitForPrintPreviewPaint();
+    if (showCurrentBoardActionBlock()) return;
 
-    const saved = await savePrintPdf(images, filename, printContext);
-    if (saved) {
-      const savedText = isKakaoInAppBrowser() ? "PDF 다운로드를 시작합니다." : "PDF를 저장했습니다.";
-      showToast(failedCount > 0 ? `${savedText} (일부 사진 로드 실패)` : savedText);
+    const textConfirmation = confirmPrintText(printContext, action);
+    if (textConfirmation && !await textConfirmation) return;
+
+    if (!confirmPreparedOutput(printSignature)) return;
+    if (nativePrint) {
+      const result = await printPhotoPages(images, () => confirmPreparedOutput(printSignature));
+      if (result === "unavailable") showToast("브라우저에서 인쇄 창을 열지 못했습니다. PDF로 저장해 인쇄해 주세요.");
       return;
     }
 
-    // PDF 생성 실패 시(라이브러리 미로딩 등) 기존 인쇄 창 방식으로 폴백
-    openPrintWindowFallback(images);
+    const saved = await savePrintPdf(images, buildPdfFilename(printContext), printContext, printSignature);
+    if (saved === null) return;
+    if (saved) {
+      showToast(action === "print" ? "저장한 PDF를 열어 인쇄해 주세요." : "PDF 다운로드를 시작합니다.");
+      return;
+    }
+
+    showToast("PDF를 저장하지 못했습니다. 연결 상태를 확인한 뒤 다시 시도해 주세요.");
   } catch (error) {
     console.error(error);
+    printImageCache = { signature: "", images: [], failedCount: 0 };
+    showPrintPreviewMessage("출력 파일을 만들지 못했습니다. 사진과 연결 상태를 확인한 뒤 다시 시도해 주세요.");
     showToast("출력 파일을 만들지 못했습니다.");
   } finally {
-    await endPhotoMutation();
-    setPrintInteractionLocked(false);
-    elements.printButton.disabled = false;
+    try {
+      await endPhotoMutation();
+    } finally {
+      setPrintInteractionLocked(false);
+      setOutputButtonsDisabled(false);
+    }
   }
+}
+
+function guardNativePrint() {
+  if (nativePrintPages && document.body.classList.contains("native-printing")) {
+    document.body.classList.remove("print-blocked");
+    return;
+  }
+  const previewImages = Array.from(elements.printArea.querySelectorAll(".print-raster-page"));
+  const ready = Boolean(!isViewerOpen() && !document.querySelectorAll(".confirm-overlay").length &&
+    state.shareCode && !getCurrentBoardActionBlockReason() &&
+    !activePhotoMutationCount && !boardSettingsSaveCount &&
+    !isMetaSaveInProgress && !metaSavePromise &&
+    !countObservedPrintPhotoFailures() &&
+    !isMetaInputDirty() && printImageCache.signature === getPrintImageSignature() &&
+    !printImageCache.failedCount && printImageCache.images.length &&
+    displayedPrintImages === printImageCache.images && !elements.printArea.hasAttribute("aria-busy") &&
+    previewImages.length === printImageCache.images.length &&
+    previewImages.every((image) => image.complete && image.naturalWidth > 0));
+  document.body.classList.toggle("print-blocked", !ready);
 }
 
 function waitForPrintPreviewPaint() {
@@ -5789,6 +8026,28 @@ function isPrintMainTextOverflowing(text) {
   return wrapPrintCanvasSegment(measureCtx, segments[0], maxWidth).length > maxLines;
 }
 
+function isPrintProjectNameOverflowing(projectName, pourDate, showPourDate) {
+  const measureCtx = getPrintTextMeasureContext(11);
+  const { text, siteWidth } = getPrintProjectNameLine(
+    measureCtx, projectName, pourDate, showPourDate, PRINT_MM_SCALE_EXPORT,
+  );
+  return measureCtx.measureText(text).width > siteWidth;
+}
+
+function confirmPrintText({ projectName, pourPart, pourDate, showPourDate }, action) {
+  const overflowFields = [
+    isPrintProjectNameOverflowing(projectName, pourDate, showPourDate) ? "현장명" : "",
+    isPrintMainTextOverflowing(pourPart) ? "타설부위" : "",
+  ].filter(Boolean);
+  if (!overflowFields.length) return null;
+  return confirmDangerousAction({
+    title: "출력 내용 확인",
+    message: `${overflowFields.join("·")} 일부가 출력 칸을 넘어 ‘…’로 표시됩니다. 미리보기 내용대로 출력할까요?`,
+    confirmLabel: action === "save" ? "PDF 저장" : "인쇄",
+    dangerous: false,
+  });
+}
+
 function setPrintInteractionLocked(locked) {
   const controls = [
     elements.projectNameInput,
@@ -5798,6 +8057,7 @@ function setPrintInteractionLocked(locked) {
     elements.prevPourDateButton,
     elements.nextPourDateButton,
     elements.newBoardButton,
+    document.getElementById("printPourDateButton"),
   ].filter(Boolean);
 
   if (locked) {
@@ -5818,7 +8078,8 @@ function setPrintInteractionLocked(locked) {
   elements.mainLayout?.removeAttribute("aria-busy");
 }
 
-async function savePrintPdf(images, filename = buildPdfFilename(), printContext = null) {
+async function savePrintPdf(images, filename, printContext = null, signature = "") {
+  if (isKakaoInAppBrowser()) return false;
   let jsPdfCtor = null;
   try {
     jsPdfCtor = await ensureJsPdf();
@@ -5827,6 +8088,8 @@ async function savePrintPdf(images, filename = buildPdfFilename(), printContext 
     return false;
   }
   if (!jsPdfCtor) return false;
+  // 라이브러리를 기다리는 사이에 바뀐 자료가 포함된 이전 출력은 내려받지 않습니다.
+  if (signature && !confirmPreparedOutput(signature)) return null;
 
   try {
     const pdf = new jsPdfCtor({ orientation: "portrait", unit: "mm", format: "a4" });
@@ -5838,12 +8101,7 @@ async function savePrintPdf(images, filename = buildPdfFilename(), printContext 
       pdf.addImage(src, "JPEG", 0, 0, pageW, pageH, undefined, "FAST");
     });
 
-    if (isKakaoInAppBrowser()) {
-      const blob = pdf.output("blob");
-      return await deliverPdfViaStorage(blob, filename, printContext);
-    }
-
-    pdf.save(filename);
+    pdf.save(filename ?? buildPdfFilename(printContext));
     return true;
   } catch (error) {
     console.error("PDF 생성 실패", error);
@@ -5851,26 +8109,49 @@ async function savePrintPdf(images, filename = buildPdfFilename(), printContext 
   }
 }
 
-async function deliverPdfViaStorage(blob, filename, printContext = null) {
-  const shareCode = printContext?.shareCode || state.shareCode;
-  const photoType = printContext?.photoType || activePhotoType;
-  if (!dbClient || !shareCode) return false;
-
-  const path = `${shareCode}/pdf/${normalizePhotoType(photoType)}.pdf`;
-  const { error: uploadError } = await dbClient.storage
-    .from(config.bucket)
-    .upload(path, blob, { contentType: "application/pdf", upsert: true });
-
-  if (uploadError) {
-    console.error("PDF 업로드 실패", uploadError);
-    return false;
+function showKakaoPdfNotice(action = "save") {
+  const notice = document.getElementById("kakaoPdfNotice");
+  const instruction = document.getElementById("kakaoPdfInstruction");
+  const backupButton = document.getElementById("kakaoPdfBackupButton");
+  const sharedBoard = Boolean(dbClient && state.boardId);
+  if (state.shareCode) {
+    try {
+      const url = new URL(window.location.href);
+      const boardInUrl = url.searchParams.get("board");
+      const shareCodeForLink = sharedBoard ? state.shareCode : null;
+      if (boardInUrl !== shareCodeForLink) {
+        if (shareCodeForLink) url.searchParams.set("board", shareCodeForLink);
+        else url.searchParams.delete("board");
+        window.history.replaceState(window.history.state, "", url.toString());
+      }
+    } catch (error) {
+      console.warn("PDF 안내를 위한 대지 주소 갱신 실패", error);
+    }
   }
+  if (instruction) instruction.textContent = sharedBoard
+    ? `카카오톡 오른쪽 위 메뉴에서 ‘다른 브라우저로 열기’를 선택한 뒤 같은 대지의 ‘${action === "print" ? "인쇄" : "PDF 저장"}’을 눌러 주세요. 작성하던 내용은 먼저 저장 상태를 확인해 주세요.`
+    : "이 대지는 현재 브라우저에만 보관돼 있습니다. 다른 브라우저로 옮겨도 사진이 따라가지 않으므로, 이 브라우저에서 원문을 JSON으로 보관해 주세요.";
+  if (backupButton) backupButton.hidden = sharedBoard || !state.shareCode;
+  if (notice) {
+    notice.hidden = false;
+    notice.scrollIntoView?.({ block: "nearest" });
+  }
+}
 
-  const { data } = dbClient.storage.from(config.bucket).getPublicUrl(path, { download: filename });
-  if (!data?.publicUrl) return false;
-
-  window.location.href = data.publicUrl;
-  return true;
+function downloadKakaoLocalBoard() {
+  if (dbClient || !state.shareCode) return;
+  const shareCode = state.shareCode;
+  const key = LOCAL_PREFIX + shareCode;
+  try {
+    const rawValue = localStorage.getItem(key);
+    if (rawValue !== null && !loadHiddenBoardCodes().has(shareCode)) {
+      downloadBrowserLocalRecord({ key, shareCode, rawValue }, showToast);
+      return;
+    }
+  } catch (error) {
+    console.warn("Local board backup could not read this browser's storage", error);
+  }
+  showToast("이 브라우저에서 내려받을 대지 원문을 찾지 못했습니다.");
 }
 
 function buildPdfFilename(printContext = null) {
@@ -5889,109 +8170,54 @@ function buildPdfFilename(printContext = null) {
   return `${part}_${typeLabel}${date}.pdf`;
 }
 
-function openPrintWindowFallback(images) {
-  if (isKakaoInAppBrowser()) {
-    showToast("카톡 안에서는 PDF 저장이 막힐 수 있습니다. 오른쪽 위 ··· → 다른 브라우저로 열어 주세요.");
-    return;
-  }
-  const printWindow = window.open("", "_blank");
-  if (!printWindow) {
-    showToast("PDF 저장에 실패했고 새 창도 차단됐습니다. 팝업을 허용한 뒤 다시 눌러 주세요.");
-    return;
-  }
-  writeRasterPrintDocument(printWindow, images);
-  showToast("PDF 저장 대신 인쇄 창을 열었습니다. '대상: PDF로 저장'을 선택하세요.");
+function supportsNativePhotoPrint() {
+  return typeof window.print === "function" && !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 }
 
-function writeRasterPrintDocument(printWindow, images) {
-  const pages = images
-    .map((src, index) => `<img class="page" src="${escapeAttribute(src)}" alt="사진대지 ${index + 1}쪽">`)
-    .join("");
-
-  printWindow.document.open();
-  printWindow.document.write(`<!doctype html>
-    <html lang="ko">
-      <head>
-        <meta charset="utf-8">
-        <meta name="color-scheme" content="light">
-        <meta name="darkreader-lock">
-        <title>사진대지 PDF 출력</title>
-        <style>
-          @page { size: A4 portrait; margin: 0; }
-          html, body {
-            margin: 0;
-            padding: 0;
-            background: #fff !important;
-            color: #000 !important;
-            color-scheme: light;
-          }
-          body {
-            -webkit-print-color-adjust: exact;
-            print-color-adjust: exact;
-          }
-          .page {
-            display: block;
-            width: 210mm;
-            height: 297mm;
-            margin: 0;
-            background: #fff !important;
-            page-break-after: always;
-            break-after: page;
-            filter: none !important;
-            mix-blend-mode: normal !important;
-          }
-          .page:last-child {
-            page-break-after: auto;
-            break-after: auto;
-          }
-          @media screen {
-            body {
-              display: grid;
-              gap: 12px;
-              justify-content: center;
-              padding: 12px;
-            }
-            .page {
-              border: 1px solid #ddd;
-              box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
-            }
-          }
-        </style>
-      </head>
-      <body>
-        ${pages}
-        <script>
-          (() => {
-            const images = Array.from(document.images);
-            let remaining = images.length;
-            const start = () => setTimeout(() => {
-              window.focus();
-              window.print();
-            }, 100);
-            const done = () => {
-              remaining -= 1;
-              if (remaining <= 0) start();
-            };
-            if (!remaining) {
-              start();
-              return;
-            }
-            images.forEach((image) => {
-              if (image.complete) {
-                done();
-              } else {
-                image.onload = done;
-                image.onerror = done;
-              }
-            });
-          })();
-        </script>
-      </body>
-    </html>`);
-  printWindow.document.close();
+async function printPhotoPages(images, canPrint) {
+  if (nativePrintPages || !images.length) return "canceled";
+  const pages = document.createElement("section");
+  pages.id = "nativePrintPages";
+  const imagesToPrint = images.map((src, index) => {
+    const image = document.createElement("img");
+    image.className = "print-raster-page";
+    image.alt = `사진대지 ${index + 1}쪽`;
+    image.src = src;
+    return image;
+  });
+  pages.append(...imagesToPrint);
+  document.body.append(pages);
+  nativePrintPages = pages;
+  let started = false;
+  const startedPrinting = () => { started = true; };
+  const clear = () => {
+    if (nativePrintPages !== pages) return;
+    nativePrintPages = null;
+    pages.remove();
+    document.body.classList.remove("native-printing");
+    window.removeEventListener("beforeprint", startedPrinting);
+    window.removeEventListener("afterprint", clear);
+    window.removeEventListener("pagehide", clear);
+  };
+  window.addEventListener("pagehide", clear, { once: true });
+  try {
+    await Promise.all(imagesToPrint.map(image => image.decode()));
+    if (nativePrintPages !== pages || !canPrint()) return "canceled";
+    document.body.classList.add("native-printing");
+    window.addEventListener("beforeprint", startedPrinting, { once: true });
+    window.addEventListener("afterprint", clear, { once: true });
+    window.print();
+    return started ? "started" : "unavailable";
+  } catch (error) {
+    clear();
+    throw error;
+  } finally {
+    if (!started) clear();
+  }
 }
 
 async function createNewBoard() {
+  if (isCreatingBoard) return;
   if (activePhotoMutationCount > 0) {
     showToast("현재 저장 작업이 끝난 뒤 새 사진대지를 만들어 주세요.");
     return;
@@ -6008,15 +8234,19 @@ async function createNewBoard() {
   }
   await boardSettingsSaveChain;
   if (token !== boardLoadToken) return;
+  if (activePhotoMutationCount > 0) {
+    showToast("현재 저장 작업이 끝난 뒤 새 사진대지를 만들어 주세요.");
+    return;
+  }
+  if (hasCurrentBoard && !preserveLocalMetaBeforeBoardChange()) return;
   activePhotoType = DEFAULT_PHOTO_TYPE;
 
   if (hasCurrentBoard) {
     clearBoardUrlParam();
     resetCurrentBoard();
-    boardResultSelectedGroup = null;
     closePhotoViewer();
     renderAll();
-    elements.pourDateInput?.focus();
+    elements.pourPartInput.focus();
     showToast("날짜와 타설부위를 선택한 뒤 대지를 만들어 주세요.");
     return;
   }
@@ -6025,10 +8255,23 @@ async function createNewBoard() {
   const newBoardMeta = {
     projectName: normalizeProjectName(state.projectName || DEFAULT_PROJECT_NAME),
     pourPart: normalizePourPartValue(state.pourPart),
-    pourDate: state.pourDate || toDateInputValue(new Date()),
+    pourDate: state.pourDate || getSeoulTodayDateKey(),
   };
 
-  const shareCode = createShareCode();
+  const draftState = state;
+  const draftSyncedMeta = lastSyncedMeta;
+  const shareCode = dbClient && pendingCloudBoardDraft?.state === draftState
+    ? pendingCloudBoardDraft.shareCode
+    : createShareCode();
+  const restoreDraft = (message) => {
+    state = draftState;
+    lastSyncedMeta = draftSyncedMeta;
+    pullMetaFromInputs();
+    syncInputsFromState();
+    applyAdminModeUi();
+    renderAll();
+    setSyncStatus(message);
+  };
   clearBoardUrlParam();
 
   state = {
@@ -6041,20 +8284,62 @@ async function createNewBoard() {
     settings: getLegacyBoardSettings(),
   };
   lastSyncedMeta = { projectName: state.projectName, pourPart: state.pourPart, pourDate: state.pourDate, updatedAt: "" };
-  boardResultSelectedGroup = null;
   applyAdminModeUi();
 
-  if (dbClient) {
-    await loadCloudBoard({ createIfMissing: true });
-    await subscribeToChanges();
-  } else {
-    syncInputsFromState();
-    saveLocalBoard();
-  }
+  isCreatingBoard = true;
+  elements.newBoardButton.setAttribute("aria-busy", "true");
+  try {
+    const warnings = [];
+    if (dbClient) {
+      // 응답이 끊겨도 같은 초안을 재시도하면 동일 코드를 먼저 조회합니다.
+      pendingCloudBoardDraft = { state: draftState, shareCode };
+      try {
+        await loadCloudBoard({ createIfMissing: true });
+        if (token !== boardLoadToken) return;
+        if (!state.boardId) throw new Error("New board creation was not confirmed.");
+      } catch (error) {
+        console.warn(error);
+        if (token !== boardLoadToken) return;
+        if (!state.boardId) {
+          restoreDraft("공유 저장을 확인하지 못했습니다. 입력을 유지했습니다. 새 대지를 다시 누르면 같은 대지를 먼저 확인합니다.");
+          return;
+        }
+        syncInputsFromState();
+        warnings.push("새 대지를 만들었습니다. 등록 사진을 읽지 못했습니다.");
+      }
+      pendingCloudBoardDraft = null;
+      try {
+        await subscribeToChanges();
+      } catch (error) {
+        console.warn(error);
+        setRealtimeSyncStatus("실시간 갱신에 연결하지 못했습니다. 공유 저장 상태를 확인해 주세요.");
+      }
+    } else {
+      syncInputsFromState();
+      const saved = await saveLocalBoard();
+      if (token !== boardLoadToken) return;
+      if (!saved) {
+        restoreDraft("새 사진대지를 저장하지 못했습니다. 입력 내용을 유지했습니다.");
+        return;
+      }
+    }
 
-  await loadBoardList();
-  renderAll();
-  showToast(`${formatListDate(state.pourDate)} 새 사진대지를 만들었습니다.`);
+    if (token !== boardLoadToken) return;
+    try {
+      await loadBoardList();
+    } catch (error) {
+      console.warn(error);
+      warnings.push("새 대지는 저장됐습니다. 목록을 갱신하지 못했습니다. 연결을 확인해 주세요.");
+    }
+    if (token !== boardLoadToken) return;
+    renderAll();
+    if (warnings.length) setSyncStatus(warnings.join("\n"));
+    else if (dbClient) setSyncStatus("");
+    showToast(`${formatListDate(state.pourDate)} 새 사진대지를 만들었습니다.`);
+  } finally {
+    isCreatingBoard = false;
+    elements.newBoardButton.removeAttribute("aria-busy");
+  }
 }
 
 async function deleteCurrentBoard() {
@@ -6070,11 +8355,17 @@ async function deleteBoardByShareCode(shareCode) {
     showToast("삭제할 사진대지가 없습니다.");
     return;
   }
+  const dateIssue = shareCode === state.shareCode ? getCurrentCloudBoardDateIssueReason() : "";
+  if (dateIssue) {
+    showToast(dateIssue);
+    return;
+  }
   if (activePhotoMutationCount > 0) {
     showToast("현재 저장 작업이 끝난 뒤 사진대지를 삭제해 주세요.");
     return;
   }
 
+  const requestedClient = dbClient;
   let target = null;
   try {
     target = await loadBoardDeleteTarget(shareCode);
@@ -6102,28 +8393,52 @@ async function deleteBoardByShareCode(shareCode) {
     countdownSeconds: photoCount > 0 ? 3 : 0,
   });
   if (!confirmed) return;
+  const latestDateIssue = shareCode === state.shareCode ? getCurrentCloudBoardDateIssueReason() : "";
+  if (latestDateIssue) {
+    showToast(latestDateIssue);
+    return;
+  }
 
   endFilePickNow();
   window.clearTimeout(metaSaveTimer);
   metaSaveTimer = null;
   if (metaSavePromise) await metaSavePromise;
   await boardSettingsSaveChain;
+  if (requestedClient !== dbClient || !isAdminMode) {
+    showToast("저장소 연결이나 관리자 상태가 바뀌었습니다. 삭제할 대지를 다시 확인해 주세요.");
+    return;
+  }
 
   const deletedShareCode = shareCode;
-  const deletingCurrent = state.shareCode === deletedShareCode;
+  const isDeletingCurrent = () => state.shareCode === deletedShareCode;
   const nextShareCode = boardList.find((board) => board.shareCode !== deletedShareCode)?.shareCode || "";
   let deleteResult = { deleted: false, cleanupPending: false, status: "active" };
 
   try {
-    if (target.boardId && dbClient) {
+    if (requestedClient && target.boardId) {
       deleteResult = await deleteCloudBoardTarget(target);
-    } else {
-      localStorage.removeItem(LOCAL_PREFIX + deletedShareCode);
+    } else if (!requestedClient) {
+      const deleted = await withLocalBoardWriteLock(async () => {
+        const marker = await readLocalBoardRevision(deletedShareCode);
+        const revision = await resolvePendingLocalBoardWrite(deletedShareCode, marker, { replay: false });
+        const canDelete = () => {
+          const allowed = !dbClient && isAdminMode && isLocalBoardUnchanged(deletedShareCode, target.rawValue);
+          if (!allowed) showToast("삭제 확인 중 대지나 연결 상태가 바뀌었습니다. 다시 확인해 주세요.");
+          return allowed;
+        };
+        if (!canDelete()) return false;
+        if (!matchesLocalBoardRevision(target.rawValue, revision)) {
+          showToast("삭제 확인 중 다른 창의 최신 저장을 확인하지 못했습니다. 대지를 다시 열어 확인해 주세요.");
+          return false;
+        }
+        return advanceLocalBoardRevision(deletedShareCode, revision, target.rawValue, null, null, canDelete);
+      });
+      if (!deleted) return;
       deleteResult = { deleted: true, cleanupPending: false, status: "deleted" };
     }
 
     if (deleteResult.status === "unknown") {
-      if (deletingCurrent && dbClient && state.boardId && !realtimeChannel) {
+      if (isDeletingCurrent() && dbClient && state.boardId && !realtimeChannel) {
         await subscribeToChanges().catch(console.error);
       }
       showToast("삭제 결과를 확인하지 못했습니다. 연결이 복구되면 대지 목록에서 상태를 다시 확인해 주세요.");
@@ -6132,11 +8447,10 @@ async function deleteBoardByShareCode(shareCode) {
     if (!deleteResult.deleted) {
       throw new Error("Board deletion was not confirmed.");
     }
-    localStorage.removeItem(META_DRAFT_PREFIX + deletedShareCode);
-    localStorage.removeItem(BOARD_SETTINGS_FALLBACK_PREFIX + deletedShareCode);
+    if (requestedClient) clearLocalBoardDeletePreferences(deletedShareCode);
   } catch (error) {
     console.error(error);
-    if (deletingCurrent && dbClient && state.boardId && !realtimeChannel) {
+    if (isDeletingCurrent() && dbClient && state.boardId && !realtimeChannel) {
       await subscribeToChanges().catch(console.error);
     }
     showToast(
@@ -6147,7 +8461,7 @@ async function deleteBoardByShareCode(shareCode) {
     return;
   }
 
-  saveHiddenBoardCode(deletedShareCode);
+  if (requestedClient) saveHiddenBoardCode(deletedShareCode);
   boardList = boardList.filter((board) => board.shareCode !== deletedShareCode);
   try {
     await loadBoardList();
@@ -6156,7 +8470,7 @@ async function deleteBoardByShareCode(shareCode) {
     pendingRealtimeRefresh = Boolean(dbClient);
   }
 
-  if (deletingCurrent) {
+  if (isDeletingCurrent()) {
     state.shareCode = "";
     state.boardId = null;
 
@@ -6183,19 +8497,19 @@ async function deleteBoardByShareCode(shareCode) {
   );
 }
 
+function clearLocalBoardDeletePreferences(shareCode) {
+  try {
+    localStorage.removeItem(META_DRAFT_PREFIX + shareCode);
+    localStorage.removeItem(BOARD_SETTINGS_FALLBACK_PREFIX + shareCode);
+  } catch (error) {
+    console.warn("Deleted board preferences could not be cleared", error);
+  }
+}
+
 async function loadBoardDeleteTarget(shareCode) {
   if (!shareCode) return null;
 
   if (!dbClient) {
-    if (shareCode === state.shareCode) {
-      return {
-        shareCode,
-        boardId: null,
-        pourPart: state.pourPart || "",
-        entries: normalizeEntries(state.entries || {}),
-      };
-    }
-
     const saved = localStorage.getItem(LOCAL_PREFIX + shareCode);
     if (!saved) return null;
 
@@ -6204,6 +8518,7 @@ async function loadBoardDeleteTarget(shareCode) {
       return {
         shareCode,
         boardId: null,
+        rawValue: saved,
         pourPart: parsed.pourPart || "",
         entries: normalizeEntries(parsed.entries || {}),
       };
@@ -6213,28 +8528,13 @@ async function loadBoardDeleteTarget(shareCode) {
     }
   }
 
-  if (shareCode === state.shareCode && state.boardId) {
-    return {
-      shareCode,
-      boardId: state.boardId,
-      pourPart: state.pourPart || "",
-      entries: normalizeEntries(state.entries || {}),
-    };
-  }
-
-  const listBoard = boardList.find((board) => board.shareCode === shareCode);
   const { data, error } = await dbClient
     .from("photo_boards")
     .select("*")
     .eq("share_code", shareCode)
     .maybeSingle();
   if (error) throw error;
-  const board = data || (listBoard?.boardId ? {
-    id: listBoard.boardId,
-    share_code: listBoard.shareCode,
-    project_name: listBoard.projectName,
-    pour_part: listBoard.pourPart,
-  } : null);
+  const board = data;
   if (!board || isDeletedBoardRecord(board)) return null;
 
   const entries = {};
@@ -6290,8 +8590,10 @@ async function deleteCloudBoardTarget(target) {
   }
   const photoPaths = collectBoardPhotoPaths(latestEntries, target.shareCode);
 
+  let storageCleanupPending = false;
   try {
-    await removeBoardStoragePaths(photoPaths);
+    const cleanupResult = await removeBoardStoragePaths(photoPaths);
+    storageCleanupPending = cleanupResult.cleanupPending;
   } catch (error) {
     console.warn("Board storage cleanup deferred", error);
     return { deleted: true, cleanupPending: true, status: "deleted" };
@@ -6311,29 +8613,26 @@ async function deleteCloudBoardTarget(target) {
   if (error && isMissingBackendFeature(error, "purge_photo_board")) {
     atomicDeletePurgeRpcAvailable = false;
     console.warn("Atomic board purge RPC is unavailable; cleanup is paused until the server is updated.");
-    return { deleted: true, cleanupPending: true, status: "deleted" };
-  }
-  if (error) {
+  } else if (error) {
     atomicDeletePurgeRpcAvailable = true;
     console.warn("Atomic board purge deferred", error);
-    return { deleted: true, cleanupPending: true, status: "deleted" };
+  } else {
+    atomicDeletePurgeRpcAvailable = true;
   }
 
-  atomicDeletePurgeRpcAvailable = true;
-  if (data === false) {
-    try {
-      const remaining = await fetchCloudBoardDeleteRecord(target.boardId);
-      return {
-        deleted: !remaining || isDeletedBoardRecord(remaining),
-        cleanupPending: Boolean(remaining),
-        status: !remaining || isDeletedBoardRecord(remaining) ? "deleted" : "active",
-      };
-    } catch (verificationError) {
-      console.warn("Board purge result could not be verified", verificationError);
-      return { deleted: true, cleanupPending: true, status: "deleted" };
-    }
+  // RPC의 true 응답만으로 실제 행 삭제를 확정하지 않습니다.
+  try {
+    const remaining = await fetchCloudBoardDeleteRecord(target.boardId);
+    const deleted = !remaining || isDeletedBoardRecord(remaining);
+    return {
+      deleted,
+      cleanupPending: storageCleanupPending || Boolean(remaining),
+      status: deleted ? "deleted" : "active",
+    };
+  } catch (verificationError) {
+    console.warn("Board purge result could not be verified", verificationError);
+    return { deleted: false, cleanupPending: true, status: "unknown" };
   }
-  return { deleted: true, cleanupPending: false, status: "deleted" };
 }
 
 async function markCloudBoardDeletedAtomically(boardId) {
@@ -6352,12 +8651,8 @@ async function markCloudBoardDeletedAtomically(boardId) {
     atomicDeleteMarkRpcAvailable = false;
     throw createBackendUpgradeRequiredError("mark_photo_board_deleted");
   }
-  if (!error) {
-    atomicDeleteMarkRpcAvailable = true;
-    return "marked";
-  }
-
   atomicDeleteMarkRpcAvailable = true;
+  if (error && isExplicitWriteDenied(error)) throw error;
   try {
     const verified = await fetchCloudBoardDeleteRecord(boardId);
     if (!verified) return "missing";
@@ -6366,7 +8661,7 @@ async function markCloudBoardDeletedAtomically(boardId) {
     console.warn("Board tombstone result could not be verified", verificationError);
     return "unknown";
   }
-  throw error;
+  throw error || new Error("삭제 표식을 확인하지 못해 사진 정리를 중단했습니다.");
 }
 
 function createBackendUpgradeRequiredError(featureName) {
@@ -6414,14 +8709,104 @@ function collectBoardPhotoPaths(entries, shareCode = "") {
 }
 
 async function removeBoardStoragePaths(paths) {
-  if (!dbClient || !paths.length) return true;
-  const { error } = await dbClient.storage.from(config.bucket).remove(paths);
-  if (error) throw error;
+  const requestedPaths = Array.from(new Set((paths || []).filter(Boolean).map(String)));
+  if (!requestedPaths.length) return { cleanupPending: false };
+  if (!dbClient) throw new Error("Storage client is unavailable.");
+
+  let removedPaths = new Set();
+  try {
+    const { data, error } = await dbClient.storage.from(config.bucket).remove(requestedPaths);
+    if (error) {
+      console.warn("Board storage removal was not confirmed", error);
+    } else {
+      const requested = new Set(requestedPaths);
+      removedPaths = new Set((Array.isArray(data) ? data : [])
+        .map((item) => item.name).filter((path) => requested.has(path)));
+    }
+  } catch (error) {
+    console.warn("Board storage removal response was unavailable", error);
+  }
+
+  const pendingPaths = requestedPaths.filter((path) => !removedPaths.has(path));
+  // 존재하지 않는 선택 PDF와 삭제 미확인은 응답만으로 구분할 수 없습니다.
+  // 미확인 경로를 보존한 뒤 DB 정리를 허용하되 파일 정리 완료로 표시하지 않습니다.
+  try {
+    const latest = JSON.parse(localStorage.getItem(STORAGE_CLEANUP_QUEUE_KEY) || "[]");
+    if (!Array.isArray(latest)) throw new Error("Storage cleanup queue is not an array.");
+    const retained = new Set(latest.filter(Boolean).map(String).filter((path) => !removedPaths.has(path)));
+    pendingPaths.forEach((path) => retained.add(path));
+    if (retained.size) {
+      localStorage.setItem(STORAGE_CLEANUP_QUEUE_KEY, JSON.stringify(Array.from(retained)));
+    } else {
+      localStorage.removeItem(STORAGE_CLEANUP_QUEUE_KEY);
+    }
+    if (pendingPaths.length) {
+      const verified = JSON.parse(localStorage.getItem(STORAGE_CLEANUP_QUEUE_KEY) || "[]");
+      if (!Array.isArray(verified) || pendingPaths.some((path) => !verified.includes(path))) {
+        throw new Error("Unconfirmed board paths were not preserved in the cleanup queue.");
+      }
+    }
+  } catch (error) {
+    if (pendingPaths.length) throw error;
+    console.warn("Confirmed board cleanup queue update failed", error);
+  }
+  return { cleanupPending: pendingPaths.length > 0 };
+}
+
+function getCurrentCloudBoardDateIssueReason() {
+  return dbClient && currentCloudBoardDateIssue?.client === dbClient && currentCloudBoardDateIssue.shareCode === state.shareCode
+    ? currentCloudBoardDateIssue.message
+    : "";
+}
+
+function blockCloudBoardForDateReconciliation(shareCode) {
+  const message = "공유 대지의 타설일이 없거나 올바르지 않습니다. 원본·표시 기록을 유지했습니다. 실제 타설일을 원본 자료와 대조한 뒤 다시 열어 주세요. 확인 전에는 저장과 PDF 출력을 할 수 없습니다.";
+  currentCloudBoardDateIssue = { client: dbClient, shareCode, message };
+  setSyncStatus(message);
+  applyAdminModeUi();
+  cancelScheduledPrintPreview();
+  printPreviewRenderToken += 1;
+  printImageCache = { signature: "", images: [], failedCount: 0 };
+  showPrintPreviewMessage(message);
+  return Object.assign(new Error(message), { code: "CLOUD_BOARD_DATE_RECONCILIATION" });
+}
+
+function getCurrentCloudReadBlockReason() {
+  const dateIssue = getCurrentCloudBoardDateIssueReason();
+  if (dateIssue) return dateIssue;
+  if (!dbClient || !currentCloudRead || currentCloudRead.client !== dbClient || currentCloudRead.shareCode !== state.shareCode) return "";
+  return currentCloudRead.status === "pending" || currentCloudRead.status === "failed"
+    ? currentCloudRead.message
+    : "";
+}
+
+function beginCurrentCloudRead(shareCode, token) {
+  const read = {
+    client: dbClient,
+    shareCode,
+    token,
+    status: "pending",
+    message: CLOUD_BOARD_READ_PENDING,
+  };
+  currentCloudRead = read;
+  setSyncStatus("");
+  return read;
+}
+
+function isCurrentCloudRead(read) {
+  return currentCloudRead === read && read.client === dbClient && read.shareCode === state.shareCode && read.token === boardLoadToken;
+}
+
+function settleCurrentCloudRead(read, status, message = "") {
+  if (!isCurrentCloudRead(read)) return false;
+  read.status = status;
+  read.message = message;
   return true;
 }
 
 async function openBoard(shareCode) {
   if (!shareCode) return;
+  if (shareCode === state.shareCode && !getCurrentCloudReadBlockReason()) return;
   if (activePhotoMutationCount > 0) {
     showToast("현재 저장 작업이 끝난 뒤 다른 타설부위를 열어 주세요.");
     return;
@@ -6431,25 +8816,29 @@ async function openBoard(shareCode) {
   endFilePickNow();
   window.clearTimeout(metaSaveTimer);
   metaSaveTimer = null;
-  activePhotoType = DEFAULT_PHOTO_TYPE;
   if (state.shareCode && shareCode !== state.shareCode) {
-    await saveMeta();
+    // 아직 조회를 확정하지 못한 캐시를 다른 대지로 이동하면서 저장하지 않습니다.
+    if (!getCurrentCloudReadBlockReason() && (metaSavePromise || isMetaInputDirty())) await saveMeta();
     if (token !== boardLoadToken) return;
   }
   await boardSettingsSaveChain;
   if (token !== boardLoadToken) return;
+  if (activePhotoMutationCount > 0) {
+    showToast("현재 저장 작업이 끝난 뒤 다른 타설부위를 열어 주세요.");
+    return;
+  }
+  if (state.shareCode && shareCode !== state.shareCode && !preserveLocalMetaBeforeBoardChange()) return;
+  activePhotoType = DEFAULT_PHOTO_TYPE;
 
   const selectedBoard = boardList.find((board) => board.shareCode === shareCode);
-  const cachedEntries = dbClient && selectedBoard
-    ? cloudRowsToEntries(selectedBoard.entries || [])
-    : {};
+  const cachedEntries = dbClient && selectedBoard?.entries ? structuredClone(selectedBoard.entries) : {};
   clearBoardUrlParam();
   state = {
     shareCode,
     boardId: selectedBoard?.boardId || null,
     projectName: selectedBoard?.projectName || DEFAULT_PROJECT_NAME,
     pourPart: normalizePourPartValue(selectedBoard?.pourPart),
-    pourDate: selectedBoard?.pourDate || toDateInputValue(new Date()),
+    pourDate: selectedBoard?.pourDate || (dbClient ? "" : getSeoulTodayDateKey()),
     createdAt: selectedBoard?.createdAt || "",
     updatedAt: selectedBoard?.updatedAt || "",
     entries: cachedEntries,
@@ -6466,22 +8855,54 @@ async function openBoard(shareCode) {
   syncInputsFromState();
   applyAdminModeUi();
   closePhotoViewer();
-  renderAll();
 
   if (dbClient) {
-    const loaded = await loadCloudBoard();
-    if (loaded === null || token !== boardLoadToken || state.shareCode !== shareCode) {
+    const read = beginCurrentCloudRead(shareCode, token);
+    renderAll();
+    const cachedState = { ...state };
+    const cachedSyncedMeta = { ...lastSyncedMeta };
+    try {
+      const loaded = await loadCloudBoard({ preserveCurrentOnUnavailable: true });
+      if (!isCurrentCloudRead(read)) return;
+      if (loaded === null || !state.boardId) throw new Error("Shared board read was not confirmed.");
+      settleCurrentCloudRead(read, "ready");
+      setSyncStatus("");
+    } catch (error) {
+      if (!isCurrentCloudRead(read)) return;
+      console.warn("Selected shared board read failed", error);
+      state = cachedState;
+      lastSyncedMeta = cachedSyncedMeta;
+      const message = error?.code === "CLOUD_BOARD_DATE_RECONCILIATION"
+        ? error.message
+        : "선택한 공유 대지를 확인하지 못했습니다. 표시된 기록은 유지했습니다. 목록에서 이 대지를 다시 선택해 확인한 뒤 다시 시도해 주세요.";
+      settleCurrentCloudRead(read, "failed", message);
+      syncInputsFromState();
+      applyAdminModeUi();
+      renderAll();
+      setSyncStatus(message);
+      return;
+    }
+    try {
+      await subscribeToChanges();
+    } catch (error) {
+      console.warn(error);
+      setRealtimeSyncStatus("실시간 갱신에 연결하지 못했습니다. 공유 저장 상태를 확인해 주세요.");
+    }
+  } else {
+    const loaded = await loadLocalBoard();
+    if (token !== boardLoadToken) return;
+    if (loaded === false) {
+      showToast("이 브라우저에서 선택한 대지를 불러오지 못했습니다.");
+      await loadBoardList();
       if (token === boardLoadToken) renderAll();
       return;
     }
-    await subscribeToChanges();
-  } else {
-    loadLocalBoard();
   }
 
   if (token !== boardLoadToken || state.shareCode !== shareCode) return;
   updateCurrentBoardSummaryFromState();
   renderAll();
+  await flushPendingRealtimeRefresh();
 }
 
 function showToast(message) {
@@ -6499,21 +8920,26 @@ function setSyncStatus(message) {
   }
 }
 
+function setRealtimeSyncStatus(message) {
+  if (!elements.liveSyncStatus) return;
+  elements.liveSyncStatus.textContent = message;
+  elements.liveSyncStatus.hidden = !message;
+}
+
 function isMetaInputFocused() {
   return [elements.projectNameInput, elements.pourPartInput, elements.pourDateInput].includes(document.activeElement);
 }
 
-function isMetaInputDirty() {
-  const inputMeta = {
-    projectName: normalizeProjectName(elements.projectNameInput?.value || DEFAULT_PROJECT_NAME),
+function readMetaInputs() {
+  return {
+    projectName: resolveProjectNameInput(elements.projectNameInput?.value),
     pourPart: normalizePourPartValue(elements.pourPartInput?.value),
     pourDate: elements.pourDateInput?.value || "",
   };
-  return (
-    inputMeta.projectName !== normalizeProjectName(lastSyncedMeta.projectName || DEFAULT_PROJECT_NAME) ||
-    inputMeta.pourPart !== normalizePourPartValue(lastSyncedMeta.pourPart) ||
-    inputMeta.pourDate !== String(lastSyncedMeta.pourDate || "")
-  );
+}
+
+function isMetaInputDirty() {
+  return isMetaDirty(readMetaInputs());
 }
 
 function getKnownPhotoBytes() {
@@ -6621,14 +9047,17 @@ function days(photoType = activePhotoType, entries = state.entries) {
 }
 
 function formatDayDate(day) {
-  if (!state.pourDate) return "타설일 미입력";
-  return formatMonthDay(addDays(state.pourDate, day - 1));
+  return formatCuringDayLabel(getDayDateKey(day), state.pourDate);
 }
 
 function formatCompactDayDate(day) {
-  if (!state.pourDate) return "-";
-  const date = addDays(state.pourDate, day - 1);
-  return `${String(date.getMonth() + 1).padStart(2, "0")}.${String(date.getDate()).padStart(2, "0")}`;
+  return formatCuringDayLabel(getDayDateKey(day), state.pourDate, true);
+}
+
+function formatCuringDayLabel(date, pourDate, compact = false) {
+  if (!pourDate) return compact ? "-" : "타설일 미입력";
+  if (!date) return "날짜 확인 필요";
+  return compact ? date.slice(5).replace("-", ".") : formatListDate(date);
 }
 
 function addDays(dateValue, offset) {
@@ -6654,19 +9083,13 @@ function getDateTimeFormatter(locale, options) {
 const KO_WEEKDAY_SHORT_OPTIONS = { weekday: "short" };
 
 function formatKoreanWeekday(date) {
+  if (!date || !Number.isFinite(date.getTime())) return "날짜 확인 필요";
   return getDateTimeFormatter("ko-KR", KO_WEEKDAY_SHORT_OPTIONS).format(date);
-}
-
-function formatMonthDay(date) {
-  return getDateTimeFormatter("ko-KR", {
-    month: "2-digit",
-    day: "2-digit",
-    weekday: "short",
-  }).format(date);
 }
 
 function formatListDate(value) {
   if (!value) return "날짜 없음";
+  if (!isValidDateKey(value)) return "날짜 확인 필요";
   const date = new Date(`${value}T00:00:00`);
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
@@ -6674,42 +9097,9 @@ function formatListDate(value) {
   return `${month}.${day}.(${weekday})`;
 }
 
-function formatBoardResultMonth(value) {
-  const month = normalizeBoardResultMonth(value);
-  if (!month) return "월별";
-  const [year, monthNumber] = month.split("-");
-  return `${year}년 ${Number(monthNumber)}월`;
-}
-
-function formatBoardResultMonthShort(value) {
-  const month = normalizeBoardResultMonth(value);
-  if (!month) return "월";
-  const [, monthNumber] = month.split("-");
-  return `${Number(monthNumber)}월`;
-}
-
-function formatBoardResultDay(value) {
-  const day = normalizeBoardResultDay(value);
-  if (!day) return "일자별";
-  const date = new Date(`${day}T00:00:00`);
-  const year = date.getFullYear();
-  const month = date.getMonth() + 1;
-  const dateNumber = date.getDate();
-  const weekday = formatKoreanWeekday(date);
-  return `${year}년 ${month}월 ${dateNumber}일(${weekday})`;
-}
-
-function formatBoardResultDayShort(value) {
-  const day = normalizeBoardResultDay(value);
-  if (!day) return "일자";
-  const date = new Date(`${day}T00:00:00`);
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const dateNumber = String(date.getDate()).padStart(2, "0");
-  const weekday = formatKoreanWeekday(date);
-  return `${month}.${dateNumber}.(${weekday})`;
-}
-
 function formatDateTime(value) {
+  const date = new Date(value);
+  if (!value || !Number.isFinite(date.getTime())) return "일시 확인 필요";
   return getDateTimeFormatter("ko-KR", {
     year: "numeric",
     month: "2-digit",
@@ -6718,7 +9108,7 @@ function formatDateTime(value) {
     minute: "2-digit",
     second: "2-digit",
     hour12: false,
-  }).format(new Date(value));
+  }).format(date);
 }
 
 function toDateInputValue(date) {
@@ -6729,19 +9119,10 @@ function toDateInputValue(date) {
 }
 
 function formatBytes(bytes) {
-  if (!bytes) return "0KB";
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))}KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${Math.round(bytes / 1024 / 1024)}MB`;
-  return `${Math.round(bytes / 1024 / 1024 / 1024)}GB`;
-}
-
-function getStorageDisplayLimitBytes() {
-  const configuredMb = Number(config.storageLimitMb);
-  if (configuredMb > 0) {
-    return configuredMb * 1024 * 1024;
-  }
-
-  return STORAGE_DISPLAY_LIMIT_BYTES;
+  if (bytes < 1024) return `${bytes} B`;
+  const [divisor, unit] = bytes < 1024 ** 2 ? [1024, "KB"]
+    : bytes < 1024 ** 3 ? [1024 ** 2, "MB"] : [1024 ** 3, "GB"];
+  return `${Math.round(bytes / divisor * 10) / 10} ${unit}`;
 }
 
 function ensureSupabaseClient() {
@@ -6785,6 +9166,7 @@ function loadScript(src, timeoutMs = SCRIPT_LOAD_TIMEOUT_MS) {
 
     const onError = (error) => {
       cleanup();
+      if (targetScript && targetScript.dataset.loaded !== "true") targetScript.remove();
       reject(error);
     };
 
@@ -6844,4 +9226,2957 @@ function normalizePourPartValue(value) {
 function getPourPartInlineText(value, fallback = "미입력") {
   const text = normalizePourPartValue(value).replace(/\s+/gu, " ").trim();
   return text || fallback;
+}
+
+const kstDateWeekday = new Intl.DateTimeFormat("ko-KR", { weekday: "short", timeZone: "Asia/Seoul" });
+
+function formatBoardOverviewDate(key) {
+  const [year, month, day] = key.split("-").map(Number);
+  const weekday = kstDateWeekday.format(new Date(key + "T12:00:00+09:00"));
+  return `${year}년 ${month}월 ${day}일(${weekday})`;
+}
+
+function formatKstDateLabel(key) {
+  return `${key.replaceAll("-", ".")}.(${kstDateWeekday.format(new Date(key + "T12:00:00+09:00"))})`;
+}
+
+function renderSummerSeasonPeriod(year) {
+  if (document.documentElement.dataset.season !== "seojung") return;
+  for (const [limit, day] of [["start", "07-01"], ["end", "09-04"]]) {
+    const time = document.getElementById(`summer-season-${limit}`);
+    const date = `${year}-${day}`;
+    if (time.dateTime === date) continue;
+    time.dateTime = date;
+    time.textContent = formatKstDateLabel(date);
+  }
+}
+
+(function labelToday() {
+  const node = document.getElementById("appToday");
+  if (!node) return;
+  const format = new Intl.DateTimeFormat("ko-KR", {
+    timeZone: "Asia/Seoul", month: "numeric", day: "numeric", year: "numeric",
+  });
+  let timer;
+  function update() {
+    const now = Date.now();
+    const parts = Object.fromEntries(format.formatToParts(new Date(now)).map(({ type, value }) => [type, value]));
+    const previousDate = node.dateTime;
+    const today = `${parts.year}-${parts.month.padStart(2, "0")}-${parts.day.padStart(2, "0")}`;
+    if (previousDate !== today) {
+      node.dateTime = today;
+      node.textContent = formatKstDateLabel(today);
+      seoulTodayCache = { at: now, value: today };
+      if (previousDate) window.dispatchEvent(new CustomEvent("workspace-date-change", { detail: previousDate }));
+    }
+    const midnight = Date.parse(today + "T00:00:00+09:00");
+    const morningCheck = Date.parse(today + "T10:00:00+09:00");
+    if (now >= morningCheck && (!lastMorningRainCheck || lastMorningRainCheck.checkAfter < morningCheck)) {
+      const yesterday = new Date(Date.parse(today + "T00:00:00Z") - 86_400_000).toISOString().slice(0, 10);
+      lastMorningRainCheck = { previousDate: yesterday, checkAfter: morningCheck };
+      window.dispatchEvent(new CustomEvent("workspace-morning-rain-check", { detail: lastMorningRainCheck }));
+    }
+    window.clearTimeout(timer);
+    const nextUpdate = now < morningCheck ? morningCheck : midnight + 86_400_000;
+    timer = window.setTimeout(update, nextUpdate - now + 100);
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) update(); });
+  update();
+})();
+
+if (document.documentElement.dataset.season === "hanjung") {
+  /* 한중 화면 초기화 */
+  document.getElementById("standardButton").title = "한중 콘크리트 기준 보기";
+  document.getElementById("standardPanel").setAttribute("aria-label", "한중 콘크리트 시방서 요약");
+  const failedOutputPhotos = new WeakMap();
+
+  function curingHoldLabel(photo) {
+    if (photo?.warmHold === true) return "기온 상승으로 양생 대기";
+    return photo?.snow === true ? "강설·현장 대기" : "";
+  }
+
+  /* 한중 기상 계산 */
+  (function (root) {
+    "use strict";
+
+    const HOUR = 3_600_000;
+    const KST = 9 * HOUR;
+    const STANDARD = "KCS 14 20 40:2024-12-30";
+    const FORECAST_URL = "https://www.weather.go.kr/w/weather/forecast/short-term.do";
+    const OBSERVATION_URL = "https://data.kma.go.kr/data/grnd/selectAwsRltmList.do";
+
+    function dateKey(value = Date.now()) {
+      const date = new Date(value);
+      return Number.isFinite(+date) ? new Date(+date + KST).toISOString().slice(0, 10) : "";
+    }
+
+    function parseLocal(value) {
+      if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{3})?)?$/.test(value)) return null;
+      const millis = Date.parse(value + (value.length === 16 ? ":00+09:00" : "+09:00"));
+      const local = Number.isFinite(millis) ? new Date(millis + KST).toISOString().slice(0, value.length) : "";
+      return local === value ? millis : null;
+    }
+
+    function addDate(day, amount) {
+      const midnight = parseLocal(day + "T00:00");
+      return midnight === null ? "" : dateKey(midnight + amount * 24 * HOUR);
+    }
+
+    function localTime(value, precise = false) {
+      if (value === null || value === undefined || value === "") return "";
+      const millis = new Date(value).getTime();
+      return Number.isFinite(millis) ? new Date(millis + KST).toISOString().slice(0, precise ? 23 : 16) : "";
+    }
+
+    function labelTime(value) {
+      const time = localTime(value);
+      return time ? time.replace("T", " ") : "—";
+    }
+
+    function temperature(value) {
+      if (typeof value === "string" && /^-?\d+(\.\d+)?$/.test(value.trim())) value = Number(value);
+      return typeof value === "number" && Number.isFinite(value) && value >= -90 && value <= 65 ? value : null;
+    }
+
+    function asSeries(raw) {
+      const series = new Map();
+      const conflicted = new Set();
+      for (const point of Array.isArray(raw) ? raw : []) {
+        const time = point?.time ?? point?.validAt ?? point?.at;
+        const value = temperature(point?.temp ?? point?.temperature ?? point?.celsius);
+        if (!time || value === null || point.quality === "invalid" || conflicted.has(+new Date(time))) continue;
+        const instant = typeof time === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(time)
+          ? parseLocal(time)
+          : +new Date(time);
+        if (instant === null || !Number.isFinite(instant) || instant % HOUR || conflicted.has(instant)) continue;
+        if (series.has(instant) && series.get(instant) !== value) {
+          series.delete(instant);
+          conflicted.add(instant);
+          continue;
+        }
+        series.set(instant, value);
+      }
+      return series;
+    }
+
+    function readHours(series, times) {
+      const values = times.filter(time => series.has(time)).map(time => series.get(time));
+      return { values, complete: times.length > 0 && values.length === times.length };
+    }
+
+    function meanHours(day) {
+      const midnight = parseLocal(day + "T00:00");
+      return midnight === null ? [] : [3, 6, 9, 12, 15, 18, 21, 24].map(hour => midnight + hour * HOUR);
+    }
+
+    function windowHours(start) {
+      if (start === null) return [];
+      const times = [];
+      for (let time = Math.ceil(start / HOUR) * HOUR; time <= start + 24 * HOUR; time += HOUR) times.push(time);
+      return times;
+    }
+
+    function summarizeDay(day, series) {
+      if (!day) return null;
+      const mean = readHours(series, meanHours(day));
+      const midnight = parseLocal(day + "T00:00");
+      const hourly = Array.from({ length: 24 }, (_, index) => midnight + index * HOUR);
+      const samples = readHours(series, hourly);
+      return {
+        date: day,
+        kind: "forecast",
+        avgTemp: mean.complete ? mean.values.reduce((sum, value) => sum + value, 0) / mean.values.length : null,
+        minTemp: samples.complete ? Math.min(...samples.values) : null,
+        maxTemp: samples.complete ? Math.max(...samples.values) : null,
+      };
+    }
+
+    function evaluate(pourDate, completion, forecast, observation) {
+      const forecastSeries = asSeries(forecast?.points);
+      const observedSeries = asSeries(observation?.points);
+      const start = parseLocal(completion);
+      const hours = windowHours(start);
+      const forecastHours = readHours(forecastSeries, hours);
+      const observedHours = readHours(observedSeries, hours);
+      const daily = summarizeDay(pourDate, forecastSeries);
+      const observedDaily = summarizeDay(pourDate, observedSeries);
+      const average = daily?.avgTemp ?? null;
+      const availableMinimum = forecastHours.values.length ? Math.min(...forecastHours.values) : null;
+      const minimum = forecastHours.complete ? availableMinimum : null;
+      const status = (average !== null && average <= 4) || (availableMinimum !== null && availableMinimum <= 0)
+        ? "applies"
+        : average === null || minimum === null ? "insufficient" : "review";
+      return {
+        status, average, minimum, availableMinimum,
+        observedAverage: observedDaily?.avgTemp ?? null,
+        observedMinimum: observedHours.complete ? Math.min(...observedHours.values) : null,
+        complete: average !== null && forecastHours.complete,
+        observedComplete: observedDaily?.avgTemp != null && observedHours.complete,
+        startAt: start === null ? null : new Date(start).toISOString(),
+        endAt: start === null ? null : new Date(start + 24 * HOUR).toISOString(),
+        days: [daily, summarizeDay(addDate(pourDate, 1), forecastSeries), summarizeDay(addDate(pourDate, 2), forecastSeries)].filter(Boolean),
+        rows: hours.map(time => ({
+          time: new Date(time).toISOString(),
+          forecast: forecastSeries.get(time) ?? null,
+          observation: observedSeries.get(time) ?? null,
+        })),
+      };
+    }
+
+    function assessmentText(status) {
+      return ({
+        applies: "한중 기온 조건 해당",
+        review: "두 기온 조건 미해당 · 현장 확인 필요",
+        insufficient: "기상자료 부족 · 판정 보류",
+      })[status] || "기상자료 부족 · 판정 보류";
+    }
+
+    function gridKey(site) {
+      return site?.gridX && site?.gridY ? `${site.gridX},${site.gridY}` : "";
+    }
+
+    function forecastMatches(snapshot, site) {
+      return Boolean(snapshot?.id && snapshot.issuedAt && snapshot.fetchedAt &&
+        Number.isFinite(Date.parse(snapshot.issuedAt)) && Number.isFinite(Date.parse(snapshot.fetchedAt)) &&
+        gridKey(site) && snapshot.gridKey === gridKey(site) && Array.isArray(snapshot.points));
+    }
+
+    function observationMatches(snapshot, site) {
+      return Boolean(snapshot?.id && snapshot.fetchedAt && Number.isFinite(Date.parse(snapshot.fetchedAt)) &&
+        site?.station && String(snapshot.station) === String(site.station) && Array.isArray(snapshot.points));
+    }
+
+    root.HanjungWeather = {
+      STANDARD, FORECAST_URL, OBSERVATION_URL, HOUR, dateKey, parseLocal, addDate, localTime, labelTime,
+      temperature, evaluate, assessmentText, gridKey, forecastMatches, observationMatches,
+    };
+  })(globalThis);
+
+  /* 한중 PDF 출력 */
+  /* 한중 출력: 외부 라이브러리 없이 같은 스냅샷을 A4 PDF와 시스템 인쇄에 사용한다. */
+  (function (global) {
+    "use strict";
+
+    const WIDTH = Math.round(PRINT_PAGE_WIDTH_MM * PRINT_MM_SCALE_EXPORT);
+    const HEIGHT = Math.round(PRINT_PAGE_HEIGHT_MM * PRINT_MM_SCALE_EXPORT);
+    const buildCache = new Map();
+    const imageIds = new WeakMap();
+    let nextImageId = 0;
+    let downloadUrl = null;
+    let downloadGeneration = 0;
+    const downloadUrls = new Set();
+    function text(value) {
+      return value == null ? "" : String(value).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "");
+    }
+
+    function freeze(value) {
+      if (value && typeof value === "object" && !(value instanceof Blob)) {
+        Object.values(value).forEach(freeze);
+        Object.freeze(value);
+      }
+      return value;
+    }
+
+    function imageSource(value) {
+      return value instanceof Blob ? value : text(value);
+    }
+
+    function normalizeSnapshot(input) {
+      if (!input || typeof input !== "object") throw new Error("출력할 대지 자료가 없습니다.");
+      const review = input.review || {};
+      return freeze({
+        projectName: text(input.projectName), pourPart: text(input.pourPart), pourDate: text(input.pourDate),
+        showPourDate: input.showPourDate === true,
+        curingMethod: text(input.curingMethod),
+        photos: Array.from(input.photos || [], photo => ({
+          src: imageSource(photo && (photo.src || photo.dataUrl || photo.url)),
+          snow: photo?.snow === true, warmHold: photo?.warmHold === true,
+        })),
+        forecastImages: Array.from(input.forecastImages || [], image => ({
+          src: imageSource(image?.src), label: text(image?.label).trim() || "기상청 예보 이미지",
+          ...(image?.section === undefined ? {} : { section: text(image.section) }),
+          ...(image?.rangeEnd === undefined ? {} : { rangeEnd: text(image.rangeEnd) }),
+        })),
+        review: { status: review.status === "ready" ? "ready" : "review", reasons: Array.from(review.reasons || [], text) },
+      });
+    }
+
+    function safeImageSource(value) {
+      const url = new URL(value, document.baseURI);
+      if (url.protocol === "data:") {
+        if (!/^data:image\/(?:png|jpe?g|webp|gif|avif|bmp);/i.test(value)) throw new Error("지원하지 않는 사진 형식입니다.");
+      } else if (!["blob:", "https:", "http:", "file:"].includes(url.protocol)) {
+        throw new Error("지원하지 않는 사진 주소입니다.");
+      }
+      return url;
+    }
+
+    function loadImage(src, label, trackPhoto = false) {
+      return new Promise((resolve, reject) => {
+        let url, objectUrl;
+        try {
+          if (src instanceof Blob) {
+            if (!src.size) throw new Error("유효한 사진 파일이 아닙니다.");
+            objectUrl = URL.createObjectURL(src);
+            url = new URL(objectUrl);
+          } else url = safeImageSource(src);
+        } catch (error) {
+          if (objectUrl) URL.revokeObjectURL(objectUrl);
+          reject(new Error(`${label}: ${error.message}`));
+          return;
+        }
+        const image = new Image();
+        let finished = false;
+        const finish = (error, unreadable = false) => {
+          if (finished) return;
+          finished = true; clearTimeout(timer); image.onload = null; image.onerror = null;
+          if (objectUrl) URL.revokeObjectURL(objectUrl);
+          if (error) {
+            const failure = new Error(`${label}을 불러오지 못했습니다. 원본 사진을 확인한 후 다시 시도해 주세요.`);
+            if (unreadable && trackPhoto && src instanceof Blob) failedOutputPhotos.set(failure, src);
+            reject(failure);
+          }
+          else resolve(image);
+        };
+        const timer = setTimeout(() => finish(true), 20000);
+        image.decoding = "async";
+        if (url.protocol === "https:" || url.protocol === "http:") image.crossOrigin = "anonymous";
+        image.onerror = () => finish(true, true);
+        image.onload = () => {
+          if (!image.naturalWidth || !image.naturalHeight) { finish(true, true); return; }
+          if (typeof image.decode === "function") image.decode().then(() => finish(false), () => finish(true, true));
+          else finish(false);
+        };
+        image.src = url.href;
+      });
+    }
+
+    async function renderForecastPage(snapshot) {
+      const unavailable = snapshot.forecastImages.find(({ src }) => !src);
+      if (unavailable) throw new Error(unavailable.label + "의 원본 이미지를 확인해 주세요.");
+      const images = await Promise.all(snapshot.forecastImages.map(({ src, label }) => loadImage(src, label)));
+      const canvas = document.createElement("canvas");
+      canvas.width = WIDTH;
+      canvas.height = HEIGHT;
+      const ctx = canvas.getContext("2d");
+      ctx.imageSmoothingQuality = "high";
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, WIDTH, HEIGHT);
+      ctx.fillStyle = "#222";
+      ctx.textBaseline = "top";
+
+      if (snapshot.forecastImages.some(({ section }) => section !== undefined)) {
+        const rangeIndex = snapshot.forecastImages.findIndex(({ section }) => section === "range");
+        const dayIndex = snapshot.forecastImages.findIndex(({ section }) => section === "day");
+        const { pourDate } = snapshot;
+        const rangeEnd = snapshot.forecastImages[rangeIndex]?.rangeEnd;
+        if (images.length !== 2 || rangeIndex < 0 || dayIndex < 0 || !isValidDateKey(pourDate) ||
+            !isValidDateKey(rangeEnd) || rangeEnd < pourDate) {
+          throw new Error("기상청 증빙의 기간 화면과 타설일 화면을 확인해 주세요.");
+        }
+
+        const scale = PRINT_MM_SCALE_EXPORT;
+        const left = 22.2 * scale;
+        const width = 169 * scale;
+        const inset = 3 * scale;
+        const end = rangeEnd.slice(0, 4) === pourDate.slice(0, 4) ? rangeEnd.slice(5) : rangeEnd;
+        const sections = [
+          { image: images[rangeIndex], date: `${pourDate.replaceAll("-", ".")} ~ ${end.replaceAll("-", ".")}`,
+            titleY: 14, frameY: 23, frameHeight: 105.5, horizontalInset: 3 },
+          { image: images[dayIndex], date: pourDate.replaceAll("-", ". "),
+            titleY: 139, frameY: 148, frameHeight: 111, horizontalInset: 11 },
+        ];
+        ctx.font = `700 ${5.6 * scale}px Batang, "Noto Serif KR", serif`;
+        sections.forEach(({ image, date, titleY, frameY, frameHeight, horizontalInset }) => {
+          ctx.strokeStyle = "#222";
+          ctx.lineWidth = 0.34 * scale;
+          ctx.strokeRect(21.8 * scale, (titleY + 1) * scale, 4.4 * scale, 4.4 * scale);
+          ctx.fillText(`기상청 자료(${date})`, 29.5 * scale, titleY * scale);
+
+          const top = frameY * scale;
+          const height = frameHeight * scale;
+          ctx.strokeStyle = "#555";
+          ctx.lineWidth = 0.22 * scale;
+          ctx.strokeRect(left, top, width, height);
+          const imageInset = horizontalInset * scale;
+          drawContainedPrintImage(ctx, image, left + imageInset, top + inset, width - 2 * imageInset, height - 2 * inset);
+        });
+        return canvasToJpegDataUrl(canvas, PRINT_EXPORT_JPEG_QUALITY);
+      }
+
+      const margin = 60, gap = 26, captionHeight = 40;
+      const contentWidth = WIDTH - margin * 2;
+      const board = [snapshot.projectName, snapshot.pourPart].filter(Boolean).join(" · ").replace(/\s+/g, " ");
+      const top = margin + (board ? captionHeight + gap : 0);
+      const contentHeight = HEIGHT - top - margin;
+      const rowHeight = (contentHeight - gap * (images.length - 1)) / images.length;
+      const columnWidth = (contentWidth - gap) / 2;
+      const beside = images.length === 2 && images.every(image =>
+        Math.min(columnWidth / image.naturalWidth, (contentHeight - captionHeight) / image.naturalHeight) >
+        Math.min(contentWidth / image.naturalWidth, (rowHeight - captionHeight) / image.naturalHeight));
+
+      const fitCaption = (label, width) => fitPrintCanvasText(ctx, label, width, ctx.measureText(label).width > width ? "…" : "");
+      ctx.font = '600 24px "Malgun Gothic", sans-serif';
+      if (board) ctx.fillText(fitCaption(board, contentWidth), margin, margin);
+      ctx.font = '22px "Malgun Gothic", sans-serif';
+      images.forEach((image, index) => {
+        const x = margin + (beside ? index * (columnWidth + gap) : 0);
+        const y = top + (beside ? 0 : index * (rowHeight + gap));
+        const width = beside ? columnWidth : contentWidth;
+        const height = (beside ? contentHeight : rowHeight) - captionHeight;
+        ctx.fillText(fitCaption(snapshot.forecastImages[index].label, width), x, y);
+        drawContainedPrintImage(ctx, image, x, y + captionHeight, width, height);
+      });
+      return canvasToJpegDataUrl(canvas, PRINT_EXPORT_JPEG_QUALITY);
+    }
+
+    async function renderPages(snapshot) {
+      if (document.fonts?.ready) await document.fonts.ready;
+      const slots = snapshot.photos.map((_, index) => index + 1);
+      if (!slots.length) throw new Error("출력할 양생사진 일차가 없습니다.");
+      const content = snapshot.curingMethod || "양생";
+      const dayContent = {}, dayPlaceholder = {};
+      for (const [index, photo] of snapshot.photos.entries()) {
+        const day = index + 1;
+        const hold = curingHoldLabel(photo);
+        dayContent[day] = photo.src && hold ? content + " · " + hold : content;
+        if (hold) dayPlaceholder[day] = hold;
+      }
+      const photoType = PHOTO_TYPES.CURING;
+      const printContext = freeze({
+        projectName: snapshot.projectName, pourPart: snapshot.pourPart, pourDate: snapshot.pourDate, showPourDate: snapshot.showPourDate,
+        photoType, slots, entries: {}, settings: createDefaultBoardSettings(),
+        dayContent, dayPlaceholder,
+      });
+      const pages = [];
+      for (const group of getPrintPageGroups(photoType, printContext)) {
+        const photos = Object.fromEntries(await Promise.all(group.filter(Boolean).map(async day => {
+          const { src } = snapshot.photos[day - 1];
+          return [day, { image: src ? await loadImage(src, day + "일차 사진", true) : null }];
+        })));
+        pages.push(await createPrintPageImage(group, photos, photoType, { printContext }));
+      }
+      if (snapshot.forecastImages.length) pages.push(await renderForecastPage(snapshot));
+      return pages;
+    }
+
+    function ascii(value) { return Uint8Array.from(value, (character) => character.charCodeAt(0) & 255); }
+    function jpegBytes(dataUrl) {
+      const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+      let bytes;
+      if (typeof Uint8Array.fromBase64 === "function") bytes = Uint8Array.fromBase64(base64);
+      else {
+        const binary = global.atob(base64);
+        bytes = new Uint8Array(binary.length);
+        for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+      }
+      if (bytes.length < 4 || bytes[0] !== 255 || bytes[1] !== 216) throw new Error("출력 이미지가 올바르지 않습니다.");
+      return bytes;
+    }
+
+    function pdfBlob(pages, attachments) {
+      if (!pages.length) throw new Error("출력할 페이지가 없습니다.");
+      const chunks = [], offsets = [0];
+      let position = 0;
+      const add = (data) => {
+        const bytes = typeof data === "string" ? ascii(data) : data;
+        chunks.push(bytes);
+        position += bytes instanceof Blob ? bytes.size : bytes.length;
+      };
+      const object = (id, content, stream) => {
+        offsets[id] = position; add(`${id} 0 obj\n${content}`);
+        if (stream) { add("\nstream\n"); add(stream); add("\nendstream"); }
+        add("\nendobj\n");
+      };
+      add("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+      const attachmentStart = 3 + pages.length * 3;
+      const embeddedNames = attachments.map(({ name }, index) => `(${name}) ${attachmentStart + index * 2} 0 R`);
+      const embeddedFiles = embeddedNames.length ? ` /Names << /EmbeddedFiles << /Names [${embeddedNames.join(" ")}] >> >>` : "";
+      object(1, `<< /Type /Catalog /Pages 2 0 R${embeddedFiles} >>`);
+      object(2, `<< /Type /Pages /Count ${pages.length} /Kids [${pages.map((_, index) => `${3 + index * 3} 0 R`).join(" ")}] >>`);
+      pages.forEach((page, index) => {
+        const id = 3 + index * 3, image = jpegBytes(page);
+        object(id, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.2756 841.8898] /Resources << /XObject << /Im0 ${id + 1} 0 R >> >> /Contents ${id + 2} 0 R >>`);
+        object(id + 1, `<< /Type /XObject /Subtype /Image /Width ${WIDTH} /Height ${HEIGHT} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${image.length} >>`, image);
+        const content = ascii("q\n595.2756 0 0 841.8898 0 0 cm\n/Im0 Do\nQ\n");
+        object(id + 2, `<< /Length ${content.length} >>`, content);
+      });
+      attachments.forEach(({ name, source }, index) => {
+        const id = attachmentStart + index * 2;
+        object(id, `<< /Type /Filespec /F (${name}) /EF << /F ${id + 1} 0 R >> >>`);
+        object(id + 1, `<< /Type /EmbeddedFile /Subtype /image#2Fpng /Length ${source.size} /Params << /Size ${source.size} >> >>`, source);
+      });
+      const xref = position, count = attachmentStart + attachments.length * 2;
+      add(`xref\n0 ${count}\n0000000000 65535 f \n`);
+      for (let index = 1; index < count; index += 1) add(`${String(offsets[index]).padStart(10, "0")} 00000 n \n`);
+      add(`trailer\n<< /Size ${count} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+      return new Blob(chunks, { type: "application/pdf" });
+    }
+
+    function filename(snapshot) {
+      const name = [snapshot.projectName || "한중", snapshot.pourPart, "한중콘크리트",
+        snapshot.review.status === "ready" ? "제출용" : "검토용"].filter(Boolean);
+      return `${name.join("_").replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").replace(/[. ]+$/, "")}.pdf`;
+    }
+
+    function build(input) {
+      let snapshot;
+      try { snapshot = normalizeSnapshot(input); } catch (error) { return Promise.reject(error); }
+      const signature = JSON.stringify(snapshot, (_key, value) => {
+        if (!(value instanceof Blob)) return value;
+        if (!imageIds.has(value)) imageIds.set(value, ++nextImageId);
+        return { imageId: imageIds.get(value) };
+      });
+      let result = buildCache.get(signature);
+      buildCache.delete(signature);
+      if (!result) {
+        result = renderPages(snapshot).then(pages => printPackage(pages, filename(snapshot), snapshot))
+          .catch(error => { if (buildCache.get(signature) === result) buildCache.delete(signature); throw error; });
+      }
+      buildCache.set(signature, result);
+      if (buildCache.size > 3) buildCache.delete(buildCache.keys().next().value);
+      return result;
+    }
+
+    function printPackage(pages, name, snapshot) {
+      let pdf;
+      const attachments = ["day", "range"].flatMap(section => {
+        const source = snapshot.forecastImages.find(image => image.section === section)?.src;
+        return source instanceof Blob && source.type === "image/png"
+          ? [{ name: `weather-nuri-${snapshot.pourDate}-${section}.png`, source }]
+          : [];
+      });
+      return Object.freeze({
+        snapshot, pages: Object.freeze(pages), filename: name, pageCount: pages.length,
+        get blob() {
+          if (!pdf) pdf = pdfBlob(pages, attachments);
+          return pdf;
+        },
+      });
+    }
+
+    function notice(message, link) {
+      let panel = document.getElementById("hanjungPrintNotice");
+      if (!panel) {
+        panel = document.createElement("aside"); panel.id = "hanjungPrintNotice";
+        panel.setAttribute("role", "status"); panel.setAttribute("aria-live", "polite"); panel.tabIndex = -1;
+        panel.style.cssText = "margin:12px 0;padding:14px 16px;border:1px solid #b9c6d3;border-radius:10px;background:#f0f5f9;color:#192b3d;line-height:1.6;overflow-wrap:anywhere";
+        const host = document.querySelector("main") || document.body; host.prepend(panel);
+      }
+      panel.replaceChildren(document.createTextNode(message)); panel.hidden = false;
+      if (link) {
+        const anchor = document.createElement("a"); anchor.href = link.href; anchor.textContent = link.label;
+        anchor.style.cssText = "display:inline-block;margin:8px 0 0;color:#174c83;text-decoration:underline";
+        anchor.target = "_blank"; anchor.rel = "noopener noreferrer";
+        if (link.download) anchor.download = link.download;
+        panel.append(document.createElement("br"), anchor);
+      }
+      panel.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      return panel;
+    }
+
+    function kakaoGuard() {
+      if (!/KAKAOTALK/i.test(global.navigator && global.navigator.userAgent || "")) return false;
+      notice("카카오톡 메뉴에서 ‘다른 브라우저로 열기’를 선택한 뒤 PDF 저장 또는 인쇄를 사용하세요.", {
+        href: global.location.href, label: "현재 대지 주소 열기",
+      });
+      return true;
+    }
+
+    function clearDownloadNotice() {
+      downloadGeneration += 1;
+      const panel = document.getElementById("hanjungPrintNotice");
+      if (!panel) return;
+      panel.replaceChildren();
+      panel.hidden = true;
+    }
+
+    async function save(snapshot) {
+      clearDownloadNotice();
+      if (kakaoGuard()) return { mode: "external-browser-required", pageCount: 0 };
+      const generation = downloadGeneration;
+      let result;
+      try { result = await build(snapshot); }
+      catch (error) {
+        if (generation === downloadGeneration) throw error;
+      }
+      if (generation !== downloadGeneration) return { mode: "canceled", pageCount: 0 };
+      const previous = downloadUrl;
+      downloadUrl = URL.createObjectURL(result.blob);
+      // 이전 클릭의 다운로드가 비동기로 URL을 읽을 수 있으므로 새 저장 즉시 이전 URL을 폐기하지 않는다.
+      downloadUrls.add(downloadUrl);
+      if (previous) setTimeout(() => { URL.revokeObjectURL(previous); downloadUrls.delete(previous); }, 60_000);
+      const fileLink = { href: downloadUrl, label: "PDF 파일 열기·저장", download: result.filename };
+      if (/Android/i.test(global.navigator.userAgent)) {
+        notice("PDF를 준비했습니다. 아래 버튼에서 다운로드한 뒤 파일을 열어 인쇄할 수 있습니다.", fileLink);
+        return { mode: "download-link-ready", pageCount: result.pageCount, filename: result.filename };
+      }
+      const anchor = document.createElement("a");
+      anchor.href = downloadUrl; anchor.download = result.filename; anchor.hidden = true;
+      document.body.append(anchor);
+      try { anchor.click(); } finally { anchor.remove(); }
+      notice("PDF 다운로드를 시작했습니다. 다시 저장하거나 파일을 열려면 아래 링크를 사용하세요.", fileLink);
+      return { mode: "download-started", pageCount: result.pageCount, filename: result.filename };
+    }
+
+    async function print(snapshot, canPrint = () => true) {
+      if (!supportsNativePhotoPrint()) return save(snapshot);
+      if (kakaoGuard()) return { mode: "external-browser-required", pageCount: 0 };
+      if (nativePrintPages) return { mode: "canceled", pageCount: 0 };
+      const result = await build(snapshot);
+      const mode = await printPhotoPages(result.pages, canPrint);
+      return { mode, pageCount: result.pageCount };
+    }
+
+    global.addEventListener("pagehide", (event) => {
+      if (event.persisted) return;
+      clearDownloadNotice();
+      downloadUrls.forEach(url => URL.revokeObjectURL(url));
+      downloadUrls.clear();
+      downloadUrl = null;
+    });
+    global.HanjungPrint = Object.freeze({ save, print, build, clearDownloadNotice, normalizeSnapshot });
+  })(window);
+
+  /* 한중 사진대지 업무 */
+  (() => {
+    "use strict";
+
+    const weather = window.HanjungWeather;
+    const sharedIds = {
+      status: "syncStatus", "new-board": "newBoardButton", "board-filter": "boardSearchInput", "board-list": "boardList",
+      "journal-slots": "dayGrid", "print-preview": "printArea",
+      "print-record": "printButton", "native-print-record": "nativePrintButton",
+      "standard-open": "standardButton", "standard-panel": "standardPanel",
+    };
+    const byId = id => document.getElementById(sharedIds[id] || id);
+    const field = (form, name) => form.elements.namedItem(name);
+    const config = window.HANJUNG_CONFIG || {};
+    const cloud = config.supabaseUrl && config.supabasePublishableKey
+      ? { url: config.supabaseUrl.replace(/\/$/, ""), key: config.supabasePublishableKey }
+      : null;
+    const weatherCaptureAreas = Array.isArray(config.weatherCaptureAreas)
+      ? [...new Set(config.weatherCaptureAreas.map(normalizeWeatherCaptureArea).filter(Boolean))] : [];
+    const automaticForecastEvidence = weatherCaptureAreas.length > 0;
+    const forecastEvidenceArchiveUrl = String(config.forecastEvidenceArchiveUrl || "").trim();
+    const endpoint = config.weatherUrl || (cloud && `${cloud.url}/functions/v1/hanjung-weather`) || "";
+    const configuredForecastEvidenceFrom = String(config.forecastEvidenceFrom || "").trim();
+    const forecastEvidenceFrom = weather.parseLocal(configuredForecastEvidenceFrom + "T00:00") !== null
+      ? configuredForecastEvidenceFrom : "";
+    const forecastEvidenceCache = new Map();
+    const weatherCloudPath = cloud && typeof endpoint === "string" && endpoint.startsWith(cloud.url + "/")
+      ? endpoint.slice(cloud.url.length) : "";
+    const curingEquipmentNames = new Map([
+      ["solid-fuel", "고체연료"], ["hot-air", "열풍기"], ["floodlight", "투광등"], ["heating-wire", "열선"],
+    ]);
+    const defaultWinterSite = Object.freeze({ id: "default-sejong-cheonan-site", name: DEFAULT_PROJECT_NAME });
+    const seasonPeriodKey = "winter-season-period";
+    const defaultSeasonPeriod = Object.freeze({ from: "2026-11-30", to: "2027-02-14" });
+    const state = {
+      database: null, boards: new Map(), sites: [], captures: new Map(), active: null, recentSite: "",
+      daySlotAdmin: false, session: null, busy: new Set(), runtimeWeather: new Map(), forecastCache: new Map(),
+      tasks: Promise.resolve(), versions: new Map(), writes: new Map(), failed: new Set(), conflicts: new Set(),
+      photoUrls: new Map(), unavailablePhotoBlobs: new WeakSet(),
+      previewVisible: false, previewToken: 0, previewTimer: null, previewBuilding: false, pendingPreview: null,
+      pasteSlot: null, viewerTrigger: null, seasonPeriod: defaultSeasonPeriod,
+    };
+    const winterStoredBoardSizes = new Map();
+    const winterDayWorkspace = createDayWorkspace(byId("summaryList"), byId("journal-slots"), clearPhotoPasteSlot);
+    let heicScript;
+
+    function element(tag, text, className) {
+      const node = document.createElement(tag);
+      if (text) node.textContent = text;
+      if (className) node.className = className;
+      return node;
+    }
+
+    function report(message, error = false) {
+      const output = byId("status");
+      output.textContent = message;
+      output.dataset.error = String(error);
+    }
+
+    function newId() {
+      if (crypto.randomUUID) return crypto.randomUUID();
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      bytes[6] = (bytes[6] & 0x0f) | 0x40;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+      return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+    }
+
+    function openDatabase() {
+      return new Promise((resolve, reject) => {
+        const request = indexedDB.open("hanjung-field-boards", 1);
+        request.onupgradeneeded = () => {
+          for (const name of ["boards", "sites", "captures", "preferences"]) {
+            request.result.createObjectStore(name, { keyPath: "id" });
+          }
+        };
+        request.onerror = () => reject(request.error);
+        request.onblocked = () => reject(new Error("다른 한중 탭을 닫은 뒤 다시 열어 주세요."));
+        request.onsuccess = () => {
+          request.result.onversionchange = () => request.result.close();
+          resolve(request.result);
+        };
+      });
+    }
+
+    function readAll(store) {
+      return new Promise((resolve, reject) => {
+        const request = state.database.transaction(store).objectStore(store).getAll();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    }
+
+    function write(store, value, expectedRevision, confirmation) {
+      return new Promise((resolve, reject) => {
+        const transaction = state.database.transaction(confirmation ? [store, "captures"] : store, "readwrite");
+        const table = transaction.objectStore(store);
+        let failure;
+        transaction.oncomplete = () => resolve();
+        transaction.onabort = () => reject(failure || transaction.error || new Error("저장에 실패했습니다."));
+        const abort = error => {
+          failure = error;
+          transaction.abort();
+        };
+        const put = () => {
+          try {
+            if (confirmation && !confirmation.reuse) transaction.objectStore("captures").add(confirmation.capture);
+            table.put(value);
+          } catch (error) {
+            abort(error);
+          }
+        };
+        if (expectedRevision === undefined) {
+          put();
+          return;
+        }
+        const before = table.get(value.id);
+        before.onsuccess = () => {
+          if ((before.result?.revision || 0) !== expectedRevision) {
+            const conflict = new Error("다른 탭에서 이 대지를 변경했습니다. 내 변경본을 별도 대지로 저장할 수 있습니다.");
+            conflict.name = "BoardRevisionConflict";
+            abort(conflict);
+            return;
+          }
+          if (!confirmation?.reuse) {
+            put();
+            return;
+          }
+          const existing = transaction.objectStore("captures").get(confirmation.capture.id);
+          existing.onsuccess = () => {
+            const capture = existing.result;
+            if (!capture?.blob || capture.snapshotId !== confirmation.capture.snapshotId ||
+                capture.gridKey !== confirmation.capture.gridKey) {
+              abort(new Error("저장된 기상 캡처를 찾을 수 없습니다. 파일을 다시 첨부하세요."));
+              return;
+            }
+            put();
+          };
+        };
+      });
+    }
+
+    function queue(action) {
+      const job = state.tasks.then(action);
+      state.tasks = job.catch(() => {});
+      return job;
+    }
+
+    function current() {
+      const board = state.boards.get(state.active);
+      return board && accessible(board) ? board : null;
+    }
+
+    function workspace() {
+      if (!cloud) return "";
+      const key = state.session?.user?.app_metadata?.hanjung_workspace;
+      return typeof key === "string" && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(key) ? key : "";
+    }
+
+    function accountScope() {
+      if (!cloud) return "";
+      return workspace() ? "team:" + workspace() : state.session?.user?.id ? "user:" + state.session.user.id : "";
+    }
+
+    function accessible(record) {
+      return !record?.cloudScope || record.cloudScope === accountScope();
+    }
+
+    async function persist(board, confirmation) {
+      const queuedCopy = confirmation ? null : structuredClone(board);
+      const id = board.id;
+      state.writes.set(id, (state.writes.get(id) || 0) + 1);
+      return queue(async () => {
+        try {
+          if (confirmation && !confirmation.stillCurrent()) {
+            if (current() === board) report("확인 중인 대지나 예보가 바뀌었습니다. 다시 확인해 주세요.", true);
+            return false;
+          }
+          const changedAt = board.changedAt;
+          const copy = queuedCopy || structuredClone({ ...board, lock: confirmation.lock, changedAt: new Date().toISOString() });
+          if (confirmation || (!copy.lock && board.lock)) {
+            // A normal edit queued during confirmation must retain the committed evidence.
+            if (!confirmation) copy.lock = board.lock;
+            delete copy.pendingCapture;
+          }
+          const revision = state.versions.get(id) || 0;
+          copy.revision = revision + 1;
+          await write("boards", copy, revision, confirmation);
+          if (confirmation) {
+            board.lock = confirmation.lock;
+            delete board.pendingCapture;
+            if (board.changedAt === changedAt) board.changedAt = copy.changedAt;
+            if (!confirmation.reuse) state.captures.set(confirmation.capture.id, confirmation.capture);
+          }
+          state.versions.set(id, copy.revision);
+          state.failed.delete(id);
+          state.conflicts.delete(id);
+          const bytes = winterBoardPhotoBytes(copy);
+          if (confirmation || bytes !== (winterStoredBoardSizes.get(id) || 0)) {
+            winterStoredBoardSizes.set(id, bytes);
+            scheduleWinterStorage();
+          }
+          return true;
+        } catch (error) {
+          const conflict = error?.name === "BoardRevisionConflict";
+          if (!confirmation || conflict) state.failed.add(id);
+          if (conflict) state.conflicts.add(id);
+          report(error?.name === "QuotaExceededError"
+            ? confirmation ? "저장 공간이 부족합니다. 예보와 캡처를 보관하지 못했습니다." : "저장 공간이 부족합니다. 이 대지를 저장하지 못했습니다."
+            : error.message, true);
+          return false;
+        } finally {
+          state.writes.set(id, state.writes.get(id) - 1);
+          if (current() === board) renderSaveRetry();
+        }
+      });
+    }
+
+    function preferredSite() {
+      const configured = state.sites.filter(accessible);
+      return configured.find(site => site.id === state.recentSite) || configured[0] || defaultWinterSite;
+    }
+
+    function hasUsablePhoto(photo) {
+      const blob = photo.blob;
+      return blob instanceof Blob && blob.size > 0 && !state.unavailablePhotoBlobs.has(blob);
+    }
+
+    function hasPhotoAttachment(photo) {
+      return Boolean(photo?.blob || photo?.asset);
+    }
+
+    function photoDayCount(board) {
+      return getWinterPhotoDayCount(board?.photos || []);
+    }
+
+    const emptyPhotoSlot = Object.freeze({});
+
+    function visiblePhotoSlots(board) {
+      return Array.from({ length: photoDayCount(board) }, (_, index) => board?.photos[index] || emptyPhotoSlot);
+    }
+
+    function hasUnavailablePhoto(photo) {
+      return hasPhotoAttachment(photo) && !hasUsablePhoto(photo);
+    }
+
+    function isCompletedPhotoSlot(photo) {
+      return hasUsablePhoto(photo) || (!hasPhotoAttachment(photo) && Boolean(curingHoldLabel(photo)));
+    }
+
+    function rememberUnavailablePhoto(blob) {
+      if (state.unavailablePhotoBlobs.has(blob)) return;
+      state.unavailablePhotoBlobs.add(blob);
+      renderList();
+    }
+
+    function rememberOutputPhotoFailure(error) {
+      const blob = failedOutputPhotos.get(error) || failedOutputPhotos.get(error?.cause);
+      if (blob) rememberUnavailablePhoto(blob);
+    }
+
+    let winterListFrame = 0;
+    let winterCatalogLoading = false;
+
+    function scheduleWinterList() {
+      if (!winterListFrame) winterListFrame = window.requestAnimationFrame(renderList);
+    }
+
+    function renderList() {
+      if (winterListFrame) window.cancelAnimationFrame(winterListFrame);
+      winterListFrame = 0;
+      const target = byId("board-list");
+      const keyword = byId("board-filter").value;
+      const query = createBoardSearch(keyword);
+      const inventory = Array.from(state.boards.values()).filter(accessible);
+      const { year, season } = workspaceFolder;
+      renderWorkspaceFolders(inventory);
+      const boards = (season === "seojung" ? [] : inventory).filter(board => !year || getBoardYear(board) === year)
+        .filter(board => !query.text || matchesBoardSearch(query, board.pourDate, ...[board.part, board.site?.name, board.site?.area,
+          board.concreteSpec, curingMethodLabel(board), curingEquipmentLabel(board)].map(normalizeSearchText)))
+        .sort((a, b) => b.pourDate.localeCompare(a.pourDate) || b.changedAt.localeCompare(a.changedAt));
+      target.setAttribute("aria-busy", String(winterCatalogLoading));
+      const activeBoard = current();
+      const activeSlots = activeBoard ? visiblePhotoSlots(activeBoard) : [];
+      renderSelectedBoardOverview("한중", activeBoard, {
+        completed: activeSlots.filter(isCompletedPhotoSlot).length,
+        total: activeSlots.length,
+        dayRange: activeBoard ? describeWinterDayRange(activeSlots) : "",
+      });
+      const rows = boards.map(board => {
+        const photos = visiblePhotoSlots(board);
+        const method = winterCuringMethods.get(board.curingMethod);
+        return renderWorkspaceBoardRow({
+          id: board.id, season: "hanjung", pourDate: board.pourDate,
+          title: getPourPartInlineText(board.part, "작성 중인 대지"),
+          details: [board.site?.name, method].filter(Boolean).join(" · "),
+          method,
+          completed: photos.filter(isCompletedPhotoSlot).length, total: photos.length,
+          badges: board.recoveredFrom ? [["is-pending", "복구본"]] : [],
+          active: board.id === state.active,
+        });
+      });
+      renderWorkspaceBoardRows(rows, "hanjung", keyword, {
+        emptyText: query.text ? "검색 결과가 없습니다." : year ? "이 폴더에 사진대지가 없습니다." : PHOTO_BOARD_LIST_EMPTY_TEXT,
+        currentLoading: winterCatalogLoading,
+        showWeatherStatus: state.daySlotAdmin && canManageWinterDaySlots(),
+      });
+    }
+
+    let winterStorageTimer = null;
+
+    function scheduleWinterStorage() {
+      if (winterCatalogLoading || winterStorageTimer !== null) return;
+      winterStorageTimer = window.setTimeout(() => {
+        winterStorageTimer = null;
+        if (winterCatalogLoading) return;
+        let bytes = 0;
+        for (const board of state.boards.values()) if (accessible(board)) bytes += winterStoredBoardSizes.get(board.id) || 0;
+        for (const capture of state.captures.values()) if (accessible(capture)) bytes += capturePhotoBytes(capture);
+        updateWorkspaceStorage("hanjung", bytes);
+      }, 0);
+    }
+
+    function curingMethodLabel(board) {
+      return winterCuringMethods.get(board?.curingMethod) || "미지정";
+    }
+
+    function curingEquipmentLabel(board) {
+      if (board?.curingMethod !== "insulation" || !Array.isArray(board.curingEquipment)) return "";
+      return board.curingEquipment.map(value => curingEquipmentNames.get(value)).filter(Boolean).join("·");
+    }
+
+    function renderForm() {
+      const board = current();
+      const form = byId("board-form");
+      const site = board ? board.site : preferredSite();
+      field(form, "project").readOnly = true;
+      for (const name of ["project", "part", "pourDate"]) {
+        const input = field(form, name);
+        if (input) input.value = name === "project" ? site?.name || "" : board?.[name] || (name === "pourDate" && !board ? weather.dateKey() : "");
+      }
+      renderHeaderSiteName(field(form, "project").value);
+      const pourContextLocked = board && (board.lock || board.pouredAt);
+      for (const item of form.elements) {
+        item.disabled = !board || Boolean(pourContextLocked && (item.name === "pourDate" ||
+          item.id === "prevPourDateButton" || item.id === "nextPourDateButton"));
+        if (item.name === "curingMethod") item.checked = board?.curingMethod === item.value;
+      }
+      renderLocalForecastArea(board);
+      renderSaveRetry();
+    }
+
+    function renderSaveRetry() {
+      const board = current();
+      const retry = byId("winter-retry-save");
+      retry.hidden = !board || !state.failed.has(board.id);
+      retry.disabled = Boolean(board && state.writes.get(board.id));
+      retry.textContent = board && state.conflicts.has(board.id) ? "내 변경본 따로 저장" : "저장 다시 시도";
+    }
+
+    function readStoredRecord(store, id) {
+      return new Promise((resolve, reject) => {
+        const request = state.database.transaction(store).objectStore(store).get(id);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    }
+
+    async function recoverBoardCopy(board) {
+      if (hasPendingWork() || state.writes.get(board.id)) {
+        report("진행 중인 저장이나 사진 첨부가 끝난 뒤 변경본을 저장하세요.", true);
+        return;
+      }
+      const layout = document.querySelector(".layout");
+      const task = "board-conflict-recovery";
+      state.busy.add(task);
+      layout.inert = true;
+      report("원본을 확인하고 내 변경본을 저장하는 중입니다.");
+      let saved = false;
+      try {
+        const latest = await readStoredRecord("boards", board.id);
+        if (!latest || !accessible(latest)) throw new Error("저장된 원본을 확인할 수 없습니다. 이 탭의 변경은 화면에 남아 있습니다.");
+        const captureId = latest.lock?.captureId || latest.pendingCapture?.reuseId;
+        const capture = captureId && await readStoredRecord("captures", captureId);
+        const copy = { ...board, id: newId(), recoveredFrom: board.id, changedAt: new Date().toISOString(),
+          photos: board.photos.map(photo => ({ ...photo, id: newId() })) };
+        delete copy.cloudLink;
+        delete copy.revision;
+        if (!await persist(copy)) {
+          state.failed.delete(copy.id);
+          state.conflicts.delete(copy.id);
+          return;
+        }
+        if (capture && accessible(capture)) state.captures.set(capture.id, capture);
+        state.runtimeWeather.delete(board.id);
+        state.boards.set(board.id, latest);
+        winterStoredBoardSizes.set(board.id, winterBoardPhotoBytes(latest));
+        state.versions.set(board.id, latest.revision || 0);
+        state.failed.delete(board.id);
+        state.conflicts.delete(board.id);
+        state.boards.set(copy.id, copy);
+        scheduleWinterStorage();
+        setActive(copy.id);
+        saved = true;
+        report("내 변경본을 별도 대지로 저장했습니다.");
+      } catch (error) {
+        report(error.message || "변경본을 저장하지 못했습니다.", true);
+      } finally {
+        state.busy.delete(task);
+        layout.inert = false;
+        if (saved) {
+          field(byId("board-form"), "part").focus({ preventScroll: true });
+        } else byId("winter-retry-save").focus({ preventScroll: true });
+      }
+    }
+
+    function photoControl(label, index, action, className) {
+      const button = element("button", label, className);
+      button.type = "button";
+      button.dataset.photo = String(index);
+      button.dataset.action = action;
+      return button;
+    }
+
+    function canManageWinterDaySlots() {
+      return !cloud || state.session?.user?.app_metadata?.hanjung_admin === true;
+    }
+
+    function setWinterDaySlotAdmin(enabled) {
+      if (state.daySlotAdmin === enabled) return;
+      state.daySlotAdmin = enabled;
+      clearPhotoPasteSlot();
+      if (current()) renderPhotos();
+    }
+
+    function canRemoveWinterPhotoDay(board, index) {
+      if (!state.daySlotAdmin || !canManageWinterDaySlots() || !board ||
+          index < HANJUNG_DEFAULT_DAY_COUNT || index !== photoDayCount(board) - 1 || !board.photos[index]) return false;
+      const { addedDay, ...record } = board.photos[index];
+      return !hasWinterPhotoSlotRecord(record);
+    }
+
+    async function removeWinterPhotoDay(board, index) {
+      if (!canRemoveWinterPhotoDay(board, index)) return;
+      if (hasPendingWork() || state.writes.get(board.id) || state.failed.has(board.id)) {
+        report("진행 중이거나 실패한 저장을 확인한 뒤 일차를 삭제하세요.", true);
+        return;
+      }
+      if (!confirm(`빈 ${index + 1}일차를 삭제할까요?`)) return;
+
+      const photos = board.photos.slice();
+      if (index === photos.length - 1) photos.pop();
+      else {
+        // Hidden legacy placeholders keep their day positions and IDs.
+        const { addedDay, ...reserved } = photos[index];
+        photos[index] = reserved;
+      }
+      const replacement = { ...board, photos, changedAt: new Date().toISOString() };
+      if (photoDayCount(replacement) < index) {
+        photos[index - 1] = { ...(photos[index - 1] || newPhotoSlot()), addedDay: true };
+      }
+
+      const layout = document.querySelector(".layout");
+      const wasInert = layout.inert;
+      const token = photoOperationToken(board, index);
+      state.busy.add(token);
+      layout.inert = true;
+      let saved = false;
+      try {
+        saved = await persist(replacement);
+        if (!saved) {
+          if (!state.conflicts.has(board.id)) {
+            state.failed.delete(board.id);
+            report("일차 삭제를 저장하지 못했습니다. 기존 일차를 유지했습니다.", true);
+          }
+          renderSaveRetry();
+          return;
+        }
+        state.boards.set(board.id, replacement);
+        renderList();
+        if (current() === replacement) {
+          renderPhotos();
+          schedulePreview();
+        }
+      } finally {
+        state.busy.delete(token);
+        layout.inert = wasInert;
+        if (saved && current() === replacement) {
+          byId(`winter-photo-${index}`)?.querySelector("h3")?.focus({ preventScroll: true });
+        }
+      }
+    }
+
+    let renderedWinterBoard;
+    const renderedWinterSlots = [];
+
+    function describeWinterDayRange(photos) {
+      const basic = `기본 ${HANJUNG_DEFAULT_DAY_COUNT}일차`;
+      if (photos.length === HANJUNG_DEFAULT_DAY_COUNT) return basic;
+      const finalDay = photos.at(-1);
+      const reason = hasPhotoAttachment(finalDay) ? "사진 기록"
+        : curingHoldLabel(finalDay) ? "양생 대기 기록"
+        : finalDay.addedDay ? "추가한 일차" : "기존 일차 기록";
+      return `${basic} · ${photos.length}일차까지 표시(${reason})`;
+    }
+
+    function renderPhotos() {
+      const container = byId("journal-slots");
+      const summary = byId("summaryList");
+      const board = current();
+      const thumbFocus = summary.contains(document.activeElement);
+      if (renderedWinterBoard !== board) {
+        container.replaceChildren();
+        summary.replaceChildren();
+        renderedWinterSlots.length = 0;
+        renderedWinterBoard = board;
+      }
+      const photos = visiblePhotoSlots(board);
+      const addDay = byId("add-photo-day");
+      const dayRange = describeWinterDayRange(photos);
+      const addDayHint = board ? `${dayRange} · ${photos.length + 1}일차 추가` : dayRange;
+      addDay.disabled = !board;
+      addDay.title = addDayHint;
+      addDay.setAttribute("aria-description", addDayHint);
+      summary.setAttribute("aria-description", dayRange);
+      const slots = photos.map((_, index) => index + 1);
+      const preferred = slots.filter(day => hasUsablePhoto(photos[day - 1])).at(-1);
+      const sameScope = winterDayWorkspace.prepare(board?.id || "", slots, preferred);
+      const visibleBlobs = new Set(photos.map(photo => photo.blob));
+      for (const [blob, url] of state.photoUrls) {
+        if (visibleBlobs.has(blob)) continue;
+        URL.revokeObjectURL(url);
+        state.photoUrls.delete(blob);
+      }
+      const pourDate = board?.pourDate;
+      const method = winterCuringMethods.get(board?.curingMethod) || "양생";
+      const canDeletePhoto = state.daySlotAdmin && canManageWinterDaySlots();
+      photos.forEach((photo, index) => {
+        const hold = curingHoldLabel(photo);
+        const attached = hasPhotoAttachment(photo);
+        const usable = hasUsablePhoto(photo);
+        const canRemove = canRemoveWinterPhotoDay(board, index);
+        const appearance = [pourDate, method, hold, attached, usable, canRemove, canDeletePhoto];
+        const existing = renderedWinterSlots[index];
+        if (existing?.photo === photo && existing.blob === photo.blob &&
+            appearance.every((value, offset) => value === existing.appearance[offset])) return;
+        const card = element("article", "", "day-card");
+        card.classList.toggle("rain-hold", Boolean(hold));
+        card.id = `winter-photo-${index + 1}`;
+        card.dataset.dayCard = String(index + 1);
+        const date = pourDate ? weather.addDate(pourDate, index) : "";
+        const day = `${index + 1}일차`;
+        const jump = element("button", "", "summary-item day-thumbnail");
+        const dateText = formatCuringDayLabel(date, pourDate);
+        jump.innerHTML = renderDayThumbnailContent(day, formatCuringDayLabel(date, pourDate, true), "");
+        const media = jump.querySelector(".day-thumbnail-media");
+        const summaryStatus = jump.querySelector(".day-thumbnail-status");
+        const loadMessage = element("span", PHOTO_LOAD_ERROR_TEXT, "photo-load-message");
+        const syncPhotoStatus = () => {
+          const usable = hasUsablePhoto(photo);
+          const unavailable = attached && !usable;
+          card.classList.toggle("complete", usable);
+          card.classList.toggle("photo-unavailable", unavailable);
+          loadMessage.hidden = !unavailable;
+          jump.classList.toggle("done", usable);
+          jump.classList.toggle("rain-hold", !attached && Boolean(hold));
+          summaryStatus.textContent = unavailable ? PHOTO_UNAVAILABLE_TEXT : usable ? "" : hold || PHOTO_MISSING_TEXT;
+          if (!usable) media.querySelector("img")?.remove();
+        };
+        syncPhotoStatus();
+        const warm = photoControl("", index, "warm-hold", "rain-toggle");
+        warm.innerHTML = renderWeatherHoldIcon("warming");
+        warm.setAttribute("aria-label", `${day} 기온 상승으로 양생 대기`);
+        warm.setAttribute("aria-pressed", String(photo.warmHold === true));
+        warm.title = "기온 상승으로 양생 대기 기록";
+        warm.disabled = !board;
+        const thumbnailSlot = element("div", "", "day-thumbnail-slot");
+        thumbnailSlot.append(jump);
+        if (canRemove) {
+          const removeDay = dayThumbnailRemoveButton(day);
+          removeDay.dataset.photo = String(index);
+          removeDay.dataset.action = "remove-day";
+          thumbnailSlot.append(removeDay);
+        }
+        card.insertAdjacentHTML("beforeend", renderDayCardHeader({
+          label: day, date: dateText, weatherButtons: warm.outerHTML,
+        }));
+        const preview = element("div", "", "photo-preview");
+        if (usable) {
+          const blob = photo.blob;
+          if (!state.photoUrls.has(blob)) state.photoUrls.set(blob, URL.createObjectURL(blob));
+          const image = element("img");
+          image.alt = `${day} ${method} 사진`;
+          image.loading = "lazy";
+          image.decoding = "async";
+          const markPhotoUnavailable = () => {
+            if (!card.isConnected || current() !== board || board.photos[index] !== photo || photo.blob !== blob) return;
+            rememberUnavailablePhoto(blob);
+            syncPhotoStatus();
+          };
+          const url = state.photoUrls.get(blob);
+          image.addEventListener("error", markPhotoUnavailable, { once: true });
+          image.src = url;
+          const thumbnail = element("img", "", "day-thumbnail-img");
+          thumbnail.alt = "";
+          thumbnail.loading = "lazy";
+          thumbnail.decoding = "async";
+          thumbnail.addEventListener("error", markPhotoUnavailable, { once: true });
+          thumbnail.src = url;
+          media.append(thumbnail);
+          const open = photoControl("", index, "preview", "photo-preview-button");
+          open.title = `${day} 사진 크게 보기`;
+          open.append(image);
+          preview.append(open);
+        } else if (!attached) {
+          const empty = photoControl("", index, "paste", hold ? "empty-photo rain-hold" : "empty-photo");
+          empty.title = PHOTO_PASTE_SLOT_TITLE;
+          empty.setAttribute("aria-label", `${day} ${method} 사진 붙여넣기 대상 선택`);
+          empty.setAttribute("aria-pressed", "false");
+          empty.append(element("span", hold || PHOTO_MISSING_TEXT));
+          preview.append(empty);
+        }
+        preview.append(loadMessage);
+        card.append(preview);
+        const controls = element("div", "", "day-card-body");
+        const row = element("div", "", "upload-row");
+        controls.append(row);
+        for (const [action, label] of Object.entries(PHOTO_FILE_LABELS)) {
+          const button = photoControl("", index, action, "file-control");
+          button.setAttribute("aria-label", `${day} ${method} 사진 ${label}`);
+          button.innerHTML = renderPhotoFileLabel(action);
+          row.append(button);
+        }
+        if (attached && canDeletePhoto) {
+          const remove = photoControl("", index, "delete", "small-button danger-button");
+          remove.setAttribute("aria-label", `${day} ${method} 사진 삭제`);
+          const icon = element("span", "×", "button-icon");
+          icon.setAttribute("aria-hidden", "true");
+          remove.append(icon, element("span", "삭제"));
+          row.append(remove);
+        }
+        if (!attached && canRemove) {
+          const removeSlot = photoControl("× 삭제", index, "remove-day", "small-button danger-button");
+          removeSlot.setAttribute("aria-label", `${day} 일차칸 삭제`);
+          row.append(removeSlot);
+        }
+        card.append(controls);
+        jump.type = "button";
+        jump.dataset.winterSlot = card.id;
+        jump.dataset.summaryDay = String(index + 1);
+        jump.setAttribute("aria-controls", card.id);
+        if (existing) {
+          existing.card.replaceWith(card);
+          existing.thumbnail.replaceWith(thumbnailSlot);
+        } else {
+          container.append(card);
+          summary.append(thumbnailSlot);
+        }
+        renderedWinterSlots[index] = { photo, blob: photo.blob, appearance, card, thumbnail: thumbnailSlot };
+      });
+      for (const removed of renderedWinterSlots.splice(photos.length)) {
+        removed.card.remove();
+        removed.thumbnail.remove();
+      }
+      winterDayWorkspace.sync();
+      if (sameScope && thumbFocus) winterDayWorkspace.focusSelected();
+    }
+
+    function newPhotoSlot() {
+      return { id: newId() };
+    }
+
+    function freshSlots() {
+      return Array.from({ length: HANJUNG_DEFAULT_DAY_COUNT }, newPhotoSlot);
+    }
+
+    function usePhotoSlot(board, index) {
+      while (board.photos.length <= index) board.photos.push(newPhotoSlot());
+      const photo = board.photos[index] ??= newPhotoSlot();
+      if (index >= HANJUNG_DEFAULT_DAY_COUNT) photo.addedDay = true;
+      return photo;
+    }
+
+    function photoOperationToken(board, index) {
+      return `photo:${board.id}:${index}`;
+    }
+
+    function updateBoard(board, { photos = false, form = false, typing = false } = {}) {
+      board.changedAt = new Date().toISOString();
+      if (typing) scheduleWinterList();
+      else renderList();
+      if (state.active === board.id) {
+        if (form) renderForm();
+        if (photos) renderPhotos();
+        schedulePreview(typing ? 150 : 0);
+      }
+      return persist(board);
+    }
+
+    function setActive(id, explicit = true) {
+      state.active = id && accessible(state.boards.get(id)) ? id : null;
+      clearPhotoPasteSlot();
+      renderList();
+      renderForm();
+      renderPhotos();
+      schedulePreview();
+      if (explicit) {
+        const url = new URL(location.href);
+        url.searchParams.delete("board");
+        if (state.active) url.searchParams.set("winterBoard", state.active);
+        else url.searchParams.delete("winterBoard");
+        try { history.replaceState(null, "", url); } catch { /* Some file origins restrict URL changes. */ }
+      }
+      if (state.active) void loadAutomatically(current());
+    }
+
+    function startBoard(photos = freshSlots()) {
+      const board = {
+        id: newId(), site: structuredClone(preferredSite()), pourDate: weather.dateKey(), part: "", expectedAt: "", pouredAt: "",
+        changedAt: new Date().toISOString(), photos, cloudScope: accountScope(),
+      };
+      state.boards.set(board.id, board);
+      setActive(board.id);
+      return persist(board);
+    }
+
+    function newBoard() {
+      if (state.active && state.failed.has(state.active)) {
+        report("현재 대지의 저장이 실패했습니다. 다시 저장한 뒤 새 대지를 만드세요.", true);
+        return;
+      }
+      const draft = current();
+      if (draft && !draft.part.trim() && !draft.lock && !draft.pouredAt) {
+        field(byId("board-form"), "part").focus();
+        return;
+      }
+      void startBoard();
+      field(byId("board-form"), "part").focus();
+    }
+
+    function handleBoardInput(event) {
+      const board = current();
+      const input = event.target;
+      if (!board || !input.name || input.name === "project") return;
+      if ((board.lock || board.pouredAt) && input.name === "pourDate") return;
+      if (input.name === "forecastArea") {
+        if (event.type !== "change" || board.lock) return;
+        const area = normalizeWeatherCaptureArea(input.value);
+        if (!weatherCaptureAreas.includes(area) || board.forecastArea === area) return;
+        board.forecastArea = area;
+        void updateBoard(board, { form: true });
+        return;
+      }
+      if (input.name === "curingMethod") {
+        if (!input.checked || !winterCuringMethods.has(input.value) || board.curingMethod === input.value) return;
+        board.curingMethod = input.value;
+        void updateBoard(board, { form: true, photos: true });
+        return;
+      }
+      if (board[input.name] === input.value) return;
+      if (input.name === "pourDate" && board.pendingCapture && !board.pendingCapture.pourDate) {
+        board.pendingCapture.pourDate = board.pourDate;
+      }
+      board[input.name] = input.value;
+      if (input.name === "pourDate") state.runtimeWeather.delete(board.id);
+      void updateBoard(board, {
+        form: automaticForecastEvidence && input.name === "pourDate", photos: input.name === "pourDate",
+        typing: input.name === "part" && event.type === "input",
+      });
+      if (["pourDate", "part"].includes(input.name)) void loadAutomatically(board);
+    }
+
+    function loadImage(blob) {
+      return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(blob);
+        const image = new Image();
+        image.onload = () => { URL.revokeObjectURL(url); resolve(image); };
+        image.onerror = () => { URL.revokeObjectURL(url); reject(new Error("이 사진 형식을 열 수 없습니다.")); };
+        image.src = url;
+      });
+    }
+
+    async function imageFile(file, original) {
+      if (!(file instanceof Blob) || !file.size) throw new Error("읽을 수 있는 사진을 선택하세요.");
+      const isHeic = /hei[cf]/i.test(file.type) || /\.hei[cf]$/i.test(file.name || "");
+      if (original && !/^image\/(jpeg|png|webp)$/i.test(file.type)) {
+        throw new Error("기상청 캡처는 원본 JPG, PNG 또는 WebP로 첨부하세요.");
+      }
+      if (!isHeic && !/^image\/(jpeg|png|webp|gif|avif|bmp)$/i.test(file.type) &&
+        !(!file.type && /\.(jpe?g|png|webp|gif|avif|bmp)$/i.test(file.name || ""))) {
+        throw new Error("사진은 JPG, PNG, WebP 또는 휴대폰 이미지 형식으로 첨부하세요.");
+      }
+      if (file.size > 30 * 1024 * 1024 || (original && file.size > 15 * 1024 * 1024)) {
+        throw new Error(original ? "캡처는 15MB 이하 원본으로 첨부하세요." : "30MB 이하 사진으로 첨부하세요.");
+      }
+      let input = file;
+      if (isHeic) {
+        if (original) throw new Error("기상청 캡처는 원본 JPG, PNG 또는 WebP로 첨부하세요.");
+        if (!heicScript) {
+          heicScript = new Promise((resolve, reject) => {
+            const script = element("script");
+            script.src = "https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js";
+            script.onload = resolve;
+            script.onerror = () => reject(new Error("HEIC 변환을 열 수 없습니다. JPG로 저장해 첨부하세요."));
+            document.head.append(script);
+          }).catch(error => { heicScript = null; throw error; });
+        }
+        await heicScript;
+        const converted = await window.heic2any({ blob: file, toType: "image/jpeg", quality: 0.7 });
+        input = Array.isArray(converted) ? converted[0] : converted;
+      }
+      const image = await loadImage(input);
+      if (original) return file;
+      const ratio = Math.min(1, 1280 / image.naturalWidth, 853 / image.naturalHeight);
+      const canvas = element("canvas");
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio));
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * ratio));
+      const context = canvas.getContext("2d", { alpha: false });
+      context.fillStyle = "#fff";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      return new Promise((resolve, reject) => canvas.toBlob(blob => blob
+        ? resolve(blob) : reject(new Error("사진을 변환하지 못했습니다.")), "image/jpeg", 0.7));
+    }
+
+    async function attachPhoto(board, index, previousPhoto, file) {
+      const token = photoOperationToken(board, index);
+      if (state.busy.has(token)) return;
+      state.busy.add(token);
+      try {
+        const blob = await imageFile(file, false);
+        const currentPhoto = board.photos[index];
+        if (state.boards.get(board.id) !== board || !accessible(board) ||
+              (previousPhoto ? previousPhoto !== currentPhoto : hasWinterPhotoSlotRecord(currentPhoto))) {
+          report("대지 내용이 바뀌었습니다. 사진을 다시 선택해 주세요.", true);
+          return;
+        }
+        const photo = usePhotoSlot(board, index);
+        delete photo.asset;
+        photo.blob = blob;
+        photo.takenAt = new Date().toISOString();
+        if (await updateBoard(board, { photos: true })) report("사진을 저장했습니다.");
+      } catch (error) {
+        report(error.message, true);
+      } finally {
+        state.busy.delete(token);
+      }
+    }
+
+    async function attachFirstPhoto(index, file) {
+      const token = "photo:new-board";
+      if (state.busy.has(token)) {
+        report("첫 사진을 처리하는 중입니다. 잠시 뒤 다시 시도하세요.");
+        return;
+      }
+      state.busy.add(token);
+      try {
+        if (current()) throw new Error("대지가 바뀌었습니다. 사진을 다시 선택해 주세요.");
+        const blob = await imageFile(file, false);
+        if (current()) throw new Error("대지가 바뀌었습니다. 사진을 다시 선택해 주세요.");
+        const photos = freshSlots();
+        Object.assign(photos[index], { blob, takenAt: new Date().toISOString() });
+        if (await startBoard(photos)) report("사진을 저장했습니다.");
+      } catch (error) {
+        report(error.message, true);
+      } finally {
+        state.busy.delete(token);
+      }
+    }
+
+    function clearPhotoPasteSlot() {
+      const slot = state.pasteSlot;
+      if (slot) {
+        const { button, label, text } = slot;
+        button.classList.remove("paste-armed");
+        button.setAttribute("aria-pressed", "false");
+        label.textContent = text;
+      }
+      state.pasteSlot = null;
+    }
+
+    function photoClick(event) {
+      const button = event.target.closest("button[data-photo]");
+      if (!button) return;
+      const board = current();
+      const index = Number(button.dataset.photo);
+      const action = button.dataset.action;
+      if (!Number.isInteger(index) || index < 0 || index >= photoDayCount(board)) return;
+      if (board ? state.busy.has(photoOperationToken(board, index)) : !["take", "choose", "paste"].includes(action)) return;
+      const previousPhoto = board?.photos[index];
+      const wasArmed = state.pasteSlot?.button === button;
+      clearPhotoPasteSlot();
+      if (action === "preview") {
+        const image = button.querySelector("img");
+        openPhotoViewer(image.src, image.alt, "사진 크게 보기", button);
+        return;
+      }
+      if (action === "paste") {
+        if (wasArmed) return;
+        const label = button.querySelector("span");
+        state.pasteSlot = { board, photo: previousPhoto, index, button, label, text: label.textContent };
+        button.classList.add("paste-armed");
+        button.setAttribute("aria-pressed", "true");
+        label.textContent = "Ctrl+V로 사진 붙여넣기";
+        return;
+      }
+      if (action === "warm-hold") {
+        const photo = usePhotoSlot(board, index);
+        if (photo.warmHold === true) {
+          delete photo.warmHold;
+          delete photo.warmHoldAt;
+        } else {
+          photo.warmHold = true;
+          photo.warmHoldAt = new Date().toISOString();
+        }
+        void updateBoard(board, { photos: true });
+        byId("journal-slots").querySelector(`button[data-photo="${index}"][data-action="${action}"]`)?.focus();
+        return;
+      }
+      if (action === "remove-day") {
+        void removeWinterPhotoDay(board, index);
+        return;
+      }
+      if (action === "delete") {
+        if (!state.daySlotAdmin || !canManageWinterDaySlots() || !hasPhotoAttachment(previousPhoto)) return;
+        if (!confirm("이 일차의 사진을 삭제할까요?")) return;
+        const photo = usePhotoSlot(board, index);
+        delete photo.blob;
+        delete photo.takenAt;
+        delete photo.asset;
+        void updateBoard(board, { photos: true });
+        return;
+      }
+      if (action !== "take" && action !== "choose") return;
+      const input = element("input");
+      input.type = "file";
+      input.accept = "image/*,.heic,.heif";
+      if (action === "take") input.setAttribute("capture", "environment");
+      input.hidden = true;
+      document.body.append(input);
+      input.addEventListener("change", () => {
+        const file = input.files[0];
+        input.remove();
+        if (!file) return;
+        if (board) void attachPhoto(board, index, previousPhoto, file);
+        else void attachFirstPhoto(index, file);
+      }, { once: true });
+      input.addEventListener("cancel", () => input.remove(), { once: true });
+      input.click();
+    }
+
+    function openPhotoViewer(source, alt, label, trigger) {
+      const viewer = byId("photoViewer");
+      const image = byId("photoViewerImage");
+      viewer.setAttribute("aria-label", label);
+      image.src = source;
+      image.alt = alt;
+      state.viewerTrigger = trigger;
+      viewer.hidden = false;
+      document.body.classList.add("viewer-open");
+      byId("photoViewerClose").focus();
+    }
+
+    function closePhotoViewer() {
+      byId("photoViewer").hidden = true;
+      byId("photoViewerImage").removeAttribute("src");
+      document.body.classList.remove("viewer-open");
+      state.viewerTrigger?.focus({ preventScroll: true });
+      state.viewerTrigger = null;
+    }
+
+    function officialLink(value, fallback) {
+      try {
+        const url = new URL(value);
+        if (url.protocol === "https:" && (url.hostname === "kma.go.kr" || url.hostname.endsWith(".kma.go.kr") ||
+          url.hostname === "weather.go.kr" || url.hostname.endsWith(".weather.go.kr")) && !url.username && !url.password) return url.href;
+      } catch { /* Fall back to the official overview. */ }
+      return fallback;
+    }
+
+    function pendingForecastCapture(board) {
+      const pending = board?.pendingCapture;
+      return pending && (!pending.pourDate || pending.pourDate === board.pourDate) ? pending : null;
+    }
+
+    function selectedForecast(board) {
+      if (board.lock) return board.lock.snapshot;
+      const runtime = state.runtimeWeather.get(board.id);
+      const pending = pendingForecastCapture(board);
+      const snapshot = runtime?.snapshot || pending?.snapshot;
+      return matchesForecastPlan(snapshot, board.site, forecastPlan(board)) ? snapshot : null;
+    }
+
+    function forecastProofCoverage(board, snapshot) {
+      if (!snapshot) return null;
+      const { pourDate, expectedAt } = board;
+      const data = weather.evaluate(pourDate, expectedAt, snapshot);
+      if (expectedAt) {
+        return data.complete && data.rows.length
+          ? { pourDate, firstHour: data.rows[0].time, lastHour: data.rows.at(-1).time } : null;
+      }
+      return data.average !== null ? { pourDate, firstHour: null, lastHour: null } : null;
+    }
+
+    function lockedCapture(board) {
+      const record = state.captures.get(board?.lock?.captureId);
+      return record && accessible(record) ? record : null;
+    }
+
+    function forecastPlan(board) {
+      if (!isValidDateKey(board?.pourDate)) return null;
+      const day = weather.addDate(board.pourDate, -1);
+      return {
+        day,
+        issuedAt: weather.parseLocal(day + "T14:00"),
+        collectAt: weather.parseLocal(day + "T14:15"),
+        nextReleaseAvailableAt: weather.parseLocal(day + "T17:10"),
+      };
+    }
+
+    function matchesForecastPlan(snapshot, site, plan) {
+      return Boolean(plan && archivedForecastMatches(snapshot, site, Math.min(Date.now(), plan.nextReleaseAvailableAt - 1)) &&
+        Date.parse(snapshot.issuedAt) === plan.issuedAt &&
+        Date.parse(snapshot.fetchedAt) >= plan.collectAt);
+    }
+
+    function manualForecastConfirmed(board, pending = pendingForecastCapture(board)) {
+      const plan = forecastPlan(board);
+      const attached = Date.parse(pending?.attachedAt);
+      const verified = Date.parse(pending?.verifiedAt);
+      return Boolean(plan && pending?.blob && pending.selected === null && pending.pourDate === board.pourDate &&
+        pending.issuedAt === plan.issuedAt && attached >= plan.collectAt && verified >= attached && verified <= Date.now() &&
+        !state.failed.has(board.id));
+    }
+
+    async function weatherRequest(payload) {
+      if (!endpoint) throw new Error("기상 서버가 연결되어야 자료를 조회할 수 있습니다.");
+      const loginMessage = "공유 저장소에 로그인한 뒤 기상자료를 조회하세요.";
+      if (weatherCloudPath && !state.session?.access_token) throw new Error(loginMessage);
+      const options = {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload), signal: AbortSignal.timeout(25_000),
+      };
+      const response = weatherCloudPath
+        ? await cloudRequest(weatherCloudPath, options)
+        : await fetch(endpoint, { ...options, credentials: "omit" });
+      const json = await response.json().catch(() => null);
+      if (!response.ok) {
+        const fallback = response.status === 401
+          ? (weatherCloudPath ? loginMessage : "기상 서버 인증을 확인하세요.")
+          : response.status === 429 ? "같은 지점의 자료를 조회 중입니다. 잠시 후 다시 조회하세요."
+          : response.status === 404 ? "요청한 기간의 기상자료가 없습니다." : "기상 서버 조회에 실패했습니다.";
+        throw Object.assign(new Error(json?.message || fallback), { status: response.status });
+      }
+      return json;
+    }
+
+    function weatherRecord(board) {
+      if (!state.runtimeWeather.has(board.id)) state.runtimeWeather.set(board.id, {});
+      return state.runtimeWeather.get(board.id);
+    }
+
+    function gridForecast(site, plan) {
+      const asOf = Date.now() >= plan.nextReleaseAvailableAt
+        ? new Date(plan.nextReleaseAvailableAt - 1).toISOString() : "";
+      const key = [accountScope(), weather.gridKey(site), plan.day, asOf].join("|");
+      const previous = state.forecastCache.get(key);
+      if (previous?.request) return previous.request;
+      if (previous?.result && Date.now() - previous.received < 10 * 60_000) {
+        return Promise.resolve(previous.result);
+      }
+      const entry = { result: previous?.result, received: previous?.received, request: null };
+      entry.request = weatherRequest({ action: "forecast", gridX: site.gridX, gridY: site.gridY, ...(asOf && { asOf }) })
+        .then(result => {
+          entry.result = result;
+          entry.received = Date.now();
+          return result;
+        })
+        .finally(() => { entry.request = null; });
+      state.forecastCache.set(key, entry);
+      return entry.request;
+    }
+
+    async function fetchForecast(board) {
+      const plan = forecastPlan(board);
+      if (!plan || board.lock || Date.now() < plan.collectAt || !weather.gridKey(board.site) || !endpoint) return;
+      const runtime = weatherRecord(board);
+      if (runtime.loading) return;
+      const site = board.site;
+      const pourDate = board.pourDate;
+      runtime.loading = true;
+      runtime.requestedAt = Date.now();
+      try {
+        const result = await gridForecast(site, plan);
+        if (board.site !== site || board.pourDate !== pourDate || state.runtimeWeather.get(board.id) !== runtime) return;
+        const pending = pendingForecastCapture(board);
+        const matching = [pending?.snapshot, runtime.snapshot, result?.snapshot, ...(result?.alternates || [])]
+          .filter(snapshot => matchesForecastPlan(snapshot, site, plan));
+        runtime.snapshot = matching.find(item => forecastProofCoverage(board, item)) || matching[0] || null;
+      } catch {
+        // The scheduled retrieval can retry later. A failed request provides no evidence image.
+      } finally {
+        runtime.loading = false;
+      }
+    }
+
+    function archivedWeather(snapshot, kind) {
+      return snapshot?.persisted === true && snapshot.kind === kind && typeof snapshot.rawSha256 === "string" &&
+        /^[a-f0-9]{64}$/i.test(snapshot.rawSha256);
+    }
+
+    function archivedForecastMatches(snapshot, site, notAfter = Date.now()) {
+      return archivedWeather(snapshot, "forecast") && typeof snapshot.id === "string" && Boolean(snapshot.id.trim()) &&
+        weather.forecastMatches(snapshot, site) && Date.parse(snapshot.issuedAt) <= Date.parse(snapshot.fetchedAt) &&
+        Date.parse(snapshot.fetchedAt) <= notAfter;
+    }
+
+    async function loadAutomatically(board) {
+      if (automaticForecastEvidence) return;
+      const plan = forecastPlan(board);
+      if (!plan || !board.part?.trim() || board.recoveredFrom || board.lock ||
+          !weather.gridKey(board.site) || !endpoint || (weatherCloudPath && !state.session?.access_token)) return;
+      const now = Date.now();
+      if (now < plan.collectAt || selectedForecast(board)) return;
+      const runtime = weatherRecord(board);
+      if (!runtime.requestedAt || now - runtime.requestedAt >= 10 * 60_000) await fetchForecast(board);
+    }
+
+    function forecastImagesForOutput(board) {
+      if (board.lock) {
+        const capture = lockedCapture(board);
+        const snapshot = board.lock.snapshot;
+        const confirmed = Date.parse(board.lock.confirmedAt);
+        if (!capture?.blob || (capture.detailAsset && !capture.detailBlob)) {
+          throw new Error("보관된 기상청 예보 이미지 원본을 확인해 주세요.");
+        }
+        if (!Number.isFinite(confirmed) || confirmed > Date.now() || !archivedForecastMatches(snapshot, board.site, confirmed) ||
+            capture.snapshotId !== snapshot.id || capture.gridKey !== snapshot.gridKey ||
+            capture.coverage?.pourDate !== board.pourDate || Date.parse(capture.issuedAt) !== Date.parse(snapshot.issuedAt)) {
+          throw new Error("보관된 기상청 예보 이미지의 발표본과 타설일을 확인해 주세요.");
+        }
+        const issue = `${weather.labelTime(capture.issuedAt)} KST 발표`;
+        const images = [{ src: capture.blob, label: `일별 예보 · ${issue}` }];
+        if (capture.detailBlob) images.push({ src: capture.detailBlob, label: `시간별 예보 · ${issue}` });
+        return images;
+      }
+      const pending = pendingForecastCapture(board);
+      if (!manualForecastConfirmed(board, pending)) return [];
+      const label = (name, timestamp) => `${name} · 화면 첨부 ${weather.labelTime(timestamp)} KST`;
+      const images = [{ src: pending.blob, label: label("일별 예보", pending.attachedAt) }];
+      if (pending.detailBlob) {
+        images.push({ src: pending.detailBlob, label: label("시간별 예보", pending.detailAttachedAt || pending.attachedAt) });
+      }
+      return images;
+    }
+
+    function normalizeWeatherCaptureArea(value) {
+      return typeof value === "string" ? value.normalize("NFC").trim().replace(/\s+/g, " ") : "";
+    }
+
+    function localWeatherCaptureArea(board) {
+      const explicit = normalizeWeatherCaptureArea(board.forecastArea);
+      if (explicit) return weatherCaptureAreas.includes(explicit) ? explicit : "";
+      const site = board.site;
+      const area = normalizeWeatherCaptureArea(site?.area);
+      if (weatherCaptureAreas.includes(area)) return area;
+      if (area || site?.id !== defaultWinterSite.id) return "";
+      return weatherCaptureAreas.find(value => value.split(" ").at(-1) === "장군면") ||
+        (weatherCaptureAreas.length === 1 ? weatherCaptureAreas[0] : "");
+    }
+
+    function renderLocalForecastArea(board) {
+      const container = byId("forecastAreaField");
+      const select = byId("forecastAreaInput");
+      const stored = normalizeWeatherCaptureArea(board?.forecastArea);
+      const stale = Boolean(stored && !weatherCaptureAreas.includes(stored));
+      const available = automaticForecastEvidence && board && !board.lock &&
+        (!forecastEvidenceFrom || !board.pourDate || board.pourDate >= forecastEvidenceFrom);
+      const selectedArea = available ? localWeatherCaptureArea(board) : "";
+      const visible = Boolean(available && (weatherCaptureAreas.length > 1 || !selectedArea));
+      container.hidden = select.disabled = !visible;
+      if (!visible) return;
+      const shortNames = weatherCaptureAreas.map(area => area.split(" ").at(-1));
+      const distinct = new Set(shortNames).size === weatherCaptureAreas.length;
+      const options = weatherCaptureAreas.map((area, index) => new Option(distinct ? shortNames[index] : area, area));
+      if (!selectedArea) {
+        const placeholder = new Option("지역 선택", "");
+        placeholder.disabled = true;
+        options.unshift(placeholder);
+      }
+      select.replaceChildren(...options);
+      if (stale) select.setAttribute("aria-invalid", "true");
+      else select.removeAttribute("aria-invalid");
+      select.value = selectedArea;
+      select.title = !select.value ? "예보 지역을 선택해 주세요" : "예보 지역";
+    }
+
+    function loadLocalForecastRecord(targetDate, areaKey, slot) {
+      return new Promise(resolve => {
+        // The collector emits a classic local script because file-origin fetch is restricted.
+        // Each script gives its record to its own element, including when loads overlap.
+        const script = document.createElement("script");
+        const finish = record => {
+          window.clearTimeout(timeout);
+          script.onload = script.onerror = null;
+          script.remove();
+          resolve(record);
+        };
+        const timeout = window.setTimeout(() => finish(null), 10_000);
+        script.onload = () => finish(script.hanjungWeatherEvidence);
+        script.onerror = () => finish(null);
+        script.src = `./결과/기상증빙/${targetDate}/${areaKey}/${slot}.js`;
+        document.head.append(script);
+      });
+    }
+
+    async function loadSharedForecastRecord(targetDate, areaKey, slot) {
+      const base = new URL(forecastEvidenceArchiveUrl);
+      if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) {
+        throw new Error("공유 기상증빙 주소를 확인해 주세요.");
+      }
+      if (!base.pathname.endsWith("/")) base.pathname += "/";
+      const response = await fetch(new URL(`${targetDate}/${areaKey}/${slot}.js`, base), {
+        credentials: "omit", redirect: "error", signal: AbortSignal.timeout(4500),
+      });
+      if (response.status === 404) return null;
+      if (!response.ok || !response.body) throw new Error("공유 기상증빙을 읽지 못했습니다.");
+
+      // 공유 보관본은 로컬 파일과 형식이 같아도 실행하지 않고 데이터만 읽습니다.
+      const prefix = "document.currentScript.hanjungWeatherEvidence = ";
+      const decoder = new TextDecoder("utf-8", { fatal: true });
+      const reader = response.body.getReader();
+      const chunks = [];
+      let byteLength = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          byteLength += value.byteLength;
+          if (byteLength > 20 * 1024 * 1024 + 4096) throw new Error("기상증빙 파일 크기를 확인해 주세요.");
+          chunks.push(decoder.decode(value, { stream: true }));
+        }
+        chunks.push(decoder.decode());
+      } finally {
+        await reader.cancel().catch(() => {});
+      }
+      const contents = chunks.join("").trim();
+      const wrapped = contents.startsWith(prefix) && contents.endsWith(";");
+      const record = JSON.parse(wrapped ? contents.slice(prefix.length, -1) : contents);
+      if (!record || typeof record !== "object") throw new Error("공유 기상증빙의 형식을 확인해 주세요.");
+      return record;
+    }
+
+    async function forecastPng(record, limit = 20 * 1024 * 1024) {
+      const pngHeader = "data:image/png;base64,";
+      if (!/^[a-f0-9]{64}$/i.test(record?.imageSha256 || "") ||
+          typeof record.image !== "string" || !record.image.startsWith(pngHeader) ||
+          record.image.length > pngHeader.length + limit) {
+        throw new Error("보관한 기상청 화면 파일의 형식을 확인할 수 없습니다.");
+      }
+      const bytes = Uint8Array.from(atob(record.image.slice(pngHeader.length)), character => character.charCodeAt(0));
+      const signature = [137, 80, 78, 71, 13, 10, 26, 10];
+      if (bytes.length < 33 || !signature.every((value, index) => bytes[index] === value) ||
+          await digestHex(bytes) !== record.imageSha256.toLowerCase()) {
+        throw new Error("보관한 기상청 화면 파일의 원본을 확인할 수 없습니다.");
+      }
+      const blob = new Blob([bytes], { type: "image/png" });
+      await loadImage(blob);
+      return blob;
+    }
+
+    async function forecastEvidenceImages(record, area, targetDate, slot, slotTime) {
+      const sourceUrl = officialLink(record?.sourceUrl, "");
+      if (record?.area !== area || record.targetDate !== targetDate || record.slot !== slot ||
+          !sourceUrl || !["www.weather.go.kr", "weather.go.kr"].includes(new URL(sourceUrl).host)) {
+        throw new Error("기상청 화면 증빙의 지역·날짜·출처를 확인할 수 없습니다.");
+      }
+      const manual = slot === "manual";
+      const evidenceTime = manual ? record.attachedAt : record.capturedAt;
+      const recordedAt = Date.parse(evidenceTime);
+      const previousDay = weather.addDate(targetDate, -1);
+      const windowStart = manual ? null : weather.parseLocal(previousDay + "T" + slotTime);
+      const timestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
+      if (!timestamp.test(evidenceTime || "") ||
+          !Number.isFinite(recordedAt) || recordedAt > Date.now() ||
+          (manual ? record.schema !== 3 || record.kind !== "manual-weather-nuri-screenshots" :
+            windowStart === null || recordedAt < windowStart || recordedAt >= windowStart + 30 * 60_000)) {
+        throw new Error("기상청 화면 증빙의 수집 또는 첨부 시각을 확인할 수 없습니다.");
+      }
+      if (!manual && record.issuedAt !== undefined) {
+        const earliestIssue = weather.parseLocal(previousDay + (slot === "pm13" ? "T11:00" : "T05:00"));
+        const issuedAt = Date.parse(record.issuedAt);
+        if (!timestamp.test(record.issuedAt) || !Number.isFinite(issuedAt) || issuedAt < earliestIssue ||
+            issuedAt > recordedAt || (issuedAt - earliestIssue) % (60 * 60_000) !== 0) {
+          throw new Error("기상청 화면 증빙의 발표 시각을 확인할 수 없습니다.");
+        }
+      }
+      if (record.schema === 1) {
+        return [{ src: await forecastPng(record),
+          label: `기상청 날씨누리 · ${targetDate} 예보 · ${weather.labelTime(recordedAt)} KST 수집 · ${area}` }];
+      }
+      const rangeEnd = weather.addDate(targetDate, 6);
+      const sections = record.sections;
+      if (record.schema !== 3 || record.rangeEnd !== rangeEnd || !Array.isArray(sections) ||
+          sections.length !== 2 || sections[0]?.kind !== "range" || sections[1]?.kind !== "day" ||
+          sections[0].imageSha256 === sections[1].imageSha256) {
+        throw new Error("7일 예보와 타설일 3시간 예보의 화면 원본을 각각 확인해 주세요.");
+      }
+      return Promise.all(sections.map(async (entry) => ({
+        src: await forecastPng(entry, 10 * 1024 * 1024),
+        label: entry.kind === "range" ? "기상청 7일 예보 화면" : "기상청 타설일 3시간 예보 화면",
+        section: entry.kind, rangeEnd,
+      })));
+    }
+
+    async function loadForecastEvidence(area, targetDate) {
+      const areaKey = btoa(String.fromCharCode(...new TextEncoder().encode(area)))
+        .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+      const readers = forecastEvidenceArchiveUrl ? [loadSharedForecastRecord, loadLocalForecastRecord] : [loadLocalForecastRecord];
+      let unavailable = false;
+      let invalid = false;
+      let singleImage = null;
+      for (const [slot, slotTime] of [["pm13", "13:00"], ["am07", "07:00"]]) {
+        for (const read of readers) {
+          let record;
+          try { record = await read(targetDate, areaKey, slot); }
+          catch { unavailable = true; continue; }
+          if (record === null || record.schema === 2) continue;
+          try {
+            const images = await forecastEvidenceImages(record, area, targetDate, slot, slotTime);
+            if (images.length === 1) {
+              singleImage ??= images;
+              continue;
+            }
+            return {
+              images,
+              preferred: slot === "pm13" && (!forecastEvidenceArchiveUrl || read === loadSharedForecastRecord),
+            };
+          } catch {
+            invalid = true;
+          }
+        }
+      }
+      const attached = await loadLocalForecastRecord(targetDate, areaKey, "manual");
+      if (attached !== null) {
+        try {
+          return { images: await forecastEvidenceImages(attached, area, targetDate, "manual") };
+        } catch {
+          invalid = true;
+        }
+      }
+      if (singleImage) return { images: singleImage, error: "7일 예보와 타설일 3시간 예보 화면이 모두 필요합니다." };
+      return { images: [], error: invalid ? "보관한 기상청 화면의 지역·날짜·시각과 원본 이미지를 확인해 주세요."
+        : unavailable ? "공유 기상청 화면을 읽지 못했습니다. 보관소 연결과 이미지 파일을 확인해 주세요."
+        : "해당 현장·타설일의 기상청 화면 캡처가 없습니다." };
+    }
+
+    function forecastForOutput(board, { preview = false } = {}) {
+      const legacy = forecastImagesForOutput(board);
+      if (legacy.length || !automaticForecastEvidence) return { images: legacy };
+      const { pourDate } = board;
+      if (forecastEvidenceFrom && pourDate < forecastEvidenceFrom) {
+        return { images: [] };
+      }
+      const today = weather.dateKey();
+      const latestDate = preview ? weather.addDate(today, 1) : today;
+      if (pourDate > latestDate) {
+        return { images: [], error: preview
+          ? "타설 전날부터 기상청 예보 증빙을 미리 볼 수 있습니다."
+          : "타설일부터 전날 기상청 예보 증빙을 출력할 수 있습니다." };
+      }
+      const area = localWeatherCaptureArea(board);
+      if (!area) {
+        const stored = normalizeWeatherCaptureArea(board.forecastArea);
+        const error = stored ? "저장된 예보 지역이 수집 대상에 없습니다. 예보 지역을 다시 선택해 주세요."
+          : weatherCaptureAreas.length > 1 ? "예보 지역을 선택해 주세요."
+            : "현장 설정의 지역을 기상청 증빙 수집 지역과 동일하게 입력해 주세요.";
+        return { images: [], error };
+      }
+      // 전날 미리 본 오전 예보가 다음 날 PDF의 오후 보관본 조회를 막지 않게 한다.
+      if (pourDate > today) return loadForecastEvidence(area, pourDate);
+      const key = JSON.stringify([area, pourDate]);
+      if (!forecastEvidenceCache.has(key)) {
+        const request = loadForecastEvidence(area, pourDate).then(result => {
+          // Only keep the preferred afternoon record after resolving a request.
+          if (!result.preferred && forecastEvidenceCache.get(key) === request) forecastEvidenceCache.delete(key);
+          return result;
+        });
+        forecastEvidenceCache.set(key, request);
+        if (forecastEvidenceCache.size > 24) forecastEvidenceCache.delete(forecastEvidenceCache.keys().next().value);
+      }
+      return forecastEvidenceCache.get(key);
+    }
+
+    function outputData(board, forecast) {
+      const photos = visiblePhotoSlots(board);
+      const missingSharedPhoto = photos.findIndex(photo => photo.asset && !photo.blob);
+      if (missingSharedPhoto >= 0) throw new Error(`${missingSharedPhoto + 1}일차 ${PHOTO_UNAVAILABLE_TEXT}`);
+      const reasons = [];
+      if (board.recoveredFrom) reasons.push("다른 탭과 저장이 겹쳤을 때 보관한 변경본입니다. 원본 대지와 대조하세요.");
+      if (forecast.error) reasons.push(forecast.error);
+      const missingDays = photos.flatMap((photo, index) => photo.blob?.size || curingHoldLabel(photo) ? [] : [index + 1]);
+      if (!board.photos.length) reasons.push("양생사진 등록이 필요합니다.");
+      else if (missingDays.length) reasons.push(`양생사진 또는 대기 기록 누락 · ${missingDays.slice(0, 8).join(", ")}일차${missingDays.length > 8 ? ` 외 ${missingDays.length - 8}일` : ""}`);
+      return {
+        projectName: board.site?.name, pourPart: board.part.trim(), pourDate: board.pourDate,
+        showPourDate: printPourDateVisible,
+        curingMethod: winterCuringMethods.get(board.curingMethod) || "",
+        photos: photos.map((photo, index) => ({
+          day: index + 1, src: photo.blob, takenAt: photo.takenAt, snow: photo.snow, warmHold: photo.warmHold,
+        })),
+        forecastImages: forecast.images,
+        review: { status: reasons.length ? "review" : "ready", reasons },
+      };
+    }
+
+    function schedulePreview(delay = 0) {
+      window.HanjungPrint?.clearDownloadNotice?.();
+      const token = ++state.previewToken;
+      window.clearTimeout(state.previewTimer);
+      state.previewTimer = null;
+      const area = byId("print-preview");
+      const board = current();
+      const available = board?.part?.trim() && board.site?.name && weather.parseLocal(board.pourDate + "T00:00") !== null;
+      state.pendingPreview = available ? { board, token, readyAt: performance.now() + delay } : null;
+      if (!available || state.previewBoard !== board || previewHeaders.get(area)?.date !== board.pourDate ||
+          !area.querySelector(".print-preview-page")) {
+        const message = available ? "출력 미리보기를 준비하는 중입니다."
+          : board ? "현장, 타설부위, 타설일을 입력하면 미리보기를 볼 수 있습니다." : PHOTO_PREVIEW_EMPTY_TEXT;
+        setWorkspacePreviewMessage(area, message);
+      }
+      area.toggleAttribute("aria-busy", Boolean(available));
+      renderVisiblePreview();
+    }
+
+    function renderVisiblePreview() {
+      if (!state.previewVisible || !state.pendingPreview || state.previewTimer !== null || state.previewBuilding) return;
+      const delay = Math.max(0, state.pendingPreview.readyAt - performance.now());
+      state.previewTimer = window.setTimeout(async () => {
+        state.previewTimer = null;
+        if (!state.previewVisible || !state.pendingPreview) return;
+        const { board, token } = state.pendingPreview;
+        state.pendingPreview = null;
+        const area = byId("print-preview");
+        let building = false;
+        try {
+          const proof = forecastForOutput(board, { preview: true });
+          const forecast = proof instanceof Promise ? await proof : proof;
+          if (state.previewToken !== token || current() !== board) return;
+          const snapshot = outputData(board, forecast);
+          state.previewBuilding = building = true;
+          const result = await window.HanjungPrint.build({ ...snapshot, showPourDate: false });
+          if (state.previewToken !== token || current() !== board) return;
+          renderWorkspacePreviewPages(area, result.pages, snapshot, forecast.images.length > 0);
+          state.previewBoard = board;
+        } catch (error) {
+          if (state.previewToken !== token || current() !== board) return;
+          rememberOutputPhotoFailure(error);
+          setWorkspacePreviewMessage(area, error.message);
+        } finally {
+          if (state.previewToken === token) area.removeAttribute("aria-busy");
+          if (building) state.previewBuilding = false;
+          renderVisiblePreview();
+        }
+      }, delay);
+    }
+
+    function observePreview() {
+      const section = byId("print-preview").closest(".preview-section");
+      observeWorkspacePreview(section, (visible) => {
+        if (state.previewVisible === visible) return;
+        state.previewVisible = visible;
+        if (visible) renderVisiblePreview();
+        else {
+          window.clearTimeout(state.previewTimer);
+          state.previewTimer = null;
+        }
+      });
+    }
+
+    async function output(kind) {
+      if (state.busy.has("output")) return;
+      window.HanjungPrint?.clearDownloadNotice();
+      const board = current();
+      if (!board?.part?.trim() || !board.site?.name || weather.parseLocal(board.pourDate + "T00:00") === null) {
+        report("현장, 타설부위, 타설일을 입력한 뒤 출력하세요.", true);
+        return;
+      }
+      if (state.writes.get(board.id) || state.failed.has(board.id) ||
+          visiblePhotoSlots(board).some((_, index) => state.busy.has(photoOperationToken(board, index)))) {
+        report("대지와 사진 저장이 끝난 뒤 출력하세요. 저장 오류가 있으면 다시 저장하세요.", true);
+        return;
+      }
+      const unavailablePhoto = board.photos.findIndex(hasUnavailablePhoto);
+      if (unavailablePhoto >= 0) {
+        report(`${unavailablePhoto + 1}일차 ${PHOTO_UNAVAILABLE_TEXT}`, true);
+        return;
+      }
+      state.busy.add("output");
+      try {
+        const token = state.previewToken;
+        const proof = forecastForOutput(board);
+        const forecast = proof instanceof Promise ? await proof : proof;
+        if (current() !== board || state.previewToken !== token) return;
+        if (forecast.error && forecastEvidenceFrom) throw new Error(forecast.error);
+        if (state.writes.get(board.id) || state.failed.has(board.id) ||
+            visiblePhotoSlots(board).some((_, index) => state.busy.has(photoOperationToken(board, index)))) {
+          throw new Error("대지와 사진 저장이 끝난 뒤 출력하세요.");
+        }
+        const snapshot = outputData(board, forecast);
+        if (!window.HanjungPrint?.[kind]) throw new Error("출력 도구를 불러오지 못했습니다. 화면을 다시 열어 주세요.");
+        const textConfirmation = confirmPrintText(snapshot, kind);
+        if (textConfirmation && !await textConfirmation) return;
+        if (current() !== board || state.previewToken !== token) return;
+        report("");
+        const result = await window.HanjungPrint[kind](snapshot, () => current() === board && state.previewToken === token);
+        if (result?.mode === "unavailable") showToast("브라우저에서 인쇄 창을 열지 못했습니다. PDF로 저장해 인쇄해 주세요.");
+      } catch (error) {
+        rememberOutputPhotoFailure(error);
+        report(error.message || "출력 생성에 실패했습니다.", true);
+      } finally {
+        state.busy.delete("output");
+      }
+    }
+
+    function bindOutput() {
+      bindPrintPourDateToggle(byId("print-preview"));
+      const save = byId("print-record");
+      const print = byId("native-print-record");
+      save.disabled = print.disabled = false;
+      save.addEventListener("click", () => void output("save"));
+      print.addEventListener("click", () => void output("print"));
+      window.addEventListener("beforeprint", () => document.body.classList.toggle("print-blocked",
+        !nativePrintPages || !document.body.classList.contains("native-printing")));
+      window.addEventListener("afterprint", () => document.body.classList.remove("print-blocked"));
+    }
+
+    function renderSeasonPeriod() {
+      for (const [limit, date] of [["start", state.seasonPeriod.from], ["end", state.seasonPeriod.to]]) {
+        const time = byId(`winter-season-${limit}`);
+        time.dateTime = date;
+        time.textContent = formatKstDateLabel(date);
+      }
+    }
+
+    function bindSeasonPeriod() {
+      const open = byId("winter-season-open");
+      const dialog = byId("winter-season-dialog");
+      const form = byId("winter-season-form");
+      const status = byId("winter-season-status");
+      const endpoints = { from: byId("winter-season-from"), to: byId("winter-season-to") };
+      const year = byId("winter-calendar-year");
+      const month = byId("winter-calendar-month");
+      const days = byId("winter-calendar-days");
+      const save = byId("winter-season-save");
+      const daySteps = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
+      let draft, endpoint, cursor;
+      let saving = false;
+
+      function monthDay(key, day = 1) {
+        const last = new Date(key + "-01T12:00:00+09:00");
+        last.setUTCMonth(last.getUTCMonth() + 1, 0);
+        return `${key}-${String(Math.min(day, last.getUTCDate())).padStart(2, "0")}`;
+      }
+
+      function shiftedMonth(offset) {
+        const date = new Date(cursor.slice(0, 7) + "-01T12:00:00+09:00");
+        date.setUTCMonth(date.getUTCMonth() + offset);
+        const key = date.toISOString().slice(0, 7);
+        return monthDay(key, Number(cursor.slice(-2)));
+      }
+
+      function renderCalendar(focus = false) {
+        const key = cursor.slice(0, 7);
+        const currentYear = Number(key.slice(0, 4));
+        const firstWeekday = new Date(key + "-01T12:00:00+09:00").getUTCDay();
+        const lastDay = Number(monthDay(key, 31).slice(-2));
+        const today = weather.dateKey();
+        year.replaceChildren();
+        for (let value = Math.max(0, currentYear - 5); value <= Math.min(9999, currentYear + 5); value += 1) {
+          year.add(new Option(`${value}년`, String(value).padStart(4, "0")));
+        }
+        year.value = key.slice(0, 4);
+        month.value = key.slice(5);
+        for (const [name, control] of Object.entries(endpoints)) {
+          const time = control.querySelector("time");
+          time.dateTime = draft[name];
+          time.textContent = formatKstDateLabel(draft[name]);
+          control.setAttribute("aria-pressed", String(name === endpoint));
+        }
+        days.replaceChildren();
+        for (let count = -firstWeekday; count < lastDay; count += 7) {
+          const row = element("tr");
+          for (let step = 1; step <= 7; step += 1) {
+            const day = count + step;
+            const cell = element("td");
+            row.append(cell);
+            if (day < 1 || day > lastDay) continue;
+            const date = `${key}-${String(day).padStart(2, "0")}`;
+            const button = element("button", String(day));
+            button.type = "button";
+            button.dataset.date = date;
+            const bounds = date === draft.from && date === draft.to ? "시작일 및 종료일"
+              : date === draft.from ? "시작일" : date === draft.to ? "종료일" : "";
+            button.setAttribute("aria-label", [formatKstDateLabel(date), bounds].filter(Boolean).join(" "));
+            button.tabIndex = date === cursor ? 0 : -1;
+            if (date === today) button.setAttribute("aria-current", "date");
+            cell.setAttribute("aria-selected", String(date === draft[endpoint]));
+            if (date >= draft.from && date <= draft.to) cell.classList.add("winter-calendar-range");
+            if (bounds) cell.classList.add("winter-calendar-boundary");
+            cell.append(button);
+          }
+          days.append(row);
+        }
+        const range = normalizeBoardPeriodRange(draft.from, draft.to);
+        status.textContent = range.message;
+        save.disabled = saving || !range.valid;
+        if (focus) days.querySelector('[tabindex="0"]')?.focus();
+      }
+
+      function moveTo(date, focus = false) {
+        if (!isValidDateKey(date)) return;
+        cursor = date;
+        renderCalendar(focus);
+      }
+
+      month.replaceChildren(...Array.from({ length: 12 }, (_, index) =>
+        new Option(`${index + 1}월`, String(index + 1).padStart(2, "0"))));
+      for (const [name, control] of Object.entries(endpoints)) {
+        control.addEventListener("click", () => {
+          endpoint = name;
+          moveTo(draft[name], true);
+        });
+      }
+      function chooseMonth() { moveTo(monthDay(`${year.value}-${month.value}`, Number(cursor.slice(-2)))); }
+      year.addEventListener("change", chooseMonth);
+      month.addEventListener("change", chooseMonth);
+      byId("winter-calendar-prev").addEventListener("click", () => moveTo(shiftedMonth(-1)));
+      byId("winter-calendar-next").addEventListener("click", () => moveTo(shiftedMonth(1)));
+      days.addEventListener("click", event => {
+        const button = event.target.closest("[data-date]");
+        if (!button) return;
+        draft[endpoint] = button.dataset.date;
+        moveTo(button.dataset.date, true);
+      });
+      days.addEventListener("keydown", event => {
+        const button = event.target.closest("[data-date]");
+        if (!button) return;
+        let date;
+        if (Object.hasOwn(daySteps, event.key)) date = weather.addDate(button.dataset.date, daySteps[event.key]);
+        else if (event.key === "PageUp" || event.key === "PageDown") {
+          date = shiftedMonth((event.key === "PageUp" ? -1 : 1) * (event.shiftKey ? 12 : 1));
+        } else if (event.key === "Home" || event.key === "End") {
+          const weekday = new Date(button.dataset.date + "T12:00:00+09:00").getUTCDay();
+          date = weather.addDate(button.dataset.date, (event.key === "End" ? 6 : 0) - weekday);
+        } else return;
+        event.preventDefault();
+        moveTo(date, true);
+      });
+      open.addEventListener("click", () => {
+        draft = { from: state.seasonPeriod.from, to: state.seasonPeriod.to };
+        endpoint = "from";
+        cursor = draft.from;
+        renderCalendar();
+        dialog.showModal();
+        days.querySelector('[tabindex="0"]')?.focus();
+      });
+      byId("winter-season-cancel").addEventListener("click", () => dialog.close());
+      dialog.addEventListener("cancel", event => { if (saving) event.preventDefault(); });
+      dialog.addEventListener("keydown", event => {
+        if (event.key === "Tab") trapDialogFocus(dialog, event);
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "p") event.preventDefault();
+      });
+      form.addEventListener("submit", async event => {
+        event.preventDefault();
+        if (saving) return;
+        const range = normalizeBoardPeriodRange(draft.from, draft.to);
+        if (!range.valid) return;
+        const value = { from: range.from, to: range.to };
+        saving = true;
+        state.busy.add(seasonPeriodKey);
+        Array.from(form.elements).forEach(control => { control.disabled = true; });
+        try {
+          await queue(() => write("preferences", { id: seasonPeriodKey, value }));
+          state.seasonPeriod = value;
+          renderSeasonPeriod();
+          dialog.close();
+        } catch {
+          status.textContent = "적용기간을 저장하지 못했습니다. 다시 시도해 주세요.";
+        } finally {
+          saving = false;
+          state.busy.delete(seasonPeriodKey);
+          Array.from(form.elements).forEach(control => { control.disabled = false; });
+        }
+      });
+      renderSeasonPeriod();
+      open.disabled = false;
+    }
+
+    function bind() {
+      const on = (id, type, handler) => byId(id)?.addEventListener(type, handler);
+      bindSeasonPeriod();
+      const search = event => {
+        if (event.isComposing) return;
+        const input = event.currentTarget;
+        if (isAdminCode(input.value)) {
+          input.value = "";
+          if (canManageWinterDaySlots()) {
+            setWinterDaySlotAdmin(!state.daySlotAdmin);
+            report(state.daySlotAdmin ? "관리자 모드를 켰습니다." : "관리자 모드를 껐습니다.");
+          } else report("관리자 권한을 확인하세요.", true);
+          renderList();
+        } else {
+          scheduleWinterList();
+        }
+      };
+      on("board-filter", "input", search);
+      on("board-filter", "compositionend", search);
+      on("searchButton", "click", () => {
+        const bar = byId("boardSearchBar");
+        const input = byId("board-filter");
+        bar.hidden = !bar.hidden;
+        byId("searchButton").setAttribute("aria-expanded", String(!bar.hidden));
+        byId("searchButton").classList.toggle("active", !bar.hidden);
+        if (!bar.hidden) {
+          input.focus();
+          input.select();
+        } else if (input.value) {
+          input.value = "";
+          renderList();
+        }
+      });
+      on("clearSearchButton", "click", () => {
+        byId("board-filter").value = "";
+        renderList();
+        byId("board-filter").focus();
+      });
+      on("board-list", "click", event => {
+        const id = event.target.closest("button[data-board-code]")?.dataset.boardCode;
+        if (!id || id === state.active) return;
+        if (startupImportCommit === id) return report("이 대지의 공유 변경사항을 반영하는 중입니다.");
+        if (state.active && state.failed.has(state.active)) return report("현재 대지를 다시 저장한 뒤 이동하세요.", true);
+        setActive(id);
+      });
+      on("board-form", "input", handleBoardInput);
+      on("board-form", "change", handleBoardInput);
+      on("winter-curing-method", "change", handleBoardInput);
+      const dateInput = field(byId("board-form"), "pourDate");
+      for (const [id, offset] of [["prevPourDateButton", -1], ["nextPourDateButton", 1]]) {
+        on(id, "click", () => {
+          dateInput.value = weather.addDate(dateInput.value, offset) || weather.dateKey();
+          dateInput.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+      }
+      on("pourPartLineBreakButton", "click", () => {
+        const part = field(byId("board-form"), "part");
+        part.setRangeText("\n", part.selectionStart, part.selectionEnd, "end");
+        part.dispatchEvent(new Event("input", { bubbles: true }));
+        part.focus();
+      });
+      on("board-form", "submit", event => event.preventDefault());
+      on("forecastAreaInput", "change", handleBoardInput);
+      on("winter-retry-save", "click", async () => {
+        const board = current();
+        if (!board) return;
+        if (state.conflicts.has(board.id)) {
+          await recoverBoardCopy(board);
+          return;
+        }
+        byId("winter-retry-save").disabled = true;
+        if (await updateBoard(board)) {
+          report("대지를 저장했습니다.");
+          void loadAutomatically(board);
+        }
+      });
+      on("journal-slots", "click", photoClick);
+      on("summaryList", "click", photoClick);
+      winterDayWorkspace.bind();
+      on("journal-slots", "keydown", event => {
+        if (event.key === "Escape") clearPhotoPasteSlot();
+      });
+      on("photoViewerClose", "click", closePhotoViewer);
+      on("photoViewer", "click", event => { if (event.target === event.currentTarget) closePhotoViewer(); });
+      document.addEventListener("paste", event => {
+        const slot = state.pasteSlot;
+        if (!slot || event.defaultPrevented) return;
+        if (!slot.button.isConnected || slot.board !== current() || slot.photo?.blob ||
+            document.querySelector("dialog[open]") || !byId("photoViewer").hidden) {
+          clearPhotoPasteSlot();
+          return;
+        }
+        if (event.target?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable=false])")) return;
+        const file = Array.from(event.clipboardData?.files || []).find(item => item.type.startsWith("image/"));
+        if (!file) return;
+        event.preventDefault();
+        clearPhotoPasteSlot();
+        if (slot.board) void attachPhoto(slot.board, slot.index, slot.photo, file);
+        else void attachFirstPhoto(slot.index, file);
+      });
+      on("add-photo-day", "click", () => {
+        const board = current();
+        if (!board) return;
+        const index = photoDayCount(board);
+        usePhotoSlot(board, index);
+        void updateBoard(board, { photos: true });
+        winterDayWorkspace.select(index + 1);
+        const heading = byId(`winter-photo-${index + 1}`)?.querySelector("h3");
+        heading?.scrollIntoView({ block: "nearest", inline: "nearest" });
+        heading?.focus({ preventScroll: true });
+      });
+      bindOutput();
+      on("standard-open", "click", toggleStandardPanel);
+      bindStandardDocumentViewer();
+      on("standard-panel", "click", event => {
+        const trigger = event.target.closest("[data-shortcut-guide]");
+        if (trigger) {
+          openPhotoViewer("./assets/mobile-home-shortcut-guide.jpg?v=20260728-1",
+            "브라우저와 크롬에서 바탕화면 바로가기를 생성하는 방법", "휴대폰 바탕화면 바로가기 생성 안내", trigger);
+          return;
+        }
+        const button = event.target.closest("[data-standard-doc]");
+        if (button) openStandardDocumentViewer(button.dataset.standardDoc);
+      });
+      document.addEventListener("keydown", event => {
+        if (!byId("photoViewer").hidden && (event.key === "Escape" || event.key === "Tab")) {
+          event.preventDefault();
+          if (event.key === "Escape") closePhotoViewer();
+          else byId("photoViewerClose").focus();
+          return;
+        }
+        handleStandardDocumentKeydown(event);
+        if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "p") return;
+        event.preventDefault();
+        if (!event.repeat && !isViewerOpen()) void output("print");
+      });
+      window.addEventListener("beforeunload", event => {
+        if (!state.failed.size && !Array.from(state.writes.values()).some(Boolean) &&
+            !hasNavigationWork()) return;
+        event.preventDefault();
+        event.returnValue = true;
+      });
+      const checkForecastPlans = () => {
+        if (document.hidden) return;
+        const now = Date.now();
+        for (const board of state.boards.values()) {
+          const plan = forecastPlan(board);
+          if (accessible(board) && plan && now >= plan.collectAt && now < plan.nextReleaseAvailableAt) {
+            void loadAutomatically(board);
+          }
+        }
+      };
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) return;
+        checkForecastPlans();
+        void loadAutomatically(current());
+      });
+      window.setInterval(checkForecastPlans, 30_000);
+    }
+
+    function hasPendingWork() {
+      return state.busy.size > 0;
+    }
+
+    let startupCloudRefresh = false;
+    let startupImportCommit = null;
+    function hasNavigationWork() {
+      return [...state.busy].some(task => task !== "cloud" || !startupCloudRefresh);
+    }
+
+    async function navigateFromWinter(control, navigate) {
+      if (isSeasonNavigationPending) return;
+      if (hasNavigationWork()) return report("현재 저장·출력 작업이 끝난 뒤 이동해 주세요.");
+      isSeasonNavigationPending = true;
+      control.setAttribute("aria-busy", "true");
+      const active = state.active;
+      try {
+        await state.tasks;
+        if (state.active !== active) return;
+        if (hasNavigationWork() || state.failed.size || Array.from(state.writes.values()).some(Boolean)) {
+          return report("저장 상태를 확인한 뒤 이동해 주세요.", true);
+        }
+        navigate();
+      } catch {
+        report("저장 상태를 확인하지 못해 이동을 중단했습니다.", true);
+      } finally {
+        isSeasonNavigationPending = false;
+        control.removeAttribute("aria-busy");
+      }
+    }
+
+    async function initialize() {
+      restoreWorkspaceListView("hanjung");
+      const sharedSummerInventory = canUseCloud() ? prepareWorkspaceInventory("hanjung") : null;
+      const deepLink = winterBoardParameter();
+      let enabled = false;
+      const enableWorkspace = () => {
+        if (enabled) return;
+        enabled = true;
+        elements.mainLayout.inert = false;
+        if (state.database && takeWorkspaceNewBoardRequest("hanjung")) newBoard();
+      };
+      try {
+        state.database = await openDatabase();
+        const [sites, preferences, linkedBoard] = await Promise.all([
+          readAll("sites"), readAll("preferences"), !cloud && deepLink ? readStoredRecord("boards", deepLink) : null,
+          cloud ? loadWinterCatalog() : null,
+        ]);
+        // A device-only link can be opened independently of the rest of the archive.
+        // Keep the complete inventory on the shared startup path for its scope and revision checks.
+        winterCatalogLoading = !cloud && (!deepLink || Boolean(linkedBoard && !linkedBoard.cloudScope));
+        if (winterCatalogLoading && linkedBoard) {
+          rememberStoredWinterBoard(linkedBoard);
+          const captureId = linkedBoard.lock?.captureId;
+          if (captureId) {
+            const capture = await readStoredRecord("captures", captureId);
+            if (capture) state.captures.set(capture.id, capture);
+          }
+        } else if (!winterCatalogLoading && !cloud) {
+          await loadWinterCatalog();
+        }
+        state.sites = sites.sort((a, b) => a.name.localeCompare(b.name, "ko"));
+        state.recentSite = preferences.find(item => item.id === "site")?.value || "";
+        const storedPeriod = preferences.find(item => item.id === seasonPeriodKey)?.value;
+        const period = normalizeBoardPeriodRange(storedPeriod?.from, storedPeriod?.to);
+        if (period.valid && period.from && period.to) state.seasonPeriod = period;
+        bind();
+        // Leave the synchronous scan of local summer records until this editor has been set up.
+        const initialInventory = sharedSummerInventory ?? new Promise(resolve => {
+          window.setTimeout(() => resolve(prepareWorkspaceInventory("hanjung")), 0);
+        });
+        bindWorkspaceLibrary("hanjung", renderList, newBoard, navigateFromWinter, initialInventory);
+        observePreview();
+        const cloudReady = initializeCloud(enableWorkspace);
+        scheduleWinterStorage();
+        const cachedBoard = state.boards.get(deepLink);
+        const expiresAt = state.session?.expires_at;
+        const currentSession = Number.isFinite(expiresAt) && expiresAt > Date.now() / 1000;
+        setActive(cachedBoard && (!cachedBoard.cloudScope || currentSession) ? deepLink : null, false);
+        if (!deepLink || current()) report("");
+        if (!deepLink || (cachedBoard && !cachedBoard.cloudScope)) enableWorkspace();
+        if (winterCatalogLoading) {
+          try {
+            await loadWinterCatalog();
+          } finally {
+            winterCatalogLoading = false;
+            renderList();
+          }
+          scheduleWinterStorage();
+        }
+        await cloudReady;
+        if (deepLink && !current()) report("이 기기에 해당 한중 대지가 없습니다.", true);
+      } catch (error) {
+        winterCatalogLoading = false;
+        if (workspaceStorageBytes.hanjung === undefined) updateWorkspaceStorage("hanjung", null);
+        report(error.message || "기기에서 한중 대지 목록을 읽지 못했습니다.", true);
+      } finally {
+        enableWorkspace();
+      }
+      if (location.hash === "#cloud-panel" && !byId("cloud-panel").hidden) byId("cloud-panel").scrollIntoView({ block: "nearest" });
+    }
+
+    function rememberStoredWinterBoard(board) {
+      if (state.boards.has(board.id)) return;
+      state.boards.set(board.id, board);
+      winterStoredBoardSizes.set(board.id, winterBoardPhotoBytes(board));
+      state.versions.set(board.id, board.revision || 0);
+    }
+
+    async function loadWinterCatalog() {
+      const [boards, captures] = await Promise.all([readAll("boards"), readAll("captures")]);
+      for (const board of boards) rememberStoredWinterBoard(board);
+      for (const capture of captures) if (!state.captures.has(capture.id)) state.captures.set(capture.id, capture);
+    }
+
+    function winterBoardParameter() {
+      const query = new URL(location.href).searchParams;
+      return query.get("winterBoard") || query.get("board");
+    }
+
+    const cloudSessionKey = "hanjung-cloud-session";
+    const cloudLinks = new Map();
+
+    function rememberSession(session) {
+      const previousScope = accountScope();
+      const previousUser = state.session?.user?.id;
+      state.session = session;
+      const proofContextChanged = accountScope() !== previousScope || state.session?.user?.id !== previousUser;
+      if (proofContextChanged) forecastEvidenceCache.clear();
+      if (proofContextChanged || !canManageWinterDaySlots()) setWinterDaySlotAdmin(false);
+      try {
+        if (session) sessionStorage.setItem(cloudSessionKey, JSON.stringify(session));
+        else sessionStorage.removeItem(cloudSessionKey);
+      } catch { /* Session can remain limited to the open tab. */ }
+      if (state.active && !current()) setActive(null, false);
+      scheduleWinterStorage();
+      renderList();
+      renderForm();
+      if (automaticForecastEvidence && proofContextChanged && current()) schedulePreview();
+    }
+
+    async function cloudRequest(path, options = {}, retry = true) {
+      const headers = new Headers(options.headers);
+      headers.set("apikey", cloud.key);
+      if (state.session?.access_token) headers.set("Authorization", `Bearer ${state.session.access_token}`);
+      if (options.body && !(options.body instanceof Blob)) headers.set("Content-Type", "application/json");
+      const response = await fetch(cloud.url + path, { ...options, headers, signal: AbortSignal.timeout(35_000) });
+      if (response.status === 401 && retry && state.session?.refresh_token && !path.startsWith("/auth/v1/token")) {
+        if (await refreshSession()) return cloudRequest(path, options, false);
+      }
+      return response;
+    }
+
+    let refreshingSession;
+    function refreshSession() {
+      if (refreshingSession) return refreshingSession;
+      const session = state.session;
+      if (!session?.refresh_token) return Promise.resolve(false);
+      refreshingSession = (async () => {
+        const response = await cloudRequest("/auth/v1/token?grant_type=refresh_token",
+          { method: "POST", body: JSON.stringify({ refresh_token: session.refresh_token }) }, false);
+        if (state.session !== session) return false;
+        if (!response.ok) {
+          rememberSession(null);
+          renderCloud("로그인이 만료됐습니다. 다시 로그인하세요.");
+          return false;
+        }
+        const renewed = await response.json();
+        if (state.session !== session) return false;
+        rememberSession(renewed);
+        renderCloud();
+        return true;
+      })().finally(() => { refreshingSession = null; });
+      return refreshingSession;
+    }
+
+    async function requiredResponse(response) {
+      if (!response.ok) {
+        if (response.status === 403) throw new Error("공유 자료에 접근할 권한이 없습니다.");
+        if (response.status === 404) throw new Error("공유 저장소를 확인할 수 없습니다.");
+        throw new Error(`공유 저장소 요청에 실패했습니다. (${response.status})`);
+      }
+      return response;
+    }
+
+    function renderCloud(message) {
+      if (!cloud) return;
+      const session = state.session;
+      const signIn = byId("cloud-signin");
+      if (signIn) signIn.hidden = Boolean(session);
+      byId("cloud-signout").hidden = !session;
+      for (const id of ["cloud-save", "cloud-reload"]) {
+        if (byId(id)) byId(id).hidden = !session;
+      }
+      byId("cloud-status").textContent = message || (session ? "" : "로그인하면 공유 저장소를 사용할 수 있습니다.");
+    }
+
+    function safeSegment(value) {
+      if (!/^[a-f0-9-]{36}$/i.test(value || "")) throw new Error("공유 자료의 식별자가 올바르지 않습니다.");
+      return value;
+    }
+
+    function digestHex(buffer) {
+      return crypto.subtle.digest("SHA-256", buffer).then(hash =>
+        Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join(""));
+    }
+
+    async function openCloudBoard(id) {
+      const response = await requiredResponse(await cloudRequest(`/rest/v1/hanjung_boards?id=eq.${id}&select=id,revision,payload`));
+      const [found] = await response.json();
+      if (found) return found;
+      const created = await cloudRequest("/rest/v1/hanjung_boards", {
+        method: "POST", headers: { Prefer: "return=representation" },
+        body: JSON.stringify({ id, payload: { schema: 1, draft: true } }),
+      });
+      if (created.status === 409) {
+        const checked = await requiredResponse(await cloudRequest(`/rest/v1/hanjung_boards?id=eq.${id}&select=id,revision,payload`));
+        const [other] = await checked.json();
+        if (other) return other;
+      }
+      const [remote] = await (await requiredResponse(created)).json();
+      return remote;
+    }
+
+    async function fetchCloudSites() {
+      if (!workspace()) return;
+      const scope = accountScope();
+      const response = await requiredResponse(await cloudRequest("/rest/v1/hanjung_sites?select=id,profile"));
+      const profiles = await response.json();
+      if (scope !== accountScope()) return;
+      for (const entry of profiles) {
+        if (entry.id !== entry.profile?.id || !entry.profile.name || !weather.gridKey(entry.profile)) continue;
+        const site = { ...entry.profile, cloudScope: scope };
+        await queue(() => write("sites", site));
+        state.sites = state.sites.filter(item => item.id !== site.id).concat(site);
+      }
+      state.sites.sort((a, b) => a.name.localeCompare(b.name, "ko"));
+      renderForm();
+    }
+
+    async function uploadAsset(board, blob, kind) {
+      const hash = await digestHex(await blob.arrayBuffer());
+      const mixed = await digestHex(new TextEncoder().encode(`${board.id}:${kind}:${hash}`));
+      const id = `${mixed.slice(0, 8)}-${mixed.slice(8, 12)}-4${mixed.slice(13, 16)}-8${mixed.slice(17, 20)}-${mixed.slice(20, 32)}`;
+      const path = [safeSegment(state.session.user.id), safeSegment(board.id), id].join("/");
+      const from = await requiredResponse(await cloudRequest(`/rest/v1/hanjung_assets?id=eq.${id}&select=id,object_path,sha256`));
+      const [existing] = await from.json();
+      if (existing) {
+        if (existing.sha256 !== hash) throw new Error("공유 사진의 원본이 일치하지 않습니다.");
+        return { id, path: existing.object_path, sha256: hash };
+      }
+      const up = await cloudRequest(`/storage/v1/object/hanjung-assets/${path}`, {
+        method: "POST", headers: { "Content-Type": blob.type || "image/jpeg", "x-upsert": "false" }, body: blob,
+      });
+      if (!up.ok) {
+        // A prior request might have put the object before its asset row was acknowledged.
+        const saved = await cloudRequest(`/storage/v1/object/authenticated/hanjung-assets/${path}`);
+        if (!saved.ok || await digestHex(await saved.arrayBuffer()) !== hash) await requiredResponse(up);
+      }
+      await requiredResponse(await cloudRequest("/rest/v1/hanjung_assets", {
+        method: "POST", body: JSON.stringify({
+          id, board_id: board.id, object_path: path, sha256: hash, media_type: blob.type || "image/jpeg", byte_size: blob.size, kind,
+        }),
+      }));
+      return { id, path, sha256: hash };
+    }
+
+    async function loadAsset(boardId, asset, cached) {
+      if (!asset || typeof asset.path !== "string") throw new Error("공유 첨부자료 경로가 없습니다.");
+      const parts = asset.path.split("/");
+      if (parts.length !== 3 || parts[1] !== boardId) throw new Error("공유 첨부자료 경로가 대지와 일치하지 않습니다.");
+      const path = parts.map(safeSegment).join("/");
+      if (cached?.blob && cached.asset?.path === asset.path && cached.asset?.sha256 === asset.sha256 &&
+          await digestHex(await cached.blob.arrayBuffer()) === asset.sha256) return cached.blob;
+      const response = await requiredResponse(await cloudRequest(`/storage/v1/object/authenticated/hanjung-assets/${path}`));
+      const blob = await response.blob();
+      if (await digestHex(await blob.arrayBuffer()) !== asset.sha256) throw new Error("공유 첨부자료의 원본이 일치하지 않습니다.");
+      return blob;
+    }
+
+    async function syncBoard() {
+      const board = current();
+      if (!state.session || !board || state.busy.has("cloud") || state.writes.get(board.id) || state.failed.has(board.id)) {
+        report("대지 선택과 기기 저장이 끝난 뒤 공유 저장하세요.", true);
+        return;
+      }
+      if (board.recoveredFrom) {
+        report("복구본은 이 기기에서 원본과 대조한 뒤 정리하세요.", true);
+        return;
+      }
+      if (board.photos.some(hasUnavailablePhoto)) {
+        renderCloud("공유 사진의 원본을 확인한 뒤 저장하세요.");
+        return;
+      }
+      const author = accountScope();
+      state.busy.add("cloud");
+      try {
+        const copy = structuredClone(board);
+        const localRevision = state.versions.get(board.id);
+        const rowId = safeSegment(board.id);
+        const remote = await openCloudBoard(rowId);
+        const known = cloudLinks.get(rowId) || board.cloudLink;
+        if (!remote.payload.draft && (known?.author !== author || Number(known.remoteRevision) !== Number(remote.revision))) {
+          throw new Error("공유본이 다른 기기에서 바뀌었습니다. 현재 초안은 기기에 보관돼 있습니다.");
+        }
+        const photos = [];
+        for (const { blob, ...photo } of copy.photos) {
+          photos.push(blob ? { ...photo, asset: await uploadAsset(copy, blob, "photo") } : photo);
+        }
+        let capture;
+        const locked = lockedCapture(copy);
+        if (copy.lock) {
+          if (!locked?.blob) throw new Error("보관된 기상청 캡처를 확인할 수 없습니다.");
+          const { blob, detailBlob, asset, detailAsset, cloudScope, ...metadata } = locked;
+          capture = { ...metadata, asset: await uploadAsset(copy, blob, "screenshot") };
+          if (detailBlob) capture.detailAsset = await uploadAsset(copy, detailBlob, "screenshot");
+        }
+        const { pendingCapture, cloudLink, revision, cloudScope, ...metadata } = copy;
+        const written = await requiredResponse(await cloudRequest(`/rest/v1/hanjung_boards?id=eq.${rowId}&revision=eq.${remote.revision}`, {
+          method: "PATCH", headers: { Prefer: "return=representation" },
+          body: JSON.stringify({ payload: { schema: 1, board: { ...metadata, photos }, capture } }),
+        }));
+        const [updated] = await written.json();
+        if (!updated) throw new Error("다른 기기에서 먼저 공유 저장했습니다. 이 기기의 내용은 보관돼 있습니다.");
+        const link = { author, remoteRevision: updated.revision, localRevision };
+        cloudLinks.set(board.id, link);
+        board.cloudLink = link;
+        board.cloudScope = author;
+        const changed = localRevision !== state.versions.get(board.id) || state.writes.get(board.id);
+        if (!changed) link.localRevision = localRevision + 1;
+        await persist(board);
+        renderCloud(changed ? "공유 저장 후 이 기기에서 추가 변경이 있습니다." : "공유 저장을 완료했습니다.");
+      } catch (error) {
+        renderCloud(error.message);
+      } finally {
+        state.busy.delete("cloud");
+      }
+    }
+
+    async function refreshCloudBoards(onSelectedReady) {
+      if (!state.session || state.busy.has("cloud")) return;
+      const author = accountScope();
+      startupCloudRefresh = typeof onSelectedReady === "function";
+      state.busy.add("cloud");
+      try {
+        const [response] = await Promise.all([
+          cloudRequest("/rest/v1/hanjung_boards?select=id,revision,payload&order=updated_at.desc").then(requiredResponse),
+          fetchCloudSites(),
+        ]);
+        const rows = await response.json();
+        const selected = winterBoardParameter();
+        if (/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(selected || "") && !rows.some(row => row.id === selected)) {
+          try {
+            const exact = await requiredResponse(await cloudRequest(`/rest/v1/hanjung_boards?id=eq.${selected}&select=id,revision,payload`));
+            rows.unshift(...await exact.json());
+          } catch (error) {
+            console.warn("Could not read the linked photo board", error);
+          }
+        }
+        const selectedIndex = rows.findIndex(row => row.id === selected);
+        if (selectedIndex > 0) rows.unshift(...rows.splice(selectedIndex, 1));
+        const imported = new Set();
+        let displayedDuringRefresh = null;
+        let conflicts = 0;
+        let skipped = 0;
+        for (const row of rows) {
+          const payload = row.payload;
+          if (payload?.schema !== 1 || payload.board?.id !== row.id || !Array.isArray(payload.board?.photos)) continue;
+          const local = state.boards.get(row.id);
+          const previous = local?.cloudLink;
+          if (previous?.author === author && previous?.remoteRevision === row.revision) {
+            if (row.id === selected && state.active === selected) onSelectedReady?.();
+            continue;
+          }
+          if (local && (previous?.author !== author || previous.localRevision !== state.versions.get(row.id) || state.writes.get(row.id))) {
+            conflicts += 1;
+            continue;
+          }
+          const canImport = () => !state.writes.get(row.id) && state.boards.get(row.id) === local &&
+            (!local || previous.localRevision === state.versions.get(row.id)) &&
+            !(startupCloudRefresh && row.id === state.active && !elements.mainLayout.inert);
+          try {
+            const board = payload.board;
+            const localPhotos = new Map(local?.photos.map(photo => [photo.id, photo]));
+            for (const photo of board.photos) {
+              if (photo.asset) photo.blob = await loadAsset(board.id, photo.asset, localPhotos.get(photo.id));
+            }
+            const item = payload.capture;
+            const cached = item && state.captures.get(item.id);
+            const previousCapture = accessible(cached) ? cached : null;
+            const capture = item?.asset ? { ...item, blob: await loadAsset(board.id, item.asset, previousCapture), cloudScope: author } : null;
+            if (capture && item.detailAsset) {
+              capture.detailBlob = await loadAsset(board.id, item.detailAsset,
+                previousCapture && { asset: previousCapture.detailAsset, blob: previousCapture.detailBlob });
+            }
+            if (!state.session || accountScope() !== author) break;
+            if (!canImport()) {
+              conflicts += 1;
+              continue;
+            }
+            if (capture) {
+              await queue(() => write("captures", capture));
+              state.captures.set(capture.id, capture);
+              scheduleWinterStorage();
+            }
+            if (!state.session || accountScope() !== author) break;
+            if (!canImport()) {
+              conflicts += 1;
+              continue;
+            }
+            const prior = state.versions.get(row.id) || 0;
+            board.cloudLink = { author, remoteRevision: row.revision, localRevision: prior + 1 };
+            board.cloudScope = author;
+            if (startupCloudRefresh) startupImportCommit = row.id;
+            if (await persist(board)) {
+              state.boards.set(board.id, board);
+              cloudLinks.set(board.id, board.cloudLink);
+              imported.add(board.id);
+              if (board.id === selected && winterBoardParameter() === selected && (!state.active || state.active === selected)) {
+                setActive(selected, false);
+                displayedDuringRefresh = board;
+                onSelectedReady?.();
+              }
+            }
+          } catch {
+            skipped += 1;
+          } finally {
+            startupImportCommit = null;
+          }
+        }
+        const id = state.active || winterBoardParameter();
+        if (id && state.boards.has(id) && (!state.active || (imported.has(id) && displayedDuringRefresh !== current()))) setActive(id, false);
+        else renderList();
+        renderCloud(`공유 대지 ${imported.size}건 반영${conflicts ? ` · 변경 충돌 ${conflicts}건` : ""}${skipped ? ` · 첨부 확인 실패 ${skipped}건` : ""}`);
+      } catch (error) {
+        renderCloud(error.message);
+      } finally {
+        state.busy.delete("cloud");
+        startupCloudRefresh = false;
+      }
+    }
+
+    async function initializeCloud(onSelectedReady) {
+      if (!cloud) return;
+      byId("cloud-panel").hidden = false;
+      byId("cloud-signin").addEventListener("submit", async event => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        try {
+          const response = await requiredResponse(await cloudRequest("/auth/v1/token?grant_type=password", {
+            method: "POST", body: JSON.stringify({ email: field(form, "email").value.trim(), password: field(form, "password").value }),
+          }));
+          rememberSession(await response.json());
+          renderCloud();
+          void refreshCloudBoards();
+          void loadAutomatically(current());
+        } catch {
+          renderCloud("로그인 정보를 확인하거나 공유 계정 발급 담당자에게 문의하세요.");
+        } finally {
+          field(form, "password").value = "";
+        }
+      });
+      byId("cloud-signout").addEventListener("click", async () => {
+        if (state.busy.has("cloud")) return;
+        try { await cloudRequest("/auth/v1/logout?scope=local", { method: "POST" }, false); }
+        finally {
+          rememberSession(null);
+          renderCloud();
+        }
+      });
+      byId("cloud-save")?.addEventListener("click", syncBoard);
+      byId("cloud-reload")?.addEventListener("click", () => void refreshCloudBoards());
+      try {
+        const value = JSON.parse(sessionStorage.getItem(cloudSessionKey) || "null");
+        if (value?.access_token && value?.user?.id) rememberSession(value);
+      } catch { /* Sign in again for this browser tab. */ }
+      renderCloud();
+      if (state.session) await refreshCloudBoards(onSelectedReady);
+    }
+
+    void initialize();
+  })();
 }
