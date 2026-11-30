@@ -3189,6 +3189,22 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   #storageMeterGauge::-webkit-meter-optimum-value { border-radius: 4px; background: var(--workspace-blue); }
   #storageMeterGauge::-moz-meter-bar { border-radius: 4px; background: var(--workspace-blue); }
   .topbar-forecast { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; font-weight: 700; line-height: 17px; }
+  .topbar-forecast select {
+    appearance: none;
+    field-sizing: content;
+    display: block;
+    max-width: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    line-height: inherit;
+    text-overflow: ellipsis;
+    cursor: pointer;
+  }
+  .topbar-forecast select:focus-visible { outline: 2px solid var(--workspace-blue); outline-offset: -2px; }
   #clearSearchButton { width: 34px; padding: 0; }
   #clearSearchButton .control-icon { width: 17px; height: 17px; }
 
@@ -3314,30 +3330,32 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   .board-notices p { margin: 0; font-size: 12px; line-height: 1.5; }
   .board-notices p:empty { display: none; }
   .board-notices [data-error="true"] { color: var(--danger); }
-  .board-date-heading { display: flex; align-items: start; justify-content: space-between; gap: 4px; }
+  .board-date-heading { position: relative; }
   .board-date-heading #boardOverviewToggle {
-    min-height: 18px; padding: 0 5px;
-    border-color: transparent; background: transparent; color: var(--muted);
-    font-size: 11px; line-height: 1; white-space: nowrap;
+    position: absolute;
+    top: 50%;
+    inset-inline-end: 0;
+    transform: translateY(-50%);
+    width: 28px; min-height: 24px; padding: 0;
+    border: 0; background: transparent; color: var(--muted);
   }
-  .board-date-heading #boardOverviewToggle:is(:hover, [aria-expanded="true"]) { background: var(--workspace-selected); color: var(--ink); }
+  #boardOverviewToggle .control-icon { width: 16px; height: 16px; }
+  #boardOverviewToggle[aria-expanded="true"] .control-icon { transform: rotate(180deg); }
   .workspace-overview-content { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px 12px; margin-top: 10px; padding: 9px 10px; border-radius: 8px; background: var(--surface-soft); }
   .workspace-overview-content h2 { margin: 2px 0 4px; font-size: clamp(15px, 2vw, 18px); line-height: 1.3; overflow-wrap: anywhere; white-space: pre-line; }
   .workspace-overview-season { margin: 0; color: var(--muted); font-size: 12px; font-weight: 750; }
   .workspace-overview-progress { display: grid; justify-items: end; gap: 2px; margin: 0; color: var(--muted); font-size: 11px; white-space: nowrap; }
   .workspace-overview-progress strong { color: var(--ink); font-size: 20px; line-height: 1.1; font-variant-numeric: tabular-nums; }
 
-  .board-editor .field-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 176px); }
+  .board-editor .field-grid { display: flex; flex-wrap: wrap; }
   .board-editor .field-label { margin-bottom: 4px; }
-  .board-editor .pour-part-field { grid-column: 1 / -1; }
-  .board-editor .forecast-area-field {
-    grid-column: 1 / -1;
+  .board-editor .project-field {
     display: grid;
-    grid-template-columns: max-content minmax(0, 132px);
-    align-items: center;
-    gap: 8px;
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 100%;
   }
-  .board-editor .forecast-area-field .field-label { margin: 0; }
+  .board-editor .field-pour-date { flex: 1 1 194px; min-width: min(100%, 194px); }
+  .board-editor .pour-part-field { flex: 1 1 100%; }
   .curing-workspace .board-field-control {
     display: block;
     width: 100%;
@@ -3355,7 +3373,21 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
     line-height: 20px;
   }
   .curing-workspace .board-field-control:focus-visible { outline: 2px solid var(--workspace-blue); outline-offset: 1px; }
-  .curing-workspace .project-field .board-field-control { padding-inline: 6px; line-height: normal; }
+  .curing-workspace .project-field .board-field-control,
+  .curing-workspace .project-field::after {
+    grid-area: 2 / 1;
+    padding-inline: 6px;
+    font-size: 16px;
+    line-height: normal;
+  }
+  .curing-workspace .project-field .board-field-control { width: 0; min-width: 100%; }
+  .curing-workspace .project-field::after {
+    content: attr(data-project-name);
+    padding-inline-end: 8px;
+    border-inline: 1px solid transparent;
+    visibility: hidden;
+    white-space: pre;
+  }
   .curing-workspace #pourPartInput {
     height: var(--board-control-height);
     min-height: var(--board-control-height);
@@ -3369,7 +3401,7 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
     background-color: var(--surface-soft);
     color: var(--muted);
   }
-  .board-editor .date-stepper { grid-template-columns: 32px minmax(0, 1fr) 32px; max-width: 176px; }
+  .board-editor .date-stepper { grid-template-columns: 32px minmax(0, 1fr) 32px; }
   .board-editor .date-step-button {
     width: 32px;
     min-height: var(--board-control-height);
@@ -3385,7 +3417,6 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   .day-workspace .day-section-actions { display: flex; align-items: center; justify-content: end; gap: 5px; max-width: 100%; margin-inline-start: auto; }
   .day-workspace .section-title-row h2 { margin: 0; }
   .day-workspace .day-section-actions .small-button { min-height: 32px; border-radius: var(--board-control-radius); font-size: 13px; }
-  .day-workspace .photo-day-range { margin: 0 0 5px; color: var(--muted); font-size: 11px; }
   .day-workspace .curing-method-options span { min-height: 32px; padding-inline: 7px; }
   .day-workspace .summary-row { margin: 0 0 5px; }
   .day-workspace .summary-list {
@@ -3402,9 +3433,10 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
     scrollbar-width: thin;
   }
   .day-workspace .summary-list:empty { display: none; }
-  .day-thumbnail-slot { position: relative; min-width: 0; }
+  .day-thumbnail-slot { position: relative; isolation: isolate; min-width: 0; }
   .day-thumbnail-remove {
     position: absolute;
+    z-index: 2;
     inset: 3px 3px auto auto;
     display: grid;
     place-items: center;
@@ -3587,8 +3619,7 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   .curing-workspace .layout { grid-template-columns: minmax(330px, .58fr) minmax(0, 1fr); gap: 13px; }
   .curing-workspace .board-list { max-height: min(53dvh, 530px); }
   .workspace-years { max-height: min(52dvh, 518px); }
-  .board-editor .field-grid { grid-template-columns: minmax(0, 1fr) 176px minmax(0, 1.3fr); }
-  .board-editor .pour-part-field { grid-column: auto; }
+  .board-editor .pour-part-field { flex: 1.3 1 160px; }
 }
 
 @media screen and (max-width: 929px) {
@@ -3617,7 +3648,7 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
 }
 
 @media screen and (max-width: 360px) {
-  .board-editor .field-grid { grid-template-columns: minmax(0, 1fr); }
+  .board-editor .field-pour-date { flex-basis: 100%; }
 }
 
 @media screen and (max-width: 340px), screen and (horizontal-viewport-segments: 2) {
@@ -3635,7 +3666,7 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
     width: calc(env(viewport-segment-width 0 0, 100%) - 14px);
     margin-inline: 7px auto;
   }
-  .curing-workspace :is(.layout, .board-editor .field-grid) { grid-template-columns: minmax(0, 1fr); }
-  .curing-workspace .board-editor .pour-part-field { grid-column: 1 / -1; }
+  .curing-workspace .layout { grid-template-columns: minmax(0, 1fr); }
+  .curing-workspace .board-editor :is(.field-pour-date, .pour-part-field) { flex-basis: 100%; }
 }
 

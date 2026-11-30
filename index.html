@@ -69,7 +69,7 @@
         });
     </script>
     <style>html:not([data-season="hanjung"]) [data-season-only="hanjung"],html[data-season="hanjung"] [data-season-only="seojung"]{display:none!important}</style>
-    <link rel="stylesheet" href="./styles.css?v=20261201-4">
+    <link rel="stylesheet" href="./styles.css?v=20261201-5">
   </head>
   <body>
     <div class="app curing-workspace">
@@ -94,7 +94,10 @@
         </div>
         <div class="topbar-meta">
           <time id="appToday" class="topbar-today" title="오늘 · 한국시간"></time>
-          <span id="forecastAreaText" class="topbar-forecast" data-season-only="hanjung" title="예보 지역" hidden></span>
+          <span id="forecastAreaControl" class="topbar-forecast" data-season-only="hanjung" hidden>
+            <span id="forecastAreaText"></span>
+            <select id="forecastAreaInput" name="forecastArea" aria-label="예보 지역" hidden disabled></select>
+          </span>
           <div id="storageMeter" class="storage-meter" aria-label="전체 사진·캡처 용량" title="서중 사진 추정량과 이 기기에 보관된 한중 사진·캡처 용량의 합계입니다. 미동기화 공유 파일과 브라우저 전체 사용량은 포함되지 않습니다.">
             <div class="storage-meter-row">
               <span id="storageMeterLabel">용량</span>
@@ -262,7 +265,7 @@
           <div id="boardEditor" class="board-editor">
            <form id="board-form" method="dialog" autocomplete="off">
           <div class="field-grid">
-            <div class="field project-field">
+            <div class="field project-field" data-project-name="세종천안 2공구 (주)한화">
               <label class="field-label" for="projectNameInput">현장명</label>
               <input id="projectNameInput" class="board-field-control" name="project" type="text" value="세종천안 2공구 (주)한화">
             </div>
@@ -270,7 +273,7 @@
               <div class="board-date-heading">
                 <label class="field-label" for="pourDateInput">타설일</label>
                 <button id="boardOverviewToggle" class="small-button" type="button" aria-controls="boardOverview" aria-expanded="false" aria-label="대지 요약" title="대지 요약" hidden>
-                  요약
+                  <svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7Z" fill="currentColor" stroke="none"/></svg>
                 </button>
               </div>
               <div class="date-stepper">
@@ -287,10 +290,6 @@
               <label class="field-label" for="pourPartInput">타설부위</label>
               <textarea id="pourPartInput" class="board-field-control" name="part" rows="1" wrap="off" placeholder="예: 금단교 A1(세종) 벽체 1단" autocomplete="off"></textarea>
               <button id="pourPartLineBreakButton" class="line-break-button" type="button" title="타설부위 현재 커서 위치에서 줄바꿈 · 출력 최대 3줄" aria-label="타설부위 현재 커서 위치에서 줄바꿈" aria-controls="pourPartInput">↵ 줄바꿈</button>
-            </div>
-            <div id="forecastAreaField" class="field forecast-area-field" data-season-only="hanjung" hidden>
-              <label class="field-label" for="forecastAreaInput">예보 지역</label>
-              <select id="forecastAreaInput" class="board-field-control" name="forecastArea" disabled></select>
             </div>
           </div>
 
@@ -322,7 +321,6 @@
               <button id="add-photo-day" type="button" class="small-button" data-season-only="hanjung" aria-controls="dayGrid" aria-label="양생 사진 일차 추가">+ 추가</button>
             </div>
           </div>
-          <p id="winterPhotoDayRange" class="photo-day-range" data-season-only="hanjung" hidden></p>
           <div class="summary-row">
             <div id="summaryList" class="summary-list" role="group" aria-label="일차별 양생 사진 선택"></div>
           </div>
@@ -460,7 +458,7 @@
     <script>
       workspaceSeasonReady.then(() => {
         const appScript = document.createElement("script");
-        appScript.src = "./app.js?v=20261201-6";
+        appScript.src = "./app.js?v=20261201-7";
         document.body.append(appScript);
       });
     </script>

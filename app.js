@@ -2548,8 +2548,10 @@ function pullMetaFromInputs({ restoreBlankProjectName = false } = {}) {
 
 function renderHeaderSiteName(value) {
   const heading = document.getElementById("workspaceSiteName");
+  const input = elements.projectNameInput;
   const siteName = value.trim();
-  if (elements.projectNameInput.title !== siteName) elements.projectNameInput.title = siteName;
+  if (input.title !== siteName) input.title = siteName;
+  if (input.parentElement.dataset.projectName !== input.value) input.parentElement.dataset.projectName = input.value;
   if (heading.textContent !== siteName) {
     heading.textContent = siteName;
     heading.title = siteName;
@@ -6074,6 +6076,41 @@ function winterBoardPhotoBytes(board) {
   return capturePhotoBytes(board.pendingCapture) + (board.photos || []).reduce((sum, photo) => sum + (photo?.blob?.size || 0), 0);
 }
 
+const winterBoardChangeKey = "hanjung-field-boards:committed-change";
+let winterBoardChangeChannel;
+
+function getWinterBoardChangeChannel() {
+  if (winterBoardChangeChannel === undefined) {
+    try { winterBoardChangeChannel = new BroadcastChannel(winterBoardChangeKey); }
+    catch { winterBoardChangeChannel = null; }
+  }
+  return winterBoardChangeChannel;
+}
+
+function publishWinterBoardChange(id, revision) {
+  const channel = getWinterBoardChangeChannel();
+  if (channel) {
+    try {
+      channel.postMessage(id);
+      return;
+    } catch { /* Focus refresh and the storage event remain available. */ }
+  }
+  try { localStorage.setItem(winterBoardChangeKey, JSON.stringify({ id, revision })); }
+  catch { /* IndexedDB remains the source of truth when storage events are unavailable. */ }
+}
+
+function bindWinterBoardChanges(onChange) {
+  const notify = id => {
+    if (typeof id === "string" && id.length > 0 && id.length <= 128) onChange(id);
+  };
+  getWinterBoardChangeChannel()?.addEventListener("message", event => notify(event.data));
+  window.addEventListener("storage", event => {
+    if (event.key !== winterBoardChangeKey || !event.newValue) return;
+    try { notify(JSON.parse(event.newValue)?.id); }
+    catch { /* A notification is only a signal to read IndexedDB. */ }
+  });
+}
+
 function getWinterPhotoDayCount(photos) {
   // Older records have five default placeholders. Keep additional configured days.
   if (photos.length > 5) return photos.length;
@@ -6275,6 +6312,13 @@ function bindWorkspaceLibrary(season, render, createBoard, guardNavigation, init
   };
   void refresh(initialInventory);
   if (season === "hanjung") window.addEventListener("workspace-summer-weather-change", render);
+  if (season === "seojung") {
+    let winterInventoryTimer;
+    bindWinterBoardChanges(() => {
+      window.clearTimeout(winterInventoryTimer);
+      winterInventoryTimer = window.setTimeout(() => void refresh(), 150);
+    });
+  }
   window.addEventListener("online", () => {
     if (weatherLoadState === "error" && getWeatherFunctionUrl()) void loadWeatherData();
   });
@@ -10159,6 +10203,7 @@ if (document.documentElement.dataset.season === "hanjung") {
             winterStoredBoardSizes.set(id, bytes);
             scheduleWinterStorage();
           }
+          publishWinterBoardChange(id, copy.revision);
           return true;
         } catch (error) {
           const conflict = error?.name === "BoardRevisionConflict";
@@ -10587,9 +10632,6 @@ if (document.documentElement.dataset.season === "hanjung") {
       addDay.title = addDayHint;
       addDay.setAttribute("aria-description", addDayHint);
       summary.setAttribute("aria-description", dayRange);
-      const rangeLabel = byId("winterPhotoDayRange");
-      rangeLabel.hidden = photos.length === HANJUNG_DEFAULT_DAY_COUNT;
-      if (!rangeLabel.hidden && rangeLabel.textContent !== dayRange) rangeLabel.textContent = dayRange;
       const slots = photos.map((_, index) => index + 1);
       const preferred = slots.filter(day => hasUsablePhoto(photos[day - 1])).at(-1);
       const sameScope = winterDayWorkspace.prepare(board?.id || "", slots, preferred);
@@ -11220,7 +11262,7 @@ if (document.documentElement.dataset.season === "hanjung") {
     }
 
     function renderLocalForecastArea(board, site) {
-      const container = byId("forecastAreaField");
+      const container = byId("forecastAreaControl");
       const select = byId("forecastAreaInput");
       const headerText = byId("forecastAreaText");
       const stored = normalizeWeatherCaptureArea(board?.forecastArea);
@@ -11231,18 +11273,19 @@ if (document.documentElement.dataset.season === "hanjung") {
       const shortNames = weatherCaptureAreas.map(area => area.split(" ").at(-1));
       const distinct = new Set(shortNames).size === weatherCaptureAreas.length;
       const label = distinct ? selectedArea.split(" ").at(-1) : selectedArea;
-      headerText.hidden = !selectedArea;
+      const editable = Boolean(available && board && !board.lock && (weatherCaptureAreas.length > 1 || !selectedArea));
+      container.hidden = !selectedArea && !editable;
+      headerText.hidden = editable;
       if (headerText.textContent !== label) headerText.textContent = label;
-      const visible = Boolean(available && board && !board.lock && (weatherCaptureAreas.length > 1 || !selectedArea));
-      container.hidden = select.disabled = !visible;
-      if (!visible) return;
-      const options = weatherCaptureAreas.map((area, index) => new Option(distinct ? shortNames[index] : area, area));
-      if (!selectedArea) {
+      select.hidden = select.disabled = !editable;
+      if (!editable) return;
+      if (!select.options.length) {
         const placeholder = new Option("지역 선택", "");
         placeholder.disabled = true;
-        options.unshift(placeholder);
+        placeholder.hidden = true;
+        select.add(placeholder);
+        weatherCaptureAreas.forEach((area, index) => select.add(new Option(distinct ? shortNames[index] : area, area)));
       }
-      select.replaceChildren(...options);
       if (stale) select.setAttribute("aria-invalid", "true");
       else select.removeAttribute("aria-invalid");
       select.value = selectedArea;
@@ -11839,9 +11882,11 @@ if (document.documentElement.dataset.season === "hanjung") {
         if (startupImportCommit === id) return report("이 대지의 공유 변경사항을 반영하는 중입니다.");
         if (state.active && state.failed.has(state.active)) return report("현재 대지를 다시 저장한 뒤 이동하세요.", true);
         setActive(id);
+        requestStoredWinterBoardRefresh(id);
       });
       on("board-form", "input", handleBoardInput);
       on("board-form", "change", handleBoardInput);
+      on("forecastAreaInput", "change", handleBoardInput);
       on("winter-curing-method", "change", handleBoardInput);
       bindPourDateControl({
         getDate: () => current()?.pourDate,
@@ -11929,6 +11974,11 @@ if (document.documentElement.dataset.season === "hanjung") {
         checkForecastPlans();
         void loadAutomatically(current());
       });
+      bindWinterBoardChanges(requestStoredWinterBoardRefresh);
+      const refreshActiveBoard = () => requestStoredWinterBoardRefresh(state.active);
+      window.addEventListener("focus", refreshActiveBoard);
+      document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshActiveBoard(); });
+      window.addEventListener("pageshow", (event) => { if (event.persisted) refreshActiveBoard(); });
       window.setInterval(checkForecastPlans, 30_000);
     }
 
@@ -12059,6 +12109,66 @@ if (document.documentElement.dataset.season === "hanjung") {
       state.boards.set(board.id, board);
       winterStoredBoardSizes.set(board.id, winterBoardPhotoBytes(board));
       state.versions.set(board.id, board.revision || 0);
+    }
+
+    const pendingStoredWinterBoards = new Set();
+    let winterBoardRefreshScheduled = false;
+
+    function requestStoredWinterBoardRefresh(id) {
+      if (!id) return;
+      pendingStoredWinterBoards.add(id);
+      scheduleStoredWinterBoardRefresh();
+    }
+
+    function scheduleStoredWinterBoardRefresh() {
+      if (!state.database || state.busy.has("cloud") || winterBoardRefreshScheduled || !pendingStoredWinterBoards.size) return;
+      winterBoardRefreshScheduled = true;
+      window.setTimeout(() => void refreshStoredWinterBoards(), 0);
+    }
+
+    async function refreshStoredWinterBoards() {
+      let renderedActive = false;
+      let changed = false;
+      try {
+        for (const id of [...pendingStoredWinterBoards]) {
+          if (state.busy.has("cloud")) break;
+          pendingStoredWinterBoards.delete(id);
+          if (state.writes.get(id) || state.failed.has(id)) continue;
+          const board = await readStoredRecord("boards", id);
+          if (!board || !accessible(board) || (board.revision || 0) <= (state.versions.get(id) ?? -1)) continue;
+          const captureId = board.lock?.captureId;
+          const capture = captureId && !state.captures.has(captureId) ? await readStoredRecord("captures", captureId) : null;
+          if (state.busy.has("cloud")) {
+            pendingStoredWinterBoards.add(id);
+            break;
+          }
+          if (state.writes.get(id) || state.failed.has(id) || !accessible(board) ||
+              (board.revision || 0) <= (state.versions.get(id) ?? -1)) continue;
+          if (capture && accessible(capture)) state.captures.set(capture.id, capture);
+          state.boards.delete(id);
+          rememberStoredWinterBoard(board);
+          cloudLinks.delete(id);
+          if (state.draftDateBoard?.id === id) state.draftDateBoard = null;
+          state.runtimeWeather.delete(id);
+          changed = true;
+          renderedActive ||= state.active === id;
+        }
+      } catch (error) {
+        console.warn("Could not refresh a photo board from storage", error);
+      } finally {
+        winterBoardRefreshScheduled = false;
+        scheduleStoredWinterBoardRefresh();
+      }
+      if (!changed) return;
+      if (renderedActive) {
+        const viewerTrigger = state.viewerTrigger;
+        const closedPhoto = viewerTrigger?.dataset.action === "preview" &&
+          !hasPhotoAttachment(current()?.photos[Number(viewerTrigger.dataset.photo)]);
+        if (closedPhoto) closePhotoViewer();
+        setActive(state.active, false);
+        if (closedPhoto) winterDayWorkspace.focusSelected();
+      } else renderList();
+      scheduleWinterStorage();
     }
 
     async function loadWinterCatalog() {
@@ -12288,6 +12398,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         renderCloud(error.message);
       } finally {
         state.busy.delete("cloud");
+        scheduleStoredWinterBoardRefresh();
       }
     }
 
@@ -12391,6 +12502,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       } finally {
         state.busy.delete("cloud");
         startupCloudRefresh = false;
+        scheduleStoredWinterBoardRefresh();
       }
     }
 
