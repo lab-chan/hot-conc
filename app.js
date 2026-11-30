@@ -6729,6 +6729,14 @@ function createDayWorkspace(summary, grid, clearPaste) {
     buttons().find(button => Number(button.dataset.summaryDay) === activeDay)?.focus({ preventScroll: true });
   }
 
+  function revealButton(button) {
+    if (!button || !summary.clientWidth) return;
+    const rail = summary.getBoundingClientRect();
+    const edge = button.getBoundingClientRect();
+    if (edge.left < rail.left) summary.scrollLeft += edge.left - rail.left;
+    else if (edge.right > rail.right) summary.scrollLeft += edge.right - rail.right;
+  }
+
   function sync() {
     const days = buttons();
     const activeIndex = days.findIndex(button => Number(button.dataset.summaryDay) === activeDay);
@@ -6739,10 +6747,7 @@ function createDayWorkspace(summary, grid, clearPaste) {
       button.tabIndex = selected ? 0 : -1;
     }
     if (revealActive && activeButton) {
-      const rail = summary.getBoundingClientRect();
-      const edge = activeButton.getBoundingClientRect();
-      if (edge.left < rail.left) summary.scrollLeft += edge.left - rail.left;
-      else if (edge.right > rail.right) summary.scrollLeft += edge.right - rail.right;
+      revealButton(activeButton);
       revealActive = false;
     }
     for (const card of grid.querySelectorAll("[data-day-card]")) {
@@ -6778,6 +6783,16 @@ function createDayWorkspace(summary, grid, clearPaste) {
   }
 
   function bind() {
+    if (typeof ResizeObserver === "function") {
+      let railWidth;
+      new ResizeObserver(([entry]) => {
+        const width = entry.contentRect.width;
+        if (railWidth !== undefined && width !== railWidth) {
+          revealButton(buttons().find(button => Number(button.dataset.summaryDay) === activeDay));
+        }
+        railWidth = width;
+      }).observe(summary);
+    }
     summary.addEventListener("click", event => {
       const button = event.target.closest("[data-summary-day]");
       if (button) select(Number(button.dataset.summaryDay));
@@ -10216,6 +10231,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         } finally {
           state.writes.set(id, state.writes.get(id) - 1);
           if (current() === board) renderSaveRetry();
+          scheduleStoredWinterBoardRefresh();
         }
       });
     }
@@ -10489,12 +10505,6 @@ if (document.documentElement.dataset.season === "hanjung") {
 
     async function removeWinterPhotoDay(board, index) {
       if (!canRemoveWinterPhotoDay(board, index)) return;
-      if (hasPendingWork() || state.writes.get(board.id) || state.failed.has(board.id)) {
-        report("진행 중이거나 실패한 저장을 확인한 뒤 일차를 삭제하세요.", true);
-        return;
-      }
-      if (!confirm(`빈 ${index + 1}일차를 삭제할까요?`)) return;
-
       const photos = board.photos.slice();
       if (index === photos.length - 1) photos.pop();
       else {
@@ -10502,38 +10512,53 @@ if (document.documentElement.dataset.season === "hanjung") {
         const { addedDay, ...reserved } = photos[index];
         photos[index] = reserved;
       }
-      const replacement = { ...board, photos, changedAt: new Date().toISOString() };
-      if (photoDayCount(replacement) < index) {
+      if (getWinterPhotoDayCount(photos) < index) {
         photos[index - 1] = { ...(photos[index - 1] || newPhotoSlot()), addedDay: true };
       }
+      await commitWinterPhotoDeletion(board, index, photos, "일차", `빈 ${index + 1}일차를 삭제할까요?`);
+    }
 
-      const layout = document.querySelector(".layout");
+    async function commitWinterPhotoDeletion(board, index, photos, label, message) {
+      if (hasPendingWork() || state.writes.get(board.id) || state.failed.has(board.id)) {
+        report(`진행 중이거나 실패한 저장을 확인한 뒤 ${label} 삭제를 다시 시도하세요.`, true);
+        return;
+      }
+      if (!confirm(message)) return;
+      const replacement = { ...board, photos, changedAt: new Date().toISOString() };
+      const layout = elements.mainLayout;
+      const forecastInput = byId("forecastAreaInput");
       const wasInert = layout.inert;
+      const wasForecastDisabled = forecastInput.disabled;
       const token = photoOperationToken(board, index);
       state.busy.add(token);
       layout.inert = true;
+      forecastInput.disabled = true;
       let saved = false;
       try {
         saved = await persist(replacement);
         if (!saved) {
-          if (!state.conflicts.has(board.id)) {
-            state.failed.delete(board.id);
-            report("일차 삭제를 저장하지 못했습니다. 기존 일차를 유지했습니다.", true);
-          }
+          const conflict = state.conflicts.delete(board.id);
+          state.failed.delete(board.id);
+          if (conflict) requestStoredWinterBoardRefresh(board.id);
+          report(conflict ? "다른 탭에서 먼저 변경했습니다. 최신 대지를 확인한 뒤 다시 삭제하세요."
+            : `${label} 삭제를 저장하지 못했습니다. 기존 기록을 유지했습니다.`, true);
           renderSaveRetry();
           return;
         }
         state.boards.set(board.id, replacement);
+        if (state.draftDateBoard === board) state.draftDateBoard = replacement;
         renderList();
         if (current() === replacement) {
+          applyWinterPourDateUi(replacement);
           renderPhotos();
           schedulePreview();
         }
       } finally {
         state.busy.delete(token);
         layout.inert = wasInert;
+        forecastInput.disabled = wasForecastDisabled;
         if (saved && current() === replacement) {
-          byId(`winter-photo-${index}`)?.querySelector("h3")?.focus({ preventScroll: true });
+          winterDayWorkspace.focusSelected();
         }
       }
     }
@@ -11015,12 +11040,10 @@ if (document.documentElement.dataset.season === "hanjung") {
       }
       if (action === "delete") {
         if (!state.daySlotAdmin || !canManageWinterDaySlots() || !hasPhotoAttachment(previousPhoto)) return;
-        if (!confirm("이 일차의 사진을 삭제할까요?")) return;
-        const photo = usePhotoSlot(board, index);
-        delete photo.blob;
-        delete photo.takenAt;
-        delete photo.asset;
-        void updateBoard(board, { photos: true });
+        const photos = board.photos.slice();
+        const { blob, takenAt, asset, ...slot } = previousPhoto;
+        photos[index] = index >= HANJUNG_DEFAULT_DAY_COUNT ? { ...slot, addedDay: true } : slot;
+        void commitWinterPhotoDeletion(board, index, photos, "사진", "이 일차의 사진을 삭제할까요?");
         return;
       }
       if (action !== "take" && action !== "choose") return;
@@ -12121,28 +12144,29 @@ if (document.documentElement.dataset.season === "hanjung") {
     }
 
     function scheduleStoredWinterBoardRefresh() {
-      if (!state.database || state.busy.has("cloud") || winterBoardRefreshScheduled || !pendingStoredWinterBoards.size) return;
+      if (!state.database || state.busy.has("cloud") || winterBoardRefreshScheduled ||
+          ![...pendingStoredWinterBoards].some(id => !state.writes.get(id))) return;
       winterBoardRefreshScheduled = true;
       window.setTimeout(() => void refreshStoredWinterBoards(), 0);
     }
 
     async function refreshStoredWinterBoards() {
-      let renderedActive = false;
-      let changed = false;
+      const updatedBoards = new Set();
       try {
         for (const id of [...pendingStoredWinterBoards]) {
           if (state.busy.has("cloud")) break;
+          if (state.writes.get(id)) continue;
           pendingStoredWinterBoards.delete(id);
-          if (state.writes.get(id) || state.failed.has(id)) continue;
+          if (state.failed.has(id)) continue;
           const board = await readStoredRecord("boards", id);
           if (!board || !accessible(board) || (board.revision || 0) <= (state.versions.get(id) ?? -1)) continue;
           const captureId = board.lock?.captureId;
           const capture = captureId && !state.captures.has(captureId) ? await readStoredRecord("captures", captureId) : null;
-          if (state.busy.has("cloud")) {
+          if (state.busy.has("cloud") || state.writes.get(id)) {
             pendingStoredWinterBoards.add(id);
-            break;
+            continue;
           }
-          if (state.writes.get(id) || state.failed.has(id) || !accessible(board) ||
+          if (state.failed.has(id) || !accessible(board) ||
               (board.revision || 0) <= (state.versions.get(id) ?? -1)) continue;
           if (capture && accessible(capture)) state.captures.set(capture.id, capture);
           state.boards.delete(id);
@@ -12150,8 +12174,7 @@ if (document.documentElement.dataset.season === "hanjung") {
           cloudLinks.delete(id);
           if (state.draftDateBoard?.id === id) state.draftDateBoard = null;
           state.runtimeWeather.delete(id);
-          changed = true;
-          renderedActive ||= state.active === id;
+          updatedBoards.add(id);
         }
       } catch (error) {
         console.warn("Could not refresh a photo board from storage", error);
@@ -12159,8 +12182,8 @@ if (document.documentElement.dataset.season === "hanjung") {
         winterBoardRefreshScheduled = false;
         scheduleStoredWinterBoardRefresh();
       }
-      if (!changed) return;
-      if (renderedActive) {
+      if (!updatedBoards.size) return;
+      if (updatedBoards.has(state.active)) {
         const viewerTrigger = state.viewerTrigger;
         const closedPhoto = viewerTrigger?.dataset.action === "preview" &&
           !hasPhotoAttachment(current()?.photos[Number(viewerTrigger.dataset.photo)]);
@@ -12392,8 +12415,9 @@ if (document.documentElement.dataset.season === "hanjung") {
         board.cloudScope = author;
         const changed = localRevision !== state.versions.get(board.id) || state.writes.get(board.id);
         if (!changed) link.localRevision = localRevision + 1;
-        await persist(board);
-        renderCloud(changed ? "공유 저장 후 이 기기에서 추가 변경이 있습니다." : "공유 저장을 완료했습니다.");
+        const linked = await persist(board);
+        renderCloud(!linked ? "공유본은 저장됐지만 이 기기의 연결 기록 저장에 실패했습니다. 저장 상태를 확인하세요."
+          : changed ? "공유 저장 후 이 기기에서 추가 변경이 있습니다." : "공유 저장을 완료했습니다.");
       } catch (error) {
         renderCloud(error.message);
       } finally {
@@ -12437,11 +12461,12 @@ if (document.documentElement.dataset.season === "hanjung") {
             if (row.id === selected && state.active === selected) onSelectedReady?.();
             continue;
           }
-          if (local && (previous?.author !== author || previous.localRevision !== state.versions.get(row.id) || state.writes.get(row.id))) {
+          if (local && (previous?.author !== author || previous.localRevision !== state.versions.get(row.id) ||
+              state.writes.get(row.id) || state.failed.has(row.id))) {
             conflicts += 1;
             continue;
           }
-          const canImport = () => !state.writes.get(row.id) && state.boards.get(row.id) === local &&
+          const canImport = () => !state.writes.get(row.id) && !state.failed.has(row.id) && state.boards.get(row.id) === local &&
             (!local || previous.localRevision === state.versions.get(row.id)) &&
             !(startupCloudRefresh && row.id === state.active && !elements.mainLayout.inert);
           try {
