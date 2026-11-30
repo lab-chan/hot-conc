@@ -1676,6 +1676,7 @@ function clearBoardUrlParam(sourceUrl = null) {
   clearPasteTarget();
   const url = sourceUrl || new URL(window.location.href);
   if (!url.searchParams.has("board")) return;
+  url.searchParams.set("mode", "seojung");
   url.searchParams.delete("board");
   window.history.replaceState({}, "", url.toString());
 }
@@ -6117,7 +6118,7 @@ function getWorkspaceBoardUrl(season, id) {
   const url = new URL(location.href);
   for (const key of ["mode", "board", "winterBoard", "newBoardRequest"]) url.searchParams.delete(key);
   if (url.hash === "#cloud-panel") url.hash = "";
-  if (season === "hanjung") url.searchParams.set("mode", season);
+  url.searchParams.set("mode", season);
   if (id) url.searchParams.set(season === "hanjung" ? "winterBoard" : "board", id);
   setWorkspaceFolderParams(url);
   return url;
@@ -6148,8 +6149,9 @@ function rememberWorkspaceListView(destination, keepListView = true) {
       destination,
       search: keepListView && !elements.boardSearchBar.hidden ? elements.boardSearchInput.value : null,
       scrollTop: keepListView ? elements.boardList.scrollTop : 0,
-      summerBytes: workspaceStorageBytes.seojung,
-      winterBytes: winterConfig?.supabaseUrl && winterConfig.supabasePublishableKey ? undefined : workspaceStorageBytes.hanjung,
+      summerBytes: workspaceStorageBytes.seojung ?? carriedStorageBytes.seojung,
+      winterBytes: winterConfig?.supabaseUrl && winterConfig.supabasePublishableKey
+        ? undefined : workspaceStorageBytes.hanjung ?? carriedStorageBytes.hanjung,
       summerRows,
     }));
   } catch { /* Navigation remains available when tab storage is blocked. */ }
@@ -6243,7 +6245,7 @@ function bindWorkspaceLibrary(season, render, createBoard, guardNavigation, init
     if (!link || event.defaultPrevented || event.button > 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     void guardNavigation(link, () => {
-      if (link.classList.contains("board-open-button")) rememberWorkspaceListView(link.href);
+      rememberWorkspaceListView(link.href);
       location.assign(link.href);
     });
   });
@@ -6909,26 +6911,24 @@ function updateWorkspaceStorage(season, bytes) {
 }
 
 function renderWorkspaceStorage() {
-  const values = Object.values(workspaceStorageBytes);
+  const summer = workspaceStorageBytes.seojung === undefined ? carriedStorageBytes.seojung : workspaceStorageBytes.seojung;
+  const winter = workspaceStorageBytes.hanjung === undefined ? carriedStorageBytes.hanjung : workspaceStorageBytes.hanjung;
+  const values = [summer, winter];
   const available = values.filter(Number.isFinite);
-  const total = available.reduce((sum, value) => sum + value, 0);
   const pending = values.includes(undefined);
   const partial = available.length < values.length;
-  const carried = Object.values(carriedStorageBytes).filter(Number.isFinite);
-  const carry = carried.length > 0;
-  const shownBytes = carried.reduce((sum, value) => sum + value, total);
-  const amount = `${workspaceStorageBytes.seojung || carriedStorageBytes.seojung ? "약 " : ""}${formatBytes(shownBytes)}`;
-  const text = carry ? `${amount} · 갱신 중` : !available.length ? pending ? "—" : "확인 불가"
-    : partial ? total ? `${amount} · 일부` : pending ? "—" : "0 B · 일부" : amount;
+  const shownBytes = available.reduce((sum, value) => sum + value, 0);
+  const hasEstimate = !pending && available.length > 0;
+  const amount = `${summer > 0 ? "약 " : ""}${formatBytes(shownBytes)}`;
+  const text = hasEstimate ? amount : pending ? "" : "확인 불가";
   if (elements.storageMeterText.textContent !== text) elements.storageMeterText.textContent = text;
   const gauge = document.getElementById("storageMeterGauge");
   const configuredMb = Number(config.storageLimitMb);
   const limit = Number.isFinite(configuredMb) && configuredMb > 0 ? configuredMb * 1024 ** 2 : STORAGE_DISPLAY_LIMIT_BYTES;
   if (gauge.max !== limit) gauge.max = limit;
-  const fill = Math.min(shownBytes, limit);
+  const fill = hasEstimate ? Math.min(shownBytes, limit) : 0;
   if (gauge.value !== fill) gauge.value = fill;
-  const hasEstimate = carry || !partial || total > 0;
-  const prefix = carry ? "이전 용량 포함 · 갱신 중 · " : partial ? "확인된 일부 용량 · " : "";
+  const prefix = partial ? "확인된 일부 용량 · " : "";
   const description = hasEstimate ? `${prefix}표시 기준 ${formatBytes(limit)} 대비 ${Math.round(shownBytes / limit * 100)}%`
     : pending ? "용량 확인 중" : "전체 용량 확인 불가";
   gauge.title = description;
@@ -9979,7 +9979,6 @@ if (document.documentElement.dataset.season === "hanjung") {
     ]);
     const defaultWinterSite = Object.freeze({ id: "default-sejong-cheonan-site", name: DEFAULT_PROJECT_NAME });
     const seasonPeriodKey = "winter-season-period";
-    const defaultSeasonPeriod = Object.freeze({ from: "2026-11-30", to: "2027-02-14" });
     const state = {
       database: null, boards: new Map(), sites: [], captures: new Map(), active: null, recentSite: "",
       daySlotAdmin: !cloud && loadAdminMode(), session: null, busy: new Set(), runtimeWeather: new Map(), forecastCache: new Map(),
@@ -9987,7 +9986,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       tasks: Promise.resolve(), versions: new Map(), writes: new Map(), failed: new Set(), conflicts: new Set(),
       photoUrls: new Map(), unavailablePhotoBlobs: new WeakSet(),
       previewVisible: false, previewToken: 0, previewTimer: null, previewBuilding: false, pendingPreview: null,
-      pasteSlot: null, viewerTrigger: null, seasonPeriod: defaultSeasonPeriod,
+      pasteSlot: null, viewerTrigger: null, seasonPeriod: defaultWinterSeasonPeriod,
     };
     const winterStoredBoardSizes = new Map();
     const winterDayWorkspace = createDayWorkspace(byId("summaryList"), byId("journal-slots"), clearPhotoPasteSlot);
@@ -10306,7 +10305,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         if (item.name === "curingMethod") item.checked = board?.curingMethod === item.value;
       }
       applyWinterPourDateUi(board);
-      renderLocalForecastArea(board);
+      renderLocalForecastArea(board, site);
       renderSaveRetry();
     }
 
@@ -10588,6 +10587,9 @@ if (document.documentElement.dataset.season === "hanjung") {
       addDay.title = addDayHint;
       addDay.setAttribute("aria-description", addDayHint);
       summary.setAttribute("aria-description", dayRange);
+      const rangeLabel = byId("winterPhotoDayRange");
+      rangeLabel.hidden = photos.length === HANJUNG_DEFAULT_DAY_COUNT;
+      if (!rangeLabel.hidden && rangeLabel.textContent !== dayRange) rangeLabel.textContent = dayRange;
       const slots = photos.map((_, index) => index + 1);
       const preferred = slots.filter(day => hasUsablePhoto(photos[day - 1])).at(-1);
       const sameScope = winterDayWorkspace.prepare(board?.id || "", slots, preferred);
@@ -11217,19 +11219,23 @@ if (document.documentElement.dataset.season === "hanjung") {
         (weatherCaptureAreas.length === 1 ? weatherCaptureAreas[0] : "");
     }
 
-    function renderLocalForecastArea(board) {
+    function renderLocalForecastArea(board, site) {
       const container = byId("forecastAreaField");
       const select = byId("forecastAreaInput");
+      const headerText = byId("forecastAreaText");
       const stored = normalizeWeatherCaptureArea(board?.forecastArea);
       const stale = Boolean(stored && !weatherCaptureAreas.includes(stored));
-      const available = automaticForecastEvidence && board && !board.lock &&
-        (!forecastEvidenceFrom || !board.pourDate || board.pourDate >= forecastEvidenceFrom);
-      const selectedArea = available ? localWeatherCaptureArea(board) : "";
-      const visible = Boolean(available && (weatherCaptureAreas.length > 1 || !selectedArea));
-      container.hidden = select.disabled = !visible;
-      if (!visible) return;
+      const available = automaticForecastEvidence &&
+        (!forecastEvidenceFrom || !board?.pourDate || board.pourDate >= forecastEvidenceFrom);
+      const selectedArea = available ? localWeatherCaptureArea(board || { site }) : "";
       const shortNames = weatherCaptureAreas.map(area => area.split(" ").at(-1));
       const distinct = new Set(shortNames).size === weatherCaptureAreas.length;
+      const label = distinct ? selectedArea.split(" ").at(-1) : selectedArea;
+      headerText.hidden = !selectedArea;
+      if (headerText.textContent !== label) headerText.textContent = label;
+      const visible = Boolean(available && board && !board.lock && (weatherCaptureAreas.length > 1 || !selectedArea));
+      container.hidden = select.disabled = !visible;
+      if (!visible) return;
       const options = weatherCaptureAreas.map((area, index) => new Option(distinct ? shortNames[index] : area, area));
       if (!selectedArea) {
         const placeholder = new Option("지역 선택", "");
@@ -11850,7 +11856,6 @@ if (document.documentElement.dataset.season === "hanjung") {
         part.focus();
       });
       on("board-form", "submit", event => event.preventDefault());
-      on("forecastAreaInput", "change", handleBoardInput);
       on("winter-retry-save", "click", async () => {
         const board = current();
         if (!board) return;

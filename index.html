@@ -8,17 +8,68 @@
     <title>서중 · 한중 양생 사진대지</title>
     <link rel="icon" href="data:,">
     <script>
-      const season = new URL(location.href).searchParams.get("mode") === "hanjung" ? "hanjung" : "seojung";
-      document.documentElement.dataset.season = season;
-      if (season === "seojung") {
-        const link = document.createElement("link");
-        link.rel = "preconnect";
-        link.href = "https://cdn.jsdelivr.net";
-        document.head.append(link);
+      const defaultWinterSeasonPeriod = Object.freeze({ from: "2026-11-30", to: "2027-02-14" });
+      const params = new URL(location.href).searchParams;
+      const requestedSeason = params.get("mode");
+      const folderSeason = /^\d{4}$/.test(params.get("listYear") || "") ? params.get("listSeason") : null;
+      const seoulDate = new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const linkedSeason = ["seojung", "hanjung"].includes(requestedSeason) ? requestedSeason
+        : params.get("winterBoard") ? "hanjung"
+        : params.get("board") ? "seojung"
+        : ["seojung", "hanjung"].includes(folderSeason) ? folderSeason
+        : "";
+      const seasonForPeriod = period => period.from <= seoulDate && seoulDate <= period.to ? "hanjung" : "seojung";
+      document.documentElement.dataset.season = linkedSeason || seasonForPeriod(defaultWinterSeasonPeriod);
+
+      function readStartupWinterPeriod() {
+        return new Promise(resolve => {
+          const isDate = value => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+            Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+          const finish = period => {
+            clearTimeout(timeout);
+            resolve(isDate(period?.from) && isDate(period?.to) && period.from <= period.to
+              ? period : defaultWinterSeasonPeriod);
+          };
+          const timeout = setTimeout(finish, 850);
+          try {
+            const request = indexedDB.open("hanjung-field-boards");
+            // Checking the launch season must never create or migrate the board database.
+            request.onupgradeneeded = () => request.transaction.abort();
+            request.onerror = request.onblocked = () => finish();
+            request.onsuccess = () => {
+              const database = request.result;
+              try {
+                if (!database.objectStoreNames.contains("preferences")) {
+                  finish();
+                  return;
+                }
+                const preference = database.transaction("preferences").objectStore("preferences").get("winter-season-period");
+                preference.onsuccess = () => finish(preference.result?.value);
+                preference.onerror = () => finish();
+              } catch {
+                finish();
+              } finally {
+                database.close();
+              }
+            };
+          } catch {
+            finish();
+          }
+        });
       }
+      const workspaceSeasonReady = (linkedSeason ? Promise.resolve(linkedSeason) : readStartupWinterPeriod().then(seasonForPeriod))
+        .then(season => {
+          document.documentElement.dataset.season = season;
+          if (season === "seojung") {
+            const link = document.createElement("link");
+            link.rel = "preconnect";
+            link.href = "https://cdn.jsdelivr.net";
+            document.head.append(link);
+          }
+        });
     </script>
     <style>html:not([data-season="hanjung"]) [data-season-only="hanjung"],html[data-season="hanjung"] [data-season-only="seojung"]{display:none!important}</style>
-    <link rel="stylesheet" href="./styles.css?v=20261201-3">
+    <link rel="stylesheet" href="./styles.css?v=20261201-4">
   </head>
   <body>
     <div class="app curing-workspace">
@@ -43,13 +94,11 @@
         </div>
         <div class="topbar-meta">
           <time id="appToday" class="topbar-today" title="오늘 · 한국시간"></time>
-          <div id="forecastAreaField" class="topbar-forecast" data-season-only="hanjung" hidden>
-            <select id="forecastAreaInput" name="forecastArea" form="board-form" aria-label="예보 지역" disabled></select>
-          </div>
+          <span id="forecastAreaText" class="topbar-forecast" data-season-only="hanjung" title="예보 지역" hidden></span>
           <div id="storageMeter" class="storage-meter" aria-label="전체 사진·캡처 용량" title="서중 사진 추정량과 이 기기에 보관된 한중 사진·캡처 용량의 합계입니다. 미동기화 공유 파일과 브라우저 전체 사용량은 포함되지 않습니다.">
             <div class="storage-meter-row">
               <span id="storageMeterLabel">용량</span>
-              <strong id="storageMeterText">—</strong>
+              <strong id="storageMeterText"></strong>
             </div>
             <meter id="storageMeterGauge" min="0" max="1" value="0" aria-label="용량 표시 기준 대비" aria-hidden="true"></meter>
           </div>
@@ -136,13 +185,18 @@
             </div>
           </div>
           <div class="standard-block">
-            <h2>도로공사 방침 · 세종~천안 한중 콘크리트 관리방안 (2025.11.)</h2>
-            <ul>
-              <li><b>시공계획</b> 타설 전일 <strong>15시까지</strong> 일일타설계획을 작성해 공구감독 사전승인 및 제출</li>
-              <li><b>증기양생</b> 동절기 교량·BOX 등 <strong>주요 구조물</strong>에 실시. 양생 면적에 맞는 보일러와 예비 보일러 준비</li>
-              <li><b>온도관리</b> 온도계 <strong>천막 외부 1곳·내부 2곳 이상</strong> 설치. 양생 시간과 온도를 자동 기록하고 온도관리 기록대장 비치</li>
-              <li><b>보온</b> 증기양생 완료 후 <strong>최소 2일간 보온천막 유지</strong></li>
-              <li><b>품질검사</b> 표준양생 공시체에 더해 <strong>현장양생 공시체 최소 9개</strong> 제작. 타설계획부터 압축강도 확인까지 기록 관리</li>
+            <h2>한중콘크리트 관리방안 (세종천안 품질안전부, 2025.11.)</h2>
+            <ul style="list-style: none; padding-left: 0">
+              <li>(1) 적용 : KCS·EXCS 14 20 40에 따르되 아래 사항 추가</li>
+              <li>(2) 보온양생</li>
+              <li style="padding-left: 1em">① 주요 구조물은 반드시 증기양생 실시 (교량,BOX 등)</li>
+              <li style="padding-left: 1em">② 보일러 사전준비 (규격, 수량, 예비 보일러)</li>
+              <li style="padding-left: 1em">③ 온도계 3개소 설치 (외부 1개, 내부 2개)</li>
+              <li style="padding-left: 1em">④ 양생 완료 후, 최소 2일까지 천막 제거 금지</li>
+              <li>(3) 행정 관리사항</li>
+              <li style="padding-left: 1em">① 일일 타설 계획서 작성 (감독 사전승인 및 사업단 제출)</li>
+              <li style="padding-left: 1em">② 관리대장 및 양생관리 현황 제출 (전경, 근경 사진첨부)</li>
+              <li>(4) 균열관리 : 타설 후, 즉시 양생제 살포 시행</li>
             </ul>
           </div>
         </div>
@@ -234,6 +288,10 @@
               <textarea id="pourPartInput" class="board-field-control" name="part" rows="1" wrap="off" placeholder="예: 금단교 A1(세종) 벽체 1단" autocomplete="off"></textarea>
               <button id="pourPartLineBreakButton" class="line-break-button" type="button" title="타설부위 현재 커서 위치에서 줄바꿈 · 출력 최대 3줄" aria-label="타설부위 현재 커서 위치에서 줄바꿈" aria-controls="pourPartInput">↵ 줄바꿈</button>
             </div>
+            <div id="forecastAreaField" class="field forecast-area-field" data-season-only="hanjung" hidden>
+              <label class="field-label" for="forecastAreaInput">예보 지역</label>
+              <select id="forecastAreaInput" class="board-field-control" name="forecastArea" disabled></select>
+            </div>
           </div>
 
           </form>
@@ -264,6 +322,7 @@
               <button id="add-photo-day" type="button" class="small-button" data-season-only="hanjung" aria-controls="dayGrid" aria-label="양생 사진 일차 추가">+ 추가</button>
             </div>
           </div>
+          <p id="winterPhotoDayRange" class="photo-day-range" data-season-only="hanjung" hidden></p>
           <div class="summary-row">
             <div id="summaryList" class="summary-list" role="group" aria-label="일차별 양생 사진 선택"></div>
           </div>
@@ -398,6 +457,12 @@
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
     <script src="./config.js?v=20261127-8"></script>
-    <script src="./app.js?v=20261201-4"></script>
+    <script>
+      workspaceSeasonReady.then(() => {
+        const appScript = document.createElement("script");
+        appScript.src = "./app.js?v=20261201-6";
+        document.body.append(appScript);
+      });
+    </script>
   </body>
 </html>
