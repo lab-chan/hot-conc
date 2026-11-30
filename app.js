@@ -22,6 +22,7 @@ const PHOTO_MISSING_TEXT = "사진 미등록";
 const PHOTO_UNAVAILABLE_TEXT = "사진 확인 필요";
 const PHOTO_LOAD_ERROR_TEXT = "등록 사진을 불러오지 못했습니다";
 const PHOTO_PASTE_SLOT_TITLE = "여기를 누른 뒤 Ctrl+V로 붙여넣기";
+const PHOTO_PICK_SLOT_TITLE = "사진 선택";
 const PHOTO_FILE_LABELS = { take: "촬영", choose: "첨부" };
 const winterCuringMethods = new Map([["insulation", "보온양생"], ["steam", "증기양생"]]);
 const PHOTO_BOARD_LIST_EMPTY_TEXT = "등록된 사진대지가 없습니다.";
@@ -217,7 +218,6 @@ const elements = {
   photoViewerImage: document.getElementById("photoViewerImage"),
   photoViewerClose: document.getElementById("photoViewerClose"),
   syncStatus: document.getElementById("syncStatus"),
-  liveSyncStatus: document.getElementById("liveSyncStatus"),
   storageCleanupNotice: document.getElementById("storageCleanupNotice"),
   retryCleanupQueue: document.getElementById("retryCleanupQueue"),
   toast: document.getElementById("toast"),
@@ -242,6 +242,9 @@ let weatherMismatchFilterActive = false;
 let weatherAuditDetail = "";
 let weatherAuditMarkup = "";
 let realtimeChannel = null;
+let realtimeNeedsReconcile = false;
+let realtimeReconnectTimer = null;
+let realtimeReconnectDelay = REALTIME_REFRESH_RETRY_MIN_MS;
 let metaSaveTimer = null;
 let isMetaSaveInProgress = false;
 let metaSavePromise = null;
@@ -331,6 +334,8 @@ const normalizedStandardDocumentPages = new WeakMap();
 const standardDocumentCovers = new Map();
 let isInitializing = false;
 let standardDocumentScrollFrame = 0;
+let standardDocumentSearchJump = null;
+let standardDocumentReadingPosition = null;
 let standardDocumentSearchTimer = null;
 let standardDocumentSearchRequest = 0;
 let lastStandardZoomAt = -Infinity;
@@ -480,9 +485,11 @@ function bindEvents(initialInventory) {
   }
   elements.printButton.addEventListener("click", () => handlePrint());
   elements.nativePrintButton?.addEventListener("click", () => handlePrint("print"));
-  document.getElementById("kakaoPdfBackupButton")?.addEventListener("click", downloadKakaoLocalBoard);
-  elements.prevPourDateButton.addEventListener("click", () => shiftPourDate(-1));
-  elements.nextPourDateButton.addEventListener("click", () => shiftPourDate(1));
+  bindPourDateControl({
+    getDate: () => state.pourDate,
+    commit: commitSummerPourDate,
+    needsSave: date => Boolean(state.shareCode && date !== lastSyncedMeta.pourDate),
+  });
   window.addEventListener("popstate", () => {
     syncUrlToCurrentBoard();
   });
@@ -504,20 +511,10 @@ function bindEvents(initialInventory) {
     if (!button) return;
     openBoard(button.dataset.boardCode);
   });
-  [elements.projectNameInput, elements.pourPartInput, elements.pourDateInput].forEach((input) => {
+  [elements.projectNameInput, elements.pourPartInput].forEach((input) => {
     input.addEventListener("input", () => {
       if (input === elements.pourPartInput && (isPourPartComposing || suppressPourPartCommitSave)) return;
-      if (input === elements.pourDateInput && !isValidDateKey(input.value)) {
-        window.clearTimeout(metaSaveTimer);
-        metaSaveTimer = null;
-        return;
-      }
       handleMetaInputChange(input);
-    });
-    input.addEventListener("change", () => {
-      // 텍스트 입력은 자동저장을 예약하고 blur에서 확정합니다.
-      if (input !== elements.pourDateInput || !isValidDateKey(input.value)) return;
-      flushMetaSave();
     });
     input.addEventListener("blur", (event) => {
       if (event.relatedTarget?.closest(".confirm-overlay")) return;
@@ -561,13 +558,20 @@ function bindEvents(initialInventory) {
     if (isFilePickerOpen) return;
     if (document.visibilityState === "hidden") {
       flushMetaSave({ silent: true });
+    } else {
+      resumeRealtimeSync();
     }
   });
+  window.addEventListener("online", resumeRealtimeSync);
+  window.addEventListener("pageshow", (event) => { if (event.persisted) resumeRealtimeSync(); });
   window.addEventListener("focus", endFilePickSoon);
 
   elements.dayGrid.addEventListener("pointerdown", (event) => {
     if (event.target.closest(".file-control")) {
       beginFilePick();
+    }
+    if (event.target.closest("[data-paste-day]") && prefersPhotoPicker(event) && isMetaInputFocused()) {
+      event.preventDefault();
     }
   });
 
@@ -593,6 +597,12 @@ function bindEvents(initialInventory) {
     await flushPendingRealtimeRefresh();
   });
 
+  elements.dayGrid.addEventListener("cancel", (event) => {
+    if (!event.target.matches("input[type='file']")) return;
+    endFilePickNow();
+    void flushPendingRealtimeRefresh();
+  });
+
   elements.dayGrid.addEventListener("click", async (event) => {
     const rainButton = event.target.closest("[data-rain-day]");
     if (rainButton) {
@@ -602,7 +612,14 @@ function bindEvents(initialInventory) {
 
     const pasteSlot = event.target.closest("[data-paste-day]");
     if (pasteSlot) {
-      setPasteTarget(Number(pasteSlot.dataset.pasteDay));
+      if (prefersPhotoPicker(event)) {
+        clearPasteTarget();
+        if (showCloudReadBlock()) return;
+        const input = document.getElementById(`gallery-${pasteSlot.dataset.pasteDay}`);
+        input?.click();
+      } else {
+        setPasteTarget(Number(pasteSlot.dataset.pasteDay));
+      }
       return;
     }
 
@@ -666,6 +683,11 @@ function bindStandardDocumentViewer() {
     moveToStandardDocumentSearchMatch(event.shiftKey ? -1 : 1);
   });
   elements.standardDocStage.addEventListener("scroll", handleStandardDocumentScroll, { passive: true });
+  if (typeof ResizeObserver === "function") {
+    new ResizeObserver(() => {
+      if (!elements.standardDocViewer.hidden) syncStandardDocumentPageFromScroll();
+    }).observe(elements.standardDocStage);
+  } else window.addEventListener("resize", handleStandardDocumentScroll, { passive: true });
   elements.standardDocStage.addEventListener("wheel", event => {
     if (!event.ctrlKey || !event.deltaY) return;
     event.preventDefault();
@@ -684,6 +706,17 @@ function setStandardDocumentSearchOpen(open) {
     return;
   }
   elements.standardDocSearchInput.focus({ preventScroll: true });
+}
+
+function isHandheldBrowser() {
+  const { userAgent, maxTouchPoints } = navigator;
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(userAgent) ||
+    (/Macintosh/i.test(userAgent) && maxTouchPoints > 1);
+}
+
+function prefersPhotoPicker(event) {
+  return event?.pointerType === "touch" || event?.pointerType === "pen" ||
+    isHandheldBrowser() || Boolean(window.matchMedia?.("(pointer: coarse)")?.matches);
 }
 
 function setPasteTarget(day) {
@@ -947,6 +980,7 @@ function openStandardDocumentViewer(documentKey) {
   lastStandardDocumentTrigger = document.activeElement;
   activeStandardDocumentKey = documentKey;
   activeStandardDocumentPage = 1;
+  standardDocumentReadingPosition = null;
   standardDocumentZoom = 1;
   lastStandardZoomAt = -Infinity;
   setStandardDocumentSearchOpen(false);
@@ -957,6 +991,7 @@ function openStandardDocumentViewer(documentKey) {
   renderStandardDocumentPages(documentConfig);
   renderStandardDocumentZoom();
   elements.standardDocStage.scrollTo(0, 0);
+  syncStandardDocumentPageFromScroll();
   elements.standardDocClose.focus({ preventScroll: true });
 }
 
@@ -964,6 +999,7 @@ function closeStandardDocumentViewer() {
   const wasOpen = !elements.standardDocViewer.hidden;
   elements.standardDocViewer.hidden = true;
   activeStandardDocumentKey = "";
+  standardDocumentReadingPosition = null;
   resetStandardDocumentSearch();
   document.body.classList.remove("viewer-open");
   if (wasOpen && lastStandardDocumentTrigger?.isConnected) {
@@ -994,6 +1030,8 @@ function adjustStandardDocumentZoom(delta, event = null) {
     stage.scrollLeft += after.left - x + after.width * (x - before.left) / before.width;
     stage.scrollTop += after.top - y + after.height * (y - before.top) / before.height;
   }
+  standardDocumentReadingPosition = null;
+  syncStandardDocumentPageFromScroll();
 }
 
 function renderStandardDocumentPages(documentConfig) {
@@ -1054,49 +1092,92 @@ function getActiveStandardDocument() {
   return STANDARD_DOCUMENTS[activeStandardDocumentKey] || null;
 }
 
-function scrollStandardDocumentPageIntoView(pageNumber, { behavior = "smooth" } = {}) {
+function scrollStandardDocumentSearchMatchIntoView(pageNumber) {
   const pageElement = elements.standardDocPages.querySelector(`[data-standard-page="${pageNumber}"]`);
   if (!pageElement) return;
 
-  const relativePageTop = pageElement.offsetTop - elements.standardDocPages.offsetTop;
-  elements.standardDocStage.scrollTo({
-    left: 0,
-    top: Math.max(0, relativePageTop - 8),
-    behavior,
-  });
+  const stage = elements.standardDocStage;
+  const highlight = pageElement.querySelector(".standard-doc-search-highlight");
+  if (!highlight) return;
+
+  const viewport = stage.getBoundingClientRect();
+  const match = highlight.getBoundingClientRect();
+  const top = stage.scrollTop + (match.top + match.bottom) / 2 - standardDocumentReadingLine(stage, viewport);
+  let left = stage.scrollLeft;
+  if (match.left < viewport.left || match.right > viewport.left + stage.clientWidth) {
+    left += (match.left + match.right - stage.clientWidth) / 2 - viewport.left;
+  }
+  stage.scrollTo({ left, top, behavior: "auto" });
+  standardDocumentSearchJump = { top: stage.scrollTop, left: stage.scrollLeft, width: stage.clientWidth, height: stage.clientHeight };
+  standardDocumentReadingPosition = getStandardDocumentReadingPosition(stage, viewport);
+}
+
+function standardDocumentReadingLine(stage, viewport) {
+  return viewport.top + Math.min(180, stage.clientHeight * 0.32);
 }
 
 function handleStandardDocumentScroll() {
-  if (elements.standardDocViewer.hidden || !standardDocumentSearchMatches.length || standardDocumentScrollFrame) return;
+  if (elements.standardDocViewer.hidden || standardDocumentScrollFrame) return;
 
   standardDocumentScrollFrame = requestAnimationFrame(() => {
     standardDocumentScrollFrame = 0;
-    if (standardDocumentSearchMatches.length) syncStandardDocumentPageFromScroll();
+    syncStandardDocumentPageFromScroll();
   });
+}
+
+function getStandardDocumentReadingPosition(stage, viewport) {
+  const referenceY = standardDocumentReadingLine(stage, viewport);
+  let page;
+  let bounds;
+  let smallestDistance = Infinity;
+  for (const candidate of elements.standardDocPages.children) {
+    const rect = candidate.getBoundingClientRect();
+    if (rect.top >= viewport.bottom - 12) break;
+    if (rect.bottom <= viewport.top + 12) continue;
+    const distance = Math.max(rect.top - referenceY, referenceY - rect.bottom, 0);
+    if (distance < smallestDistance) {
+      page = candidate;
+      bounds = rect;
+      smallestDistance = distance;
+      if (distance === 0) break;
+    }
+  }
+  if (!bounds?.height || !bounds.width) return null;
+  return {
+    page, width: stage.clientWidth, height: stage.clientHeight,
+    y: stage.scrollTop > 0 ? clamp((referenceY - bounds.top) / bounds.height, 0, 1) : null,
+    x: stage.scrollLeft > 0 ? clamp((viewport.left + stage.clientWidth / 2 - bounds.left) / bounds.width, 0, 1) : null,
+  };
 }
 
 function syncStandardDocumentPageFromScroll() {
   const documentConfig = getActiveStandardDocument();
   if (!documentConfig) return;
 
-  const stageRect = elements.standardDocStage.getBoundingClientRect();
-  const referenceY = stageRect.top + Math.min(180, elements.standardDocStage.clientHeight * 0.32);
-  const pageElements = Array.from(elements.standardDocPages.querySelectorAll("[data-standard-page]"));
-  let currentPage = activeStandardDocumentPage;
-  let smallestDistance = Number.POSITIVE_INFINITY;
-
-  pageElements.forEach((pageElement) => {
-    const rect = pageElement.getBoundingClientRect();
-    const isVisible = rect.bottom > stageRect.top + 12 && rect.top < stageRect.bottom - 12;
-    if (!isVisible) return;
-
-    const distance = Math.abs(rect.top - referenceY);
-    if (distance < smallestDistance) {
-      smallestDistance = distance;
-      currentPage = Number(pageElement.dataset.standardPage);
+  const stage = elements.standardDocStage;
+  const jump = standardDocumentSearchJump;
+  if (jump) {
+    if (stage.clientWidth !== jump.width || stage.clientHeight !== jump.height) {
+      scrollStandardDocumentSearchMatchIntoView(activeStandardDocumentPage);
+      return;
     }
-  });
-
+    // At the document edge, a search jump can stop before its target reaches the anchor.
+    if (stage.scrollTop === jump.top && stage.scrollLeft === jump.left) return;
+    standardDocumentSearchJump = null;
+  }
+  const stageRect = stage.getBoundingClientRect();
+  const reading = standardDocumentReadingPosition;
+  if (reading && (stage.clientWidth !== reading.width || stage.clientHeight !== reading.height)) {
+    const page = reading.page.getBoundingClientRect();
+    stage.scrollTo({
+      top: reading.y === null ? 0 : stage.scrollTop + page.top + page.height * reading.y - standardDocumentReadingLine(stage, stageRect),
+      left: reading.x === null ? 0 : stage.scrollLeft + page.left + page.width * reading.x - stageRect.left - stage.clientWidth / 2,
+      behavior: "auto",
+    });
+  }
+  const position = standardDocumentReadingPosition = getStandardDocumentReadingPosition(stage, stageRect);
+  if (!position) return;
+  const currentPage = Number(position.page.dataset.standardPage);
   if (currentPage === activeStandardDocumentPage) return;
   activeStandardDocumentPage = clamp(currentPage, 1, documentConfig.pages.length);
   renderStandardDocumentSearchState();
@@ -1104,6 +1185,7 @@ function syncStandardDocumentPageFromScroll() {
 
 function resetStandardDocumentSearch() {
   cancelStandardDocumentSearch();
+  standardDocumentSearchJump = null;
   standardDocumentSearchMatches = [];
   if (elements.standardDocSearchInput) {
     elements.standardDocSearchInput.value = "";
@@ -1170,7 +1252,7 @@ async function handleStandardDocumentSearchInput() {
       standardDocumentSearchMatches[0];
     activeStandardDocumentPage = nextMatch.page;
     renderStandardDocumentSearchState();
-    scrollStandardDocumentPageIntoView(activeStandardDocumentPage, { behavior: "auto" });
+    scrollStandardDocumentSearchMatchIntoView(activeStandardDocumentPage);
   }
 }
 
@@ -1289,7 +1371,7 @@ function moveToStandardDocumentSearchMatch(direction) {
 
   activeStandardDocumentPage = nextMatch.page;
   renderStandardDocumentSearchState();
-  scrollStandardDocumentPageIntoView(activeStandardDocumentPage, { behavior: "auto" });
+  scrollStandardDocumentSearchMatchIntoView(activeStandardDocumentPage);
 }
 
 function renderStandardDocumentSearchState() {
@@ -1414,12 +1496,7 @@ async function setupCloudMode(enableWorkspace) {
     }
   }
   if (state.boardId && !getCurrentCloudReadBlockReason()) {
-    try {
-      await subscribeToChanges();
-    } catch (error) {
-      console.warn(error);
-      setRealtimeSyncStatus("실시간 갱신에 연결하지 못했습니다. 공유 저장 상태를 확인해 주세요.");
-    }
+    await subscribeToChanges().catch(console.warn);
   }
   if (startupBoardToken === boardLoadToken && (isInitializing || issues.length)) setSyncStatus(issues.join("\n"));
   renderBrowserLocalRecords();
@@ -1597,8 +1674,6 @@ function syncUrlToCurrentBoard() {
 
 function clearBoardUrlParam(sourceUrl = null) {
   clearPasteTarget();
-  const kakaoPdfNotice = document.getElementById("kakaoPdfNotice");
-  if (kakaoPdfNotice) kakaoPdfNotice.hidden = true;
   const url = sourceUrl || new URL(window.location.href);
   if (!url.searchParams.has("board")) return;
   url.searchParams.delete("board");
@@ -2122,59 +2197,213 @@ function countVisibleBoardPhotos() {
   return boardList.reduce((sum, board) => sum + Number(board.photoCount ?? board.completedCount ?? 0), 0);
 }
 
-async function shiftPourDate(offset) {
-  if (!canEditPourDate() || getCurrentCloudReadBlockReason()) return;
-  const current = elements.pourDateInput.value || state.pourDate || getSeoulTodayDateKey();
-  const next = addDays(current, offset);
-  elements.pourDateInput.value = toDateInputValue(next);
-  if (state.shareCode) await flushMetaSave();
-  else pullMetaFromInputs();
-  renderAll();
+async function commitSummerPourDate(date) {
+  if (!canEditPourDate() || showCurrentBoardActionBlock()) {
+    elements.pourDateInput.value = state.pourDate;
+    return;
+  }
+  const board = state;
+  elements.pourDateInput.value = date;
+  if (board.shareCode) {
+    await flushMetaSave();
+    if (state !== board) return;
+  } else {
+    pullMetaFromInputs();
+  }
+  renderMetaPreview();
+}
+
+function bindPourDateControl({ getDate, commit, needsSave = () => false, commitDraftOnInput = () => false, reportInvalid = showToast }) {
+  const { pourDateInput: input, prevPourDateButton, nextPourDateButton } = elements;
+  const dialog = document.getElementById("pourDateCalendar");
+  const monthLabel = document.getElementById("pourDateCalendarMonth");
+  const days = document.getElementById("pourDateCalendarDays");
+  const previousMonth = document.getElementById("pourDateCalendarPrev");
+  const nextMonth = document.getElementById("pourDateCalendarNext");
+  let selected, cursor;
+  let committing = false;
+
+  function editable() {
+    return !input.disabled && !input.readOnly && !committing;
+  }
+
+  async function selectDate(date) {
+    if (!editable()) return;
+    if (!isValidDateKey(date)) {
+      input.value = getDate() || "";
+      reportInvalid("타설일을 YYYY-MM-DD 형식으로 입력해 주세요.");
+      return;
+    }
+    if (date === getDate() && !needsSave(date)) return;
+    committing = true;
+    try {
+      await commit(date);
+    } finally {
+      committing = false;
+    }
+  }
+
+  function showMonth(focusDay) {
+    const [year, month] = cursor.slice(0, 7).split("-");
+    const date = new Date(`${year}-${month}-01T00:00:00Z`);
+    const firstWeekday = date.getUTCDay();
+    date.setUTCMonth(date.getUTCMonth() + 1, 0);
+    const lastDay = date.getUTCDate();
+    const today = getSeoulTodayDateKey();
+    monthLabel.textContent = `${year}년 ${Number(month)}월`;
+    const rows = [];
+    for (let start = -firstWeekday + 1; start <= lastDay; start += 7) {
+      const cells = Array.from({ length: 7 }, (_, index) => {
+        const day = start + index;
+        if (day < 1 || day > lastDay) return "<td></td>";
+        const key = `${year}-${month}-${String(day).padStart(2, "0")}`;
+        return `<td${key === selected ? ' class="winter-calendar-boundary"' : ""}>
+          <button type="button" data-date="${key}" tabindex="${key === cursor ? 0 : -1}" aria-label="${year}년 ${Number(month)}월 ${day}일"${key === today ? ' aria-current="date"' : ""} aria-pressed="${key === selected}">${day}</button>
+        </td>`;
+      });
+      rows.push(`<tr>${cells.join("")}</tr>`);
+    }
+    days.innerHTML = rows.join("");
+    previousMonth.disabled = year === "0000" && month === "01";
+    nextMonth.disabled = year === "9999" && month === "12";
+    if (focusDay) days.querySelector('[tabindex="0"]')?.focus();
+  }
+
+  function moveTo(date, focusDay) {
+    if (!isValidDateKey(date)) return;
+    cursor = date;
+    showMonth(focusDay);
+  }
+
+  function shiftMonth(amount, focusDay) {
+    const date = new Date(`${cursor.slice(0, 7)}-01T00:00:00Z`);
+    date.setUTCMonth(date.getUTCMonth() + amount + 1, 0);
+    date.setUTCDate(Math.min(Number(cursor.slice(8)), date.getUTCDate()));
+    moveTo(date.toISOString().split("T")[0], focusDay);
+  }
+
+  function shiftedDay(date, amount) {
+    const day = new Date(`${date}T00:00:00Z`);
+    day.setUTCDate(day.getUTCDate() + amount);
+    return day.toISOString().split("T")[0];
+  }
+
+  function openCalendar() {
+    if (!editable() || dialog.open) return;
+    selected = getDate();
+    cursor = isValidDateKey(selected) ? selected : getSeoulTodayDateKey();
+    showMonth(false);
+    dialog.showModal();
+    days.querySelector('[tabindex="0"]')?.focus();
+  }
+
+  const stepDay = offset => {
+    const current = isValidDateKey(getDate()) ? getDate() : getSeoulTodayDateKey();
+    void selectDate(shiftedDay(current, offset));
+  };
+  prevPourDateButton.addEventListener("click", () => stepDay(-1));
+  nextPourDateButton.addEventListener("click", () => stepDay(1));
+  input.addEventListener("click", openCalendar);
+  input.addEventListener("input", event => {
+    if (!event.isComposing && commitDraftOnInput() && isValidDateKey(input.value)) void selectDate(input.value);
+  });
+  input.addEventListener("change", () => {
+    if (input.readOnly || input.disabled) input.value = getDate() || "";
+    else void selectDate(input.value);
+  });
+  input.addEventListener("keydown", event => {
+    if (event.key !== "Enter" && !(event.altKey && event.key === "ArrowDown")) return;
+    event.preventDefault();
+    if (event.key === "Enter" && (input.value !== getDate() || needsSave(input.value))) void selectDate(input.value);
+    else openCalendar();
+  });
+  previousMonth.addEventListener("click", () => shiftMonth(-1, false));
+  nextMonth.addEventListener("click", () => shiftMonth(1, false));
+  document.getElementById("pourDateCalendarClose").addEventListener("click", () => dialog.close());
+  days.addEventListener("click", event => {
+    const date = event.target.closest("[data-date]")?.dataset.date;
+    if (!date) return;
+    dialog.close();
+    void selectDate(date);
+  });
+  const dayOffsets = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
+  days.addEventListener("keydown", event => {
+    const day = event.target.closest("[data-date]");
+    if (!day) return;
+    if (Object.hasOwn(dayOffsets, event.key)) {
+      event.preventDefault();
+      moveTo(shiftedDay(day.dataset.date, dayOffsets[event.key]), true);
+    } else if (event.key === "PageUp" || event.key === "PageDown") {
+      event.preventDefault();
+      shiftMonth((event.key === "PageUp" ? -1 : 1) * (event.shiftKey ? 12 : 1), true);
+    }
+  });
 }
 
 async function subscribeToChanges() {
   if (!dbClient || realtimeChannel) return;
 
-  realtimeChannel = dbClient
-    .channel("curing-photo-boards")
-    .on(
-      "postgres_changes",
-      {
-        event: "*",
-        schema: "public",
-        table: "photo_boards",
-      },
-      (payload) => {
+  let channel;
+  try {
+    channel = dbClient.channel("curing-photo-boards");
+    channel
+      .on("postgres_changes", { event: "*", schema: "public", table: "photo_boards" }, (payload) => {
+        if (realtimeChannel !== channel) return;
         const affectsCurrent = payload.new?.share_code === state.shareCode || payload.old?.share_code === state.shareCode;
         applyRealtimeBoardListChange(payload);
         if (affectsCurrent) {
           scheduleRealtimeRefresh({ refreshCurrentBoard: true, refreshList: false });
         }
-      }
-    )
-    .on(
-      "postgres_changes",
-      {
-        event: "*",
-        schema: "public",
-        table: "photo_entries",
-      },
-      (payload) => {
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "photo_entries" }, (payload) => {
+        if (realtimeChannel !== channel) return;
         const affectsCurrent = payload.new?.board_id === state.boardId || payload.old?.board_id === state.boardId;
         if (affectsCurrent) {
           scheduleRealtimeRefresh({ refreshCurrentBoard: true, refreshList: false });
         } else {
           applyRealtimePhotoEntryListChange(payload);
         }
-      }
-    )
-    .subscribe((status) => {
+      });
+    realtimeChannel = channel;
+    channel.subscribe((status) => {
+      if (realtimeChannel !== channel) return;
       if (status === "SUBSCRIBED") {
-        setRealtimeSyncStatus("");
+        window.clearTimeout(realtimeReconnectTimer);
+        realtimeReconnectTimer = null;
+        realtimeReconnectDelay = REALTIME_REFRESH_RETRY_MIN_MS;
+        if (realtimeNeedsReconcile) {
+          realtimeNeedsReconcile = false;
+          scheduleRealtimeRefresh({ refreshCurrentBoard: true, refreshList: true });
+        }
       } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
-        setRealtimeSyncStatus("실시간 갱신이 끊겼습니다. 최신 자료가 필요하면 연결을 확인하고 새로고침해 주세요.");
+        realtimeNeedsReconcile = true;
+        if (status === "CLOSED") {
+          realtimeChannel = null;
+          scheduleRealtimeReconnect();
+        }
       }
     });
+  } catch (error) {
+    if (realtimeChannel === channel) realtimeChannel = null;
+    realtimeNeedsReconcile = true;
+    scheduleRealtimeReconnect();
+    throw error;
+  }
+}
+
+function scheduleRealtimeReconnect() {
+  if (realtimeReconnectTimer !== null || document.hidden || !navigator.onLine) return;
+  realtimeReconnectTimer = window.setTimeout(() => {
+    realtimeReconnectTimer = null;
+    if (!document.hidden && navigator.onLine) void subscribeToChanges().catch(console.warn);
+  }, realtimeReconnectDelay);
+  realtimeReconnectDelay = Math.min(realtimeReconnectDelay * 2, REALTIME_REFRESH_RETRY_MAX_MS);
+}
+
+function resumeRealtimeSync() {
+  if (!dbClient || !realtimeNeedsReconcile || document.hidden || !navigator.onLine) return;
+  scheduleRealtimeRefresh({ refreshCurrentBoard: true, refreshList: true });
+  void subscribeToChanges().catch(console.warn);
 }
 
 function applyRealtimeBoardListChange(payload) {
@@ -2332,12 +2561,8 @@ function handleMetaInputChange(input) {
   queueMetaSave();
   // 현장명·타설부위는 일차 카드에 영향이 없습니다.
   // 글자 하나마다 dayGrid를 통째로 다시 만들면 사진 <img>가 매번 재생성돼 입력이 끊깁니다.
-  if (input === elements.pourDateInput) {
-    renderMetaPreview();
-  } else {
-    if (input === elements.pourPartInput) renderSummerBoardOverview();
-    renderPrintArea({ typing: true });
-  }
+  if (input === elements.pourPartInput) renderSummerBoardOverview();
+  renderPrintArea({ typing: true });
 }
 
 function insertPourPartLineBreak() {
@@ -3568,8 +3793,7 @@ async function preparePhotoEntry(photoType, day, file) {
     boardId: state.boardId,
     shareCode: state.shareCode,
   };
-  const uploadFile = await prepareImageFile(file);
-  const image = await resizeImage(uploadFile);
+  const image = await resizeImage(file);
   assertPhotoUploadContext(uploadContext);
   const entry = getEntry(day);
   const previousPhoto = getTypedPhoto(entry, normalizedType);
@@ -3857,11 +4081,7 @@ function setAdminMode(on) {
   isAdminMode = Boolean(on);
   if (!isAdminMode) weatherMismatchFilterActive = false;
   restoreLockedPourDate();
-  try {
-    localStorage.setItem(ADMIN_MODE_STORAGE_KEY, isAdminMode ? "1" : "0");
-  } catch {
-    // 개인 설정 저장 실패는 사진 저장과 별개로 조용히 무시합니다.
-  }
+  saveAdminModePreference(isAdminMode);
   applyAdminModeUi();
 
   renderAll();
@@ -3869,7 +4089,7 @@ function setAdminMode(on) {
 }
 
 function applyAdminModeUi() {
-  document.body.classList.toggle("admin-mode", isAdminMode);
+  renderAdminModeStatus(isAdminMode);
   const dateReadOnly = Boolean(getCurrentCloudBoardDateIssueReason());
   if (elements.projectNameInput) elements.projectNameInput.readOnly = dateReadOnly;
   if (elements.pourPartInput) elements.pourPartInput.readOnly = dateReadOnly;
@@ -3878,6 +4098,17 @@ function applyAdminModeUi() {
   if (elements.pourDateInput) elements.pourDateInput.readOnly = !dateEditable;
   if (elements.prevPourDateButton) elements.prevPourDateButton.disabled = !dateEditable;
   if (elements.nextPourDateButton) elements.nextPourDateButton.disabled = !dateEditable;
+}
+
+function saveAdminModePreference(enabled) {
+  try {
+    localStorage.setItem(ADMIN_MODE_STORAGE_KEY, enabled ? "1" : "0");
+  } catch { /* Storage restrictions do not prevent changing the current mode. */ }
+}
+
+function renderAdminModeStatus(enabled) {
+  document.body.classList.toggle("admin-mode", enabled);
+  document.getElementById("adminModeStatus").hidden = !enabled;
 }
 
 function isNewBoardDraft() {
@@ -5393,10 +5624,11 @@ function renderAll() {
 }
 
 function renderNewBoardButton() {
-  if (!elements.newBoardButton) return;
-  elements.newBoardButton.title = isNewBoardDraft()
-    ? "선택한 날짜로 새 사진대지 만들기"
-    : "새 사진대지 입력 시작";
+  const add = elements.newBoardButton;
+  if (!add) return;
+  const season = workspaceFolder.season || document.documentElement.dataset.season;
+  add.title = `${workspaceSeasonNames[season]} 사진대지 만들기`;
+  add.setAttribute("aria-label", add.title);
 }
 
 function renderMetaPreview() {
@@ -5569,6 +5801,7 @@ function renderBoardList() {
   const rows = visible.map(board => renderBoardListItemHtml(board));
   renderWorkspaceBoardRows(rows, "seojung", boardSearchQuery, {
     emptyText: getEmptyBoardListText(),
+    activeBoard: inventory.find(board => board.shareCode === state.shareCode),
     currentUnavailable: boardListUnavailable,
     currentLoading: initialCloudListLoading,
     showOther: !weatherMismatchFilterActive,
@@ -5959,60 +6192,51 @@ function bindWorkspaceLibrary(season, render, createBoard, guardNavigation, init
     document.getElementById("boardOverview").hidden = !open;
   });
   const folders = document.getElementById("boardYearFilters");
-  const chooser = document.getElementById("newBoardSeason");
+  const openBoardFolder = document.getElementById("boardFolderLocationOpen");
   const add = elements.newBoardButton;
   syncStandardPanelSeason();
-  const showChooser = visible => {
-    chooser.hidden = !visible;
-    add.setAttribute("aria-expanded", String(visible));
-    if (visible) chooser.querySelector("button").focus();
-  };
-  const createFor = (targetSeason) => {
-    showChooser(false);
-    add.focus({ preventScroll: true });
-    if (targetSeason === season) return createBoard();
-    void guardNavigation(add, () => {
-      const url = getWorkspaceBoardUrl(targetSeason);
-      const token = createShareCode();
-      sessionStorage.setItem(workspaceNewBoardKey, `${targetSeason}:${token}`);
-      url.searchParams.set("newBoardRequest", token);
-      rememberWorkspaceListView(url.href, false);
-      location.assign(url);
-    });
-  };
-  folders.addEventListener("click", event => {
-    const button = event.target.closest("button[data-board-year]");
-    if (!button) return;
-    const year = button.dataset.boardYear;
-    const leaf = button.dataset.boardSeason || "";
+  renderNewBoardButton();
+  const selectFolder = (year, leaf) => {
     if (leaf && year === workspaceFolder.year && leaf === workspaceFolder.season) return;
     if (!leaf && year === workspaceFolder.year && !workspaceFolder.season) workspaceFolder.year = "";
     else workspaceFolder.year = year;
     workspaceFolder.season = leaf;
     syncStandardPanelSeason();
+    renderNewBoardButton();
     elements.boardSearchInput.value = "";
     if (season === "seojung") boardSearchQuery = "";
     const url = new URL(location.href);
     setWorkspaceFolderParams(url);
     try { history.replaceState(history.state, "", url); } catch { /* File navigation keeps its current in-memory folder. */ }
-    showChooser(false);
     pendingWorkspaceListScroll = null;
     elements.boardList.scrollTop = 0;
     render();
+  };
+  folders.addEventListener("click", event => {
+    const button = event.target.closest("button[data-board-year]");
+    if (button) selectFolder(button.dataset.boardYear, button.dataset.boardSeason || "");
+  });
+  openBoardFolder.addEventListener("click", () => {
+    const year = openBoardFolder.dataset.boardYear;
+    if (!year) return;
+    selectFolder(year, season);
+    const active = elements.boardList.querySelector('[aria-current="true"]');
+    if (active) active.focus();
+    else folders.querySelector(`[data-folder-key="${year}-${season}"]`)?.focus({ preventScroll: true });
   });
   add.addEventListener("click", () => {
-    if (workspaceFolder.season) return createFor(workspaceFolder.season);
-    if (season === "seojung" && isNewBoardDraft() && elements.pourPartInput.value.trim()) return createFor(season);
-    showChooser(chooser.hidden);
-  });
-  chooser.addEventListener("click", event => {
-    const choice = event.target.closest("[data-new-board-season]");
-    if (choice) createFor(choice.dataset.newBoardSeason);
-  });
-  chooser.addEventListener("keydown", event => {
-    if (event.key !== "Escape") return;
-    showChooser(false);
-    add.focus();
+    const targetSeason = workspaceFolder.season || season;
+    if (targetSeason === season) return createBoard();
+    void guardNavigation(add, () => {
+      const url = getWorkspaceBoardUrl(targetSeason);
+      const token = createShareCode();
+      try {
+        sessionStorage.setItem(workspaceNewBoardKey, `${targetSeason}:${token}`);
+        url.searchParams.set("newBoardRequest", token);
+      } catch { /* The target workspace can still open and create a board on demand. */ }
+      rememberWorkspaceListView(url.href, false);
+      location.assign(url);
+    });
   });
   elements.boardList.addEventListener("click", event => {
     const link = event.target.closest("a[data-workspace-board]");
@@ -6120,10 +6344,13 @@ function renderWorkspaceBoardRow({ id, season, pourDate, title, details = "", co
     : `type="button" data-board-code="${escapeAttribute(id)}" aria-current="${active}"`;
   return `<div class="board-list-item${active ? " active" : ""}" data-list-key="${escapeAttribute(`${season}:${id}`)}" data-pour-date="${escapeAttribute(pourDate || "")}">
     <${tag} class="board-open-button" ${attributes} aria-label="${escapeAttribute(label)}" title="${escapeAttribute([title, details].filter(Boolean).join("\n"))}">
-      <span class="board-date">${escapeHtml(date)}<span class="board-season-tag">${workspaceSeasonNames[season]}</span></span>
+      <span class="board-date">${escapeHtml(date)}</span>
       <span class="board-part">${escapeHtml(title)}</span>
       <span class="board-counts">
-        <span class="board-count${complete ? " complete" : weatherStatus ? " is-pending" : ""}">${escapeHtml(progress)}</span>
+        <span class="board-primary-count">
+          <span class="board-season-tag">${workspaceSeasonNames[season]}</span>
+          <span class="board-count${complete ? " complete" : weatherStatus ? " is-pending" : ""}">${escapeHtml(progress)}</span>
+        </span>
         ${badges.map(([className, text]) => `<span class="board-count ${className}">${escapeHtml(text)}</span>`).join("")}
         ${method ? `<span class="board-curing-method">${escapeHtml(method)}</span>` : ""}
       </span>
@@ -6133,8 +6360,18 @@ function renderWorkspaceBoardRow({ id, season, pourDate, title, details = "", co
 }
 
 function renderWorkspaceBoardRows(currentRows, season, search, {
-  emptyText, currentUnavailable = false, currentLoading = false, showOther = true, showWeatherStatus = false,
+  emptyText, activeBoard, currentUnavailable = false, currentLoading = false, showOther = true, showWeatherStatus = false,
 }) {
+  const activeYear = getBoardYear(activeBoard);
+  const folderNotice = document.getElementById("boardFolderLocation");
+  folderNotice.hidden = !activeYear || !workspaceFolder.year || activeYear === workspaceFolder.year ||
+    Boolean(workspaceFolder.season && workspaceFolder.season !== season);
+  if (!folderNotice.hidden) {
+    const text = document.getElementById("boardFolderLocationText");
+    const message = `열린 대지는 ${activeYear}년 ${workspaceSeasonNames[season]} 폴더에 있습니다.`;
+    if (text.textContent !== message) text.textContent = message;
+    document.getElementById("boardFolderLocationOpen").dataset.boardYear = activeYear;
+  }
   const target = elements.boardList;
   const scrollTop = pendingWorkspaceListScroll ?? target.scrollTop;
   const focused = target.contains(document.activeElement) ? document.activeElement : null;
@@ -6751,6 +6988,9 @@ function renderDayGrid() {
   const typeConfig = getPhotoTypeConfig(photoType);
   const canEditSlots = isAdminMode && photoType === PHOTO_TYPES.CURING;
   const maxSlotCount = dbClient ? CLOUD_MAX_DAY_SLOT_COUNT : MAX_DAY_SLOT_COUNT;
+  const usePicker = prefersPhotoPicker();
+  const emptySlotTitle = usePicker ? PHOTO_PICK_SLOT_TITLE : PHOTO_PASTE_SLOT_TITLE;
+  const emptySlotAction = usePicker ? PHOTO_PICK_SLOT_TITLE : "사진 붙여넣기 대상 선택";
   let gridHtml = days(photoType)
     .map(day => {
       const entry = getEntry(day);
@@ -6776,7 +7016,7 @@ function renderDayGrid() {
                 ? `<button class="photo-preview-button" type="button" data-preview-day="${day}" data-preview-type="${escapeAttribute(photoType)}" title="${escapeAttribute(slotLabel)} 사진 크게 보기">
                     <img src="${escapeAttribute(photo.photoUrl)}" alt="${escapeAttribute(slotLabel)} ${escapeAttribute(typeConfig.label)} 사진" crossorigin="anonymous" loading="lazy" decoding="async">
                   </button><span class="photo-load-message" ${unavailable ? "" : "hidden"}>${PHOTO_LOAD_ERROR_TEXT}</span>`
-                : `<button class="empty-photo ${rainHold ? "rain-hold" : ""}" type="button" data-paste-day="${day}" title="${PHOTO_PASTE_SLOT_TITLE}" aria-label="${escapeAttribute(`${slotLabel} ${typeConfig.label} 사진 붙여넣기 대상 선택`)}"><span>${escapeHtml(emptyPhotoText)}</span></button>`
+                : `<button class="empty-photo ${rainHold ? "rain-hold" : ""}" type="button" data-paste-day="${day}" title="${emptySlotTitle}" aria-label="${escapeAttribute(`${slotLabel} ${typeConfig.label} ${emptySlotAction}`)}" ${unsupportedSlot ? "disabled" : ""}><span>${escapeHtml(emptyPhotoText)}</span></button>`
             }
           </div>
           <div class="day-card-body">
@@ -7879,7 +8119,7 @@ function showPrintDialogBlock() {
     showToast("사진 또는 기준 문서 창을 닫은 뒤 사진대지를 출력해 주세요.");
     return true;
   }
-  if (document.querySelectorAll(".confirm-overlay").length) {
+  if (document.querySelector(".confirm-overlay, dialog[open]")) {
     showToast("열린 확인 창을 마친 뒤 사진대지를 출력해 주세요.");
     return true;
   }
@@ -7910,16 +8150,13 @@ async function handlePrint(action = "save") {
     return;
   }
   if (showCurrentBoardActionBlock()) return;
-  if (isKakaoInAppBrowser()) {
-    showKakaoPdfNotice(action);
-    return;
-  }
+  const handheld = isHandheldBrowser();
   const nativePrint = action === "print" && supportsNativePhotoPrint();
   if (nativePrint && nativePrintPages) return;
   setOutputButtonsDisabled(true);
   beginPhotoMutation();
   setPrintInteractionLocked(true);
-  showToast("출력 파일을 준비하는 중입니다.");
+  if (!handheld) showToast("출력 파일을 준비하는 중입니다.");
   try {
     if (await flushMetaSave() === "cancelled") {
       showToast("정보 변경을 취소해 출력을 중단했습니다.");
@@ -7950,7 +8187,6 @@ async function handlePrint(action = "save") {
       showToast(`등록 사진 ${failedCount}장을 불러오지 못해 출력을 중단했습니다. 사진과 연결 상태를 확인해 주세요.`);
       return;
     }
-    if (!nativePrint && !document.hidden) await waitForPrintPreviewPaint();
     if (showCurrentBoardActionBlock()) return;
 
     const textConfirmation = confirmPrintText(printContext, action);
@@ -7966,7 +8202,7 @@ async function handlePrint(action = "save") {
     const saved = await savePrintPdf(images, buildPdfFilename(printContext), printContext, printSignature);
     if (saved === null) return;
     if (saved) {
-      showToast(action === "print" ? "저장한 PDF를 열어 인쇄해 주세요." : "PDF 다운로드를 시작합니다.");
+      if (!handheld) showToast(action === "print" ? "저장한 PDF를 열어 인쇄해 주세요." : "PDF 다운로드를 시작합니다.");
       return;
     }
 
@@ -7992,7 +8228,7 @@ function guardNativePrint() {
     return;
   }
   const previewImages = Array.from(elements.printArea.querySelectorAll(".print-raster-page"));
-  const ready = Boolean(!isViewerOpen() && !document.querySelectorAll(".confirm-overlay").length &&
+  const ready = Boolean(!isViewerOpen() && !document.querySelector(".confirm-overlay, dialog[open]") &&
     state.shareCode && !getCurrentBoardActionBlockReason() &&
     !activePhotoMutationCount && !boardSettingsSaveCount &&
     !isMetaSaveInProgress && !metaSavePromise &&
@@ -8003,12 +8239,6 @@ function guardNativePrint() {
     previewImages.length === printImageCache.images.length &&
     previewImages.every((image) => image.complete && image.naturalWidth > 0));
   document.body.classList.toggle("print-blocked", !ready);
-}
-
-function waitForPrintPreviewPaint() {
-  return new Promise((resolve) => {
-    window.requestAnimationFrame(() => window.requestAnimationFrame(resolve));
-  });
 }
 
 function isPrintMainTextOverflowing(text) {
@@ -8079,7 +8309,6 @@ function setPrintInteractionLocked(locked) {
 }
 
 async function savePrintPdf(images, filename, printContext = null, signature = "") {
-  if (isKakaoInAppBrowser()) return false;
   let jsPdfCtor = null;
   try {
     jsPdfCtor = await ensureJsPdf();
@@ -8109,51 +8338,6 @@ async function savePrintPdf(images, filename, printContext = null, signature = "
   }
 }
 
-function showKakaoPdfNotice(action = "save") {
-  const notice = document.getElementById("kakaoPdfNotice");
-  const instruction = document.getElementById("kakaoPdfInstruction");
-  const backupButton = document.getElementById("kakaoPdfBackupButton");
-  const sharedBoard = Boolean(dbClient && state.boardId);
-  if (state.shareCode) {
-    try {
-      const url = new URL(window.location.href);
-      const boardInUrl = url.searchParams.get("board");
-      const shareCodeForLink = sharedBoard ? state.shareCode : null;
-      if (boardInUrl !== shareCodeForLink) {
-        if (shareCodeForLink) url.searchParams.set("board", shareCodeForLink);
-        else url.searchParams.delete("board");
-        window.history.replaceState(window.history.state, "", url.toString());
-      }
-    } catch (error) {
-      console.warn("PDF 안내를 위한 대지 주소 갱신 실패", error);
-    }
-  }
-  if (instruction) instruction.textContent = sharedBoard
-    ? `카카오톡 오른쪽 위 메뉴에서 ‘다른 브라우저로 열기’를 선택한 뒤 같은 대지의 ‘${action === "print" ? "인쇄" : "PDF 저장"}’을 눌러 주세요. 작성하던 내용은 먼저 저장 상태를 확인해 주세요.`
-    : "이 대지는 현재 브라우저에만 보관돼 있습니다. 다른 브라우저로 옮겨도 사진이 따라가지 않으므로, 이 브라우저에서 원문을 JSON으로 보관해 주세요.";
-  if (backupButton) backupButton.hidden = sharedBoard || !state.shareCode;
-  if (notice) {
-    notice.hidden = false;
-    notice.scrollIntoView?.({ block: "nearest" });
-  }
-}
-
-function downloadKakaoLocalBoard() {
-  if (dbClient || !state.shareCode) return;
-  const shareCode = state.shareCode;
-  const key = LOCAL_PREFIX + shareCode;
-  try {
-    const rawValue = localStorage.getItem(key);
-    if (rawValue !== null && !loadHiddenBoardCodes().has(shareCode)) {
-      downloadBrowserLocalRecord({ key, shareCode, rawValue }, showToast);
-      return;
-    }
-  } catch (error) {
-    console.warn("Local board backup could not read this browser's storage", error);
-  }
-  showToast("이 브라우저에서 내려받을 대지 원문을 찾지 못했습니다.");
-}
-
 function buildPdfFilename(printContext = null) {
   const pourPart = printContext?.pourPart ?? state.pourPart;
   const photoType = printContext?.photoType || activePhotoType;
@@ -8171,7 +8355,7 @@ function buildPdfFilename(printContext = null) {
 }
 
 function supportsNativePhotoPrint() {
-  return typeof window.print === "function" && !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+  return typeof window.print === "function" && !isHandheldBrowser();
 }
 
 async function printPhotoPages(images, canPrint) {
@@ -8308,12 +8492,7 @@ async function createNewBoard() {
         warnings.push("새 대지를 만들었습니다. 등록 사진을 읽지 못했습니다.");
       }
       pendingCloudBoardDraft = null;
-      try {
-        await subscribeToChanges();
-      } catch (error) {
-        console.warn(error);
-        setRealtimeSyncStatus("실시간 갱신에 연결하지 못했습니다. 공유 저장 상태를 확인해 주세요.");
-      }
+      await subscribeToChanges().catch(console.warn);
     } else {
       syncInputsFromState();
       const saved = await saveLocalBoard();
@@ -8882,12 +9061,7 @@ async function openBoard(shareCode) {
       setSyncStatus(message);
       return;
     }
-    try {
-      await subscribeToChanges();
-    } catch (error) {
-      console.warn(error);
-      setRealtimeSyncStatus("실시간 갱신에 연결하지 못했습니다. 공유 저장 상태를 확인해 주세요.");
-    }
+    await subscribeToChanges().catch(console.warn);
   } else {
     const loaded = await loadLocalBoard();
     if (token !== boardLoadToken) return;
@@ -8920,12 +9094,6 @@ function setSyncStatus(message) {
   }
 }
 
-function setRealtimeSyncStatus(message) {
-  if (!elements.liveSyncStatus) return;
-  elements.liveSyncStatus.textContent = message;
-  elements.liveSyncStatus.hidden = !message;
-}
-
 function isMetaInputFocused() {
   return [elements.projectNameInput, elements.pourPartInput, elements.pourDateInput].includes(document.activeElement);
 }
@@ -8948,18 +9116,21 @@ function getKnownPhotoBytes() {
   return Math.max(listPhotoCount, currentPhotoCount) * ESTIMATED_PHOTO_BYTES;
 }
 
-async function prepareImageFile(file) {
-  if (!isHeicFile(file)) return file;
+async function loadAttachedPhotoImage(file, quality) {
+  try {
+    return await loadPhotoImage(file);
+  } catch (error) {
+    if (!isHeicFile(file)) throw error;
+  }
 
   showToast("휴대폰 사진 형식을 변환하는 중입니다.");
-  await ensureHeicConverter();
-  const converted = await window.heic2any({
-    blob: file,
-    toType: "image/jpeg",
-    quality: IMAGE_QUALITY,
-  });
-
-  return Array.isArray(converted) ? converted[0] : converted;
+  try {
+    await ensureHeicConverter();
+  } catch {
+    throw new Error("HEIC 변환을 열 수 없습니다. JPG로 저장해 첨부하세요.");
+  }
+  const converted = await window.heic2any({ blob: file, toType: "image/jpeg", quality });
+  return loadPhotoImage(Array.isArray(converted) ? converted[0] : converted);
 }
 
 async function ensureHeicConverter() {
@@ -8970,41 +9141,25 @@ async function ensureHeicConverter() {
   }
 }
 
-function resizeImage(file, maxWidth = IMAGE_MAX_WIDTH, maxHeight = IMAGE_MAX_HEIGHT) {
+function loadPhotoImage(blob) {
   return new Promise((resolve, reject) => {
-    const img = new Image();
-    const url = URL.createObjectURL(file);
-
-    img.onload = async () => {
-      try {
-        const ratio = Math.min(1, maxWidth / img.width, maxHeight / img.height);
-        const width = Math.max(1, Math.round(img.width * ratio));
-        const height = Math.max(1, Math.round(img.height * ratio));
-        const canvas = document.createElement("canvas");
-        canvas.width = width;
-        canvas.height = height;
-        const context = canvas.getContext("2d");
-        context.drawImage(img, 0, 0, width, height);
-        const blob = await canvasToJpegBlob(canvas, IMAGE_QUALITY);
-
-        URL.revokeObjectURL(url);
-        resolve({
-          blob,
-          dataUrl: await blobToDataUrl(blob),
-        });
-      } catch (error) {
-        URL.revokeObjectURL(url);
-        reject(error);
-      }
-    };
-
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new Error("Image load failed"));
-    };
-
-    img.src = url;
+    const image = new Image();
+    const url = URL.createObjectURL(blob);
+    image.onload = () => { URL.revokeObjectURL(url); resolve(image); };
+    image.onerror = () => { URL.revokeObjectURL(url); reject(new Error("이 사진 형식을 열 수 없습니다.")); };
+    image.src = url;
   });
+}
+
+async function resizeImage(file, maxWidth = IMAGE_MAX_WIDTH, maxHeight = IMAGE_MAX_HEIGHT) {
+  const image = await loadAttachedPhotoImage(file, IMAGE_QUALITY);
+  const ratio = Math.min(1, maxWidth / image.naturalWidth, maxHeight / image.naturalHeight);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio));
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * ratio));
+  canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+  const blob = await canvasToJpegBlob(canvas, IMAGE_QUALITY);
+  return { blob, dataUrl: await blobToDataUrl(blob) };
 }
 
 function canvasToJpegBlob(canvas, quality) {
@@ -9111,13 +9266,6 @@ function formatDateTime(value) {
   }).format(date);
 }
 
-function toDateInputValue(date) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
 function formatBytes(bytes) {
   if (bytes < 1024) return `${bytes} B`;
   const [divisor, unit] = bytes < 1024 ** 2 ? [1024, "KB"]
@@ -9139,10 +9287,6 @@ async function ensureJsPdf() {
   if (getCtor()) return getCtor();
   await loadScript(JSPDF_URL);
   return getCtor();
-}
-
-function isKakaoInAppBrowser() {
-  return /KAKAOTALK/i.test(navigator.userAgent);
 }
 
 function loadScript(src, timeoutMs = SCRIPT_LOAD_TIMEOUT_MS) {
@@ -9462,7 +9606,6 @@ if (document.documentElement.dataset.season === "hanjung") {
     const buildCache = new Map();
     const imageIds = new WeakMap();
     let nextImageId = 0;
-    let downloadUrl = null;
     let downloadGeneration = 0;
     const downloadUrls = new Set();
     function text(value) {
@@ -9755,73 +9898,39 @@ if (document.documentElement.dataset.season === "hanjung") {
       });
     }
 
-    function notice(message, link) {
-      let panel = document.getElementById("hanjungPrintNotice");
-      if (!panel) {
-        panel = document.createElement("aside"); panel.id = "hanjungPrintNotice";
-        panel.setAttribute("role", "status"); panel.setAttribute("aria-live", "polite"); panel.tabIndex = -1;
-        panel.style.cssText = "margin:12px 0;padding:14px 16px;border:1px solid #b9c6d3;border-radius:10px;background:#f0f5f9;color:#192b3d;line-height:1.6;overflow-wrap:anywhere";
-        const host = document.querySelector("main") || document.body; host.prepend(panel);
-      }
-      panel.replaceChildren(document.createTextNode(message)); panel.hidden = false;
-      if (link) {
-        const anchor = document.createElement("a"); anchor.href = link.href; anchor.textContent = link.label;
-        anchor.style.cssText = "display:inline-block;margin:8px 0 0;color:#174c83;text-decoration:underline";
-        anchor.target = "_blank"; anchor.rel = "noopener noreferrer";
-        if (link.download) anchor.download = link.download;
-        panel.append(document.createElement("br"), anchor);
-      }
-      panel.scrollIntoView({ block: "nearest", behavior: "smooth" });
-      return panel;
-    }
-
-    function kakaoGuard() {
-      if (!/KAKAOTALK/i.test(global.navigator && global.navigator.userAgent || "")) return false;
-      notice("카카오톡 메뉴에서 ‘다른 브라우저로 열기’를 선택한 뒤 PDF 저장 또는 인쇄를 사용하세요.", {
-        href: global.location.href, label: "현재 대지 주소 열기",
-      });
-      return true;
-    }
-
-    function clearDownloadNotice() {
+    function cancelPendingDownload() {
       downloadGeneration += 1;
-      const panel = document.getElementById("hanjungPrintNotice");
-      if (!panel) return;
-      panel.replaceChildren();
-      panel.hidden = true;
     }
 
-    async function save(snapshot) {
-      clearDownloadNotice();
-      if (kakaoGuard()) return { mode: "external-browser-required", pageCount: 0 };
-      const generation = downloadGeneration;
+    async function save(snapshot, canDownload = () => true) {
+      const generation = ++downloadGeneration;
       let result;
       try { result = await build(snapshot); }
       catch (error) {
         if (generation === downloadGeneration) throw error;
       }
-      if (generation !== downloadGeneration) return { mode: "canceled", pageCount: 0 };
-      const previous = downloadUrl;
-      downloadUrl = URL.createObjectURL(result.blob);
-      // 이전 클릭의 다운로드가 비동기로 URL을 읽을 수 있으므로 새 저장 즉시 이전 URL을 폐기하지 않는다.
+      if (generation !== downloadGeneration || !canDownload()) return { mode: "canceled", pageCount: 0 };
+      const downloadUrl = URL.createObjectURL(result.blob);
       downloadUrls.add(downloadUrl);
-      if (previous) setTimeout(() => { URL.revokeObjectURL(previous); downloadUrls.delete(previous); }, 60_000);
-      const fileLink = { href: downloadUrl, label: "PDF 파일 열기·저장", download: result.filename };
-      if (/Android/i.test(global.navigator.userAgent)) {
-        notice("PDF를 준비했습니다. 아래 버튼에서 다운로드한 뒤 파일을 열어 인쇄할 수 있습니다.", fileLink);
-        return { mode: "download-link-ready", pageCount: result.pageCount, filename: result.filename };
-      }
       const anchor = document.createElement("a");
-      anchor.href = downloadUrl; anchor.download = result.filename; anchor.hidden = true;
+      anchor.href = downloadUrl;
+      anchor.download = result.filename;
+      anchor.hidden = true;
       document.body.append(anchor);
-      try { anchor.click(); } finally { anchor.remove(); }
-      notice("PDF 다운로드를 시작했습니다. 다시 저장하거나 파일을 열려면 아래 링크를 사용하세요.", fileLink);
+      try {
+        anchor.click();
+      } finally {
+        anchor.remove();
+        // 브라우저가 비동기로 파일을 읽을 시간이 필요합니다.
+        window.setTimeout(() => {
+          if (downloadUrls.delete(downloadUrl)) URL.revokeObjectURL(downloadUrl);
+        }, 60_000);
+      }
       return { mode: "download-started", pageCount: result.pageCount, filename: result.filename };
     }
 
     async function print(snapshot, canPrint = () => true) {
-      if (!supportsNativePhotoPrint()) return save(snapshot);
-      if (kakaoGuard()) return { mode: "external-browser-required", pageCount: 0 };
+      if (!supportsNativePhotoPrint()) return save(snapshot, canPrint);
       if (nativePrintPages) return { mode: "canceled", pageCount: 0 };
       const result = await build(snapshot);
       const mode = await printPhotoPages(result.pages, canPrint);
@@ -9830,12 +9939,11 @@ if (document.documentElement.dataset.season === "hanjung") {
 
     global.addEventListener("pagehide", (event) => {
       if (event.persisted) return;
-      clearDownloadNotice();
+      cancelPendingDownload();
       downloadUrls.forEach(url => URL.revokeObjectURL(url));
       downloadUrls.clear();
-      downloadUrl = null;
     });
-    global.HanjungPrint = Object.freeze({ save, print, build, clearDownloadNotice, normalizeSnapshot });
+    global.HanjungPrint = Object.freeze({ save, print, build, cancelPendingDownload, normalizeSnapshot });
   })(window);
 
   /* 한중 사진대지 업무 */
@@ -9874,7 +9982,8 @@ if (document.documentElement.dataset.season === "hanjung") {
     const defaultSeasonPeriod = Object.freeze({ from: "2026-11-30", to: "2027-02-14" });
     const state = {
       database: null, boards: new Map(), sites: [], captures: new Map(), active: null, recentSite: "",
-      daySlotAdmin: false, session: null, busy: new Set(), runtimeWeather: new Map(), forecastCache: new Map(),
+      daySlotAdmin: !cloud && loadAdminMode(), session: null, busy: new Set(), runtimeWeather: new Map(), forecastCache: new Map(),
+      draftDateBoard: null,
       tasks: Promise.resolve(), versions: new Map(), writes: new Map(), failed: new Set(), conflicts: new Set(),
       photoUrls: new Map(), unavailablePhotoBlobs: new WeakSet(),
       previewVisible: false, previewToken: 0, previewTimer: null, previewBuilding: false, pendingPreview: null,
@@ -9882,7 +9991,6 @@ if (document.documentElement.dataset.season === "hanjung") {
     };
     const winterStoredBoardSizes = new Map();
     const winterDayWorkspace = createDayWorkspace(byId("summaryList"), byId("journal-slots"), clearPhotoPasteSlot);
-    let heicScript;
 
     function element(tag, text, className) {
       const node = document.createElement(tag);
@@ -9909,14 +10017,26 @@ if (document.documentElement.dataset.season === "hanjung") {
     function openDatabase() {
       return new Promise((resolve, reject) => {
         const request = indexedDB.open("hanjung-field-boards", 1);
+        let abandoned = false;
         request.onupgradeneeded = () => {
+          if (abandoned) {
+            request.transaction.abort();
+            return;
+          }
           for (const name of ["boards", "sites", "captures", "preferences"]) {
             request.result.createObjectStore(name, { keyPath: "id" });
           }
         };
         request.onerror = () => reject(request.error);
-        request.onblocked = () => reject(new Error("다른 한중 탭을 닫은 뒤 다시 열어 주세요."));
+        request.onblocked = () => {
+          abandoned = true;
+          reject(new Error("다른 한중 탭을 닫은 뒤 다시 열어 주세요."));
+        };
         request.onsuccess = () => {
+          if (abandoned) {
+            request.result.close();
+            return;
+          }
           request.result.onversionchange = () => request.result.close();
           resolve(request.result);
         };
@@ -10142,6 +10262,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       });
       renderWorkspaceBoardRows(rows, "hanjung", keyword, {
         emptyText: query.text ? "검색 결과가 없습니다." : year ? "이 폴더에 사진대지가 없습니다." : PHOTO_BOARD_LIST_EMPTY_TEXT,
+        activeBoard,
         currentLoading: winterCatalogLoading,
         showWeatherStatus: state.daySlotAdmin && canManageWinterDaySlots(),
       });
@@ -10180,12 +10301,11 @@ if (document.documentElement.dataset.season === "hanjung") {
         if (input) input.value = name === "project" ? site?.name || "" : board?.[name] || (name === "pourDate" && !board ? weather.dateKey() : "");
       }
       renderHeaderSiteName(field(form, "project").value);
-      const pourContextLocked = board && (board.lock || board.pouredAt);
       for (const item of form.elements) {
-        item.disabled = !board || Boolean(pourContextLocked && (item.name === "pourDate" ||
-          item.id === "prevPourDateButton" || item.id === "nextPourDateButton"));
+        item.disabled = !board;
         if (item.name === "curingMethod") item.checked = board?.curingMethod === item.value;
       }
+      applyWinterPourDateUi(board);
       renderLocalForecastArea(board);
       renderSaveRetry();
     }
@@ -10269,8 +10389,51 @@ if (document.documentElement.dataset.season === "hanjung") {
     function setWinterDaySlotAdmin(enabled) {
       if (state.daySlotAdmin === enabled) return;
       state.daySlotAdmin = enabled;
+      if (!cloud) saveAdminModePreference(enabled);
+      renderAdminModeStatus(enabled);
       clearPhotoPasteSlot();
-      if (current()) renderPhotos();
+      if (current()) {
+        renderForm();
+        renderPhotos();
+      }
+    }
+
+    function canEditWinterPourDate(board) {
+      return Boolean(board && !board.lock && (
+        (state.daySlotAdmin && canManageWinterDaySlots()) ||
+        (state.draftDateBoard === board && !board.pouredAt && !board.photos.some(hasWinterPhotoSlotRecord))
+      ));
+    }
+
+    function applyWinterPourDateUi(board) {
+      const editable = canEditWinterPourDate(board);
+      const { pourDateInput, prevPourDateButton, nextPourDateButton } = elements;
+      pourDateInput.disabled = prevPourDateButton.disabled = nextPourDateButton.disabled = !editable;
+      pourDateInput.title = board?.lock ? "확정 예보 증빙에 타설일이 연결되어 있습니다."
+        : board && !editable ? "기존 대지의 타설일은 관리자 모드에서 변경합니다." : "";
+    }
+
+    async function commitWinterPourDate(date) {
+      const board = current();
+      if (!canEditWinterPourDate(board)) return;
+      const originalDate = board.pourDate;
+      const dateInput = elements.pourDateInput;
+      if (board.pouredAt || board.photos.some(hasWinterPhotoSlotRecord)) {
+        dateInput.value = originalDate;
+        const confirmed = await confirmDangerousAction({
+          title: "타설일 변경",
+          message: `타설일: ${originalDate} → ${date}\n기록된 사진과 타설 시각은 유지됩니다.`,
+          confirmLabel: "저장",
+          dangerous: false,
+        });
+        if (!confirmed || board !== current() || board.pourDate !== originalDate || !canEditWinterPourDate(board)) return;
+      }
+      if (board.pendingCapture && !board.pendingCapture.pourDate) board.pendingCapture.pourDate = originalDate;
+      board.pourDate = date;
+      state.runtimeWeather.delete(board.id);
+      if (await updateBoard(board, { form: true, photos: true })) {
+        if (board === current()) void loadAutomatically(board);
+      }
     }
 
     function canRemoveWinterPhotoDay(board, index) {
@@ -10344,10 +10507,72 @@ if (document.documentElement.dataset.season === "hanjung") {
       return `${basic} · ${photos.length}일차까지 표시(${reason})`;
     }
 
+    function bindWarmHoldHelp(help) {
+      let touch;
+      let timer;
+      let suppressClick = false;
+
+      function clearTimer() {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+
+      function showTouchHelp() {
+        clearTimer();
+        if (!help.isConnected) return;
+        suppressClick = true;
+        help.classList.add("is-help-open");
+        document.addEventListener("pointerdown", () => help.classList.remove("is-help-open"), {
+          capture: true, once: true,
+        });
+      }
+
+      help.addEventListener("pointerdown", event => {
+        suppressClick = false;
+        help.classList.remove("is-help-dismissed");
+        if (event.pointerType !== "touch" || !event.isPrimary) return;
+        touch = { id: event.pointerId, x: event.clientX, y: event.clientY };
+        timer = setTimeout(showTouchHelp, 450);
+      });
+      help.addEventListener("pointermove", event => {
+        if (touch?.id === event.pointerId && Math.hypot(event.clientX - touch.x, event.clientY - touch.y) > 10) {
+          clearTimer();
+        }
+      });
+      for (const eventName of ["pointerup", "pointercancel"]) {
+        help.addEventListener(eventName, event => {
+          if (touch?.id !== event.pointerId) return;
+          clearTimer();
+          touch = undefined;
+        });
+      }
+      help.addEventListener("contextmenu", event => {
+        if (event.pointerType !== "touch" && !touch) return;
+        event.preventDefault();
+        if (timer !== undefined) showTouchHelp();
+      });
+      help.addEventListener("click", event => {
+        if (!suppressClick || event.detail === 0) return;
+        suppressClick = false;
+        event.preventDefault();
+        event.stopPropagation();
+      });
+      help.addEventListener("keydown", event => {
+        if (event.key === "Escape") help.classList.add("is-help-dismissed");
+      });
+      help.addEventListener("focusout", () => help.classList.remove("is-help-dismissed"));
+      help.addEventListener("pointerleave", event => {
+        if (event.pointerType !== "touch" && !help.querySelector("button:focus-visible")) {
+          help.classList.remove("is-help-dismissed");
+        }
+      });
+    }
+
     function renderPhotos() {
       const container = byId("journal-slots");
       const summary = byId("summaryList");
       const board = current();
+      const usePicker = prefersPhotoPicker();
       const thumbFocus = summary.contains(document.activeElement);
       if (renderedWinterBoard !== board) {
         container.replaceChildren();
@@ -10412,8 +10637,13 @@ if (document.documentElement.dataset.season === "hanjung") {
         warm.innerHTML = renderWeatherHoldIcon("warming");
         warm.setAttribute("aria-label", `${day} 기온 상승으로 양생 대기`);
         warm.setAttribute("aria-pressed", String(photo.warmHold === true));
-        warm.title = "기온 상승으로 양생 대기 기록";
+        const warmHelp = element("div", "", "warm-hold-help");
+        const warmHint = element("span", "일평균기온 4℃ 초과 시 적용", "warm-hold-hint");
+        warmHint.id = `winter-warm-hint-${index + 1}`;
+        warmHint.setAttribute("role", "tooltip");
+        warm.setAttribute("aria-describedby", warmHint.id);
         warm.disabled = !board;
+        warmHelp.append(warm, warmHint);
         const thumbnailSlot = element("div", "", "day-thumbnail-slot");
         thumbnailSlot.append(jump);
         if (canRemove) {
@@ -10423,8 +10653,9 @@ if (document.documentElement.dataset.season === "hanjung") {
           thumbnailSlot.append(removeDay);
         }
         card.insertAdjacentHTML("beforeend", renderDayCardHeader({
-          label: day, date: dateText, weatherButtons: warm.outerHTML,
+          label: day, date: dateText, weatherButtons: warmHelp.outerHTML,
         }));
+        bindWarmHoldHelp(card.querySelector(".warm-hold-help"));
         const preview = element("div", "", "photo-preview");
         if (usable) {
           const blob = photo.blob;
@@ -10454,9 +10685,9 @@ if (document.documentElement.dataset.season === "hanjung") {
           preview.append(open);
         } else if (!attached) {
           const empty = photoControl("", index, "paste", hold ? "empty-photo rain-hold" : "empty-photo");
-          empty.title = PHOTO_PASTE_SLOT_TITLE;
-          empty.setAttribute("aria-label", `${day} ${method} 사진 붙여넣기 대상 선택`);
-          empty.setAttribute("aria-pressed", "false");
+          empty.title = usePicker ? PHOTO_PICK_SLOT_TITLE : PHOTO_PASTE_SLOT_TITLE;
+          empty.setAttribute("aria-label", `${day} ${method} ${usePicker ? PHOTO_PICK_SLOT_TITLE : "사진 붙여넣기 대상 선택"}`);
+          if (!usePicker) empty.setAttribute("aria-pressed", "false");
           empty.append(element("span", hold || PHOTO_MISSING_TEXT));
           preview.append(empty);
         }
@@ -10531,7 +10762,10 @@ if (document.documentElement.dataset.season === "hanjung") {
       else renderList();
       if (state.active === board.id) {
         if (form) renderForm();
-        if (photos) renderPhotos();
+        if (photos) {
+          applyWinterPourDateUi(board);
+          renderPhotos();
+        }
         schedulePreview(typing ? 150 : 0);
       }
       return persist(board);
@@ -10539,6 +10773,7 @@ if (document.documentElement.dataset.season === "hanjung") {
 
     function setActive(id, explicit = true) {
       state.active = id && accessible(state.boards.get(id)) ? id : null;
+      if (state.draftDateBoard?.id !== state.active) state.draftDateBoard = null;
       clearPhotoPasteSlot();
       renderList();
       renderForm();
@@ -10560,6 +10795,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         changedAt: new Date().toISOString(), photos, cloudScope: accountScope(),
       };
       state.boards.set(board.id, board);
+      state.draftDateBoard = board;
       setActive(board.id);
       return persist(board);
     }
@@ -10582,7 +10818,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       const board = current();
       const input = event.target;
       if (!board || !input.name || input.name === "project") return;
-      if ((board.lock || board.pouredAt) && input.name === "pourDate") return;
+      if (input.name === "pourDate") return;
       if (input.name === "forecastArea") {
         if (event.type !== "change" || board.lock) return;
         const area = normalizeWeatherCaptureArea(input.value);
@@ -10598,32 +10834,17 @@ if (document.documentElement.dataset.season === "hanjung") {
         return;
       }
       if (board[input.name] === input.value) return;
-      if (input.name === "pourDate" && board.pendingCapture && !board.pendingCapture.pourDate) {
-        board.pendingCapture.pourDate = board.pourDate;
-      }
       board[input.name] = input.value;
-      if (input.name === "pourDate") state.runtimeWeather.delete(board.id);
       void updateBoard(board, {
-        form: automaticForecastEvidence && input.name === "pourDate", photos: input.name === "pourDate",
         typing: input.name === "part" && event.type === "input",
       });
-      if (["pourDate", "part"].includes(input.name)) void loadAutomatically(board);
-    }
-
-    function loadImage(blob) {
-      return new Promise((resolve, reject) => {
-        const url = URL.createObjectURL(blob);
-        const image = new Image();
-        image.onload = () => { URL.revokeObjectURL(url); resolve(image); };
-        image.onerror = () => { URL.revokeObjectURL(url); reject(new Error("이 사진 형식을 열 수 없습니다.")); };
-        image.src = url;
-      });
+      if (input.name === "part") void loadAutomatically(board);
     }
 
     async function imageFile(file, original) {
       if (!(file instanceof Blob) || !file.size) throw new Error("읽을 수 있는 사진을 선택하세요.");
-      const isHeic = /hei[cf]/i.test(file.type) || /\.hei[cf]$/i.test(file.name || "");
-      if (original && !/^image\/(jpeg|png|webp)$/i.test(file.type)) {
+      const isHeic = isHeicFile(file);
+      if (original && (isHeic || !/^image\/(jpeg|png|webp)$/i.test(file.type))) {
         throw new Error("기상청 캡처는 원본 JPG, PNG 또는 WebP로 첨부하세요.");
       }
       if (!isHeic && !/^image\/(jpeg|png|webp|gif|avif|bmp)$/i.test(file.type) &&
@@ -10633,23 +10854,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (file.size > 30 * 1024 * 1024 || (original && file.size > 15 * 1024 * 1024)) {
         throw new Error(original ? "캡처는 15MB 이하 원본으로 첨부하세요." : "30MB 이하 사진으로 첨부하세요.");
       }
-      let input = file;
-      if (isHeic) {
-        if (original) throw new Error("기상청 캡처는 원본 JPG, PNG 또는 WebP로 첨부하세요.");
-        if (!heicScript) {
-          heicScript = new Promise((resolve, reject) => {
-            const script = element("script");
-            script.src = "https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js";
-            script.onload = resolve;
-            script.onerror = () => reject(new Error("HEIC 변환을 열 수 없습니다. JPG로 저장해 첨부하세요."));
-            document.head.append(script);
-          }).catch(error => { heicScript = null; throw error; });
-        }
-        await heicScript;
-        const converted = await window.heic2any({ blob: file, toType: "image/jpeg", quality: 0.7 });
-        input = Array.isArray(converted) ? converted[0] : converted;
-      }
-      const image = await loadImage(input);
+      const image = original ? await loadPhotoImage(file) : await loadAttachedPhotoImage(file, 0.7);
       if (original) return file;
       const ratio = Math.min(1, 1280 / image.naturalWidth, 853 / image.naturalHeight);
       const canvas = element("canvas");
@@ -10724,7 +10929,10 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (!button) return;
       const board = current();
       const index = Number(button.dataset.photo);
-      const action = button.dataset.action;
+      const touchPicker = prefersPhotoPicker(event);
+      const action = button.dataset.action === "paste" && touchPicker
+        ? "choose"
+        : button.dataset.action;
       if (!Number.isInteger(index) || index < 0 || index >= photoDayCount(board)) return;
       if (board ? state.busy.has(photoOperationToken(board, index)) : !["take", "choose", "paste"].includes(action)) return;
       const previousPhoto = board?.photos[index];
@@ -10774,7 +10982,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (action !== "take" && action !== "choose") return;
       const input = element("input");
       input.type = "file";
-      input.accept = "image/*,.heic,.heif";
+      input.accept = touchPicker ? "image/*" : "image/*,.heic,.heif";
       if (action === "take") input.setAttribute("capture", "environment");
       input.hidden = true;
       document.body.append(input);
@@ -11105,7 +11313,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         throw new Error("보관한 기상청 화면 파일의 원본을 확인할 수 없습니다.");
       }
       const blob = new Blob([bytes], { type: "image/png" });
-      await loadImage(blob);
+      await loadPhotoImage(blob);
       return blob;
     }
 
@@ -11165,8 +11373,9 @@ if (document.documentElement.dataset.season === "hanjung") {
           let record;
           try { record = await read(targetDate, areaKey, slot); }
           catch { unavailable = true; continue; }
-          if (record === null || record.schema === 2) continue;
+          if (record === null) continue;
           try {
+            if (record?.schema === 2) continue;
             const images = await forecastEvidenceImages(record, area, targetDate, slot, slotTime);
             if (images.length === 1) {
               singleImage ??= images;
@@ -11225,6 +11434,9 @@ if (document.documentElement.dataset.season === "hanjung") {
           // Only keep the preferred afternoon record after resolving a request.
           if (!result.preferred && forecastEvidenceCache.get(key) === request) forecastEvidenceCache.delete(key);
           return result;
+        }, error => {
+          if (forecastEvidenceCache.get(key) === request) forecastEvidenceCache.delete(key);
+          throw error;
         });
         forecastEvidenceCache.set(key, request);
         if (forecastEvidenceCache.size > 24) forecastEvidenceCache.delete(forecastEvidenceCache.keys().next().value);
@@ -11237,13 +11449,15 @@ if (document.documentElement.dataset.season === "hanjung") {
       const missingSharedPhoto = photos.findIndex(photo => photo.asset && !photo.blob);
       if (missingSharedPhoto >= 0) throw new Error(`${missingSharedPhoto + 1}일차 ${PHOTO_UNAVAILABLE_TEXT}`);
       const reasons = [];
+      const pourPart = board.part?.trim() || "";
+      if (!pourPart) reasons.push("타설부위를 입력해 주세요.");
       if (board.recoveredFrom) reasons.push("다른 탭과 저장이 겹쳤을 때 보관한 변경본입니다. 원본 대지와 대조하세요.");
       if (forecast.error) reasons.push(forecast.error);
       const missingDays = photos.flatMap((photo, index) => photo.blob?.size || curingHoldLabel(photo) ? [] : [index + 1]);
       if (!board.photos.length) reasons.push("양생사진 등록이 필요합니다.");
       else if (missingDays.length) reasons.push(`양생사진 또는 대기 기록 누락 · ${missingDays.slice(0, 8).join(", ")}일차${missingDays.length > 8 ? ` 외 ${missingDays.length - 8}일` : ""}`);
       return {
-        projectName: board.site?.name, pourPart: board.part.trim(), pourDate: board.pourDate,
+        projectName: board.site?.name, pourPart, pourDate: board.pourDate,
         showPourDate: printPourDateVisible,
         curingMethod: winterCuringMethods.get(board.curingMethod) || "",
         photos: photos.map((photo, index) => ({
@@ -11255,18 +11469,18 @@ if (document.documentElement.dataset.season === "hanjung") {
     }
 
     function schedulePreview(delay = 0) {
-      window.HanjungPrint?.clearDownloadNotice?.();
+      window.HanjungPrint?.cancelPendingDownload();
       const token = ++state.previewToken;
       window.clearTimeout(state.previewTimer);
       state.previewTimer = null;
       const area = byId("print-preview");
       const board = current();
-      const available = board?.part?.trim() && board.site?.name && weather.parseLocal(board.pourDate + "T00:00") !== null;
+      const available = board?.site?.name && weather.parseLocal(board.pourDate + "T00:00") !== null;
       state.pendingPreview = available ? { board, token, readyAt: performance.now() + delay } : null;
       if (!available || state.previewBoard !== board || previewHeaders.get(area)?.date !== board.pourDate ||
           !area.querySelector(".print-preview-page")) {
         const message = available ? "출력 미리보기를 준비하는 중입니다."
-          : board ? "현장, 타설부위, 타설일을 입력하면 미리보기를 볼 수 있습니다." : PHOTO_PREVIEW_EMPTY_TEXT;
+          : board ? "현장과 타설일을 입력하면 미리보기를 볼 수 있습니다." : PHOTO_PREVIEW_EMPTY_TEXT;
         setWorkspacePreviewMessage(area, message);
       }
       area.toggleAttribute("aria-busy", Boolean(available));
@@ -11274,19 +11488,27 @@ if (document.documentElement.dataset.season === "hanjung") {
     }
 
     function renderVisiblePreview() {
-      if (!state.previewVisible || !state.pendingPreview || state.previewTimer !== null || state.previewBuilding) return;
+      if (isSeasonNavigationPending || !state.previewVisible || !state.pendingPreview ||
+          state.previewTimer !== null || state.previewBuilding) return;
       const delay = Math.max(0, state.pendingPreview.readyAt - performance.now());
       state.previewTimer = window.setTimeout(async () => {
         state.previewTimer = null;
         if (!state.previewVisible || !state.pendingPreview) return;
-        const { board, token } = state.pendingPreview;
+        const pending = state.pendingPreview;
+        const { board, token } = pending;
         state.pendingPreview = null;
         const area = byId("print-preview");
         let building = false;
         try {
-          const proof = forecastForOutput(board, { preview: true });
+          const proof = board.part?.trim()
+            ? forecastForOutput(board, { preview: true })
+            : { images: forecastImagesForOutput(board) };
           const forecast = proof instanceof Promise ? await proof : proof;
           if (state.previewToken !== token || current() !== board) return;
+          if (isSeasonNavigationPending) {
+            state.pendingPreview = pending;
+            return;
+          }
           const snapshot = outputData(board, forecast);
           state.previewBuilding = building = true;
           const result = await window.HanjungPrint.build({ ...snapshot, showPourDate: false });
@@ -11298,7 +11520,7 @@ if (document.documentElement.dataset.season === "hanjung") {
           rememberOutputPhotoFailure(error);
           setWorkspacePreviewMessage(area, error.message);
         } finally {
-          if (state.previewToken === token) area.removeAttribute("aria-busy");
+          if (state.previewToken === token && !state.pendingPreview) area.removeAttribute("aria-busy");
           if (building) state.previewBuilding = false;
           renderVisiblePreview();
         }
@@ -11316,11 +11538,14 @@ if (document.documentElement.dataset.season === "hanjung") {
           state.previewTimer = null;
         }
       });
+      window.addEventListener("pageshow", event => {
+        if (event.persisted) renderVisiblePreview();
+      });
     }
 
     async function output(kind) {
-      if (state.busy.has("output")) return;
-      window.HanjungPrint?.clearDownloadNotice();
+      if (state.busy.has("output") || showPrintDialogBlock()) return;
+      window.HanjungPrint?.cancelPendingDownload();
       const board = current();
       if (!board?.part?.trim() || !board.site?.name || weather.parseLocal(board.pourDate + "T00:00") === null) {
         report("현장, 타설부위, 타설일을 입력한 뒤 출력하세요.", true);
@@ -11341,7 +11566,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         const token = state.previewToken;
         const proof = forecastForOutput(board);
         const forecast = proof instanceof Promise ? await proof : proof;
-        if (current() !== board || state.previewToken !== token) return;
+        if (current() !== board || state.previewToken !== token || showPrintDialogBlock()) return;
         if (forecast.error && forecastEvidenceFrom) throw new Error(forecast.error);
         if (state.writes.get(board.id) || state.failed.has(board.id) ||
             visiblePhotoSlots(board).some((_, index) => state.busy.has(photoOperationToken(board, index)))) {
@@ -11353,7 +11578,8 @@ if (document.documentElement.dataset.season === "hanjung") {
         if (textConfirmation && !await textConfirmation) return;
         if (current() !== board || state.previewToken !== token) return;
         report("");
-        const result = await window.HanjungPrint[kind](snapshot, () => current() === board && state.previewToken === token);
+        const result = await window.HanjungPrint[kind](snapshot, () =>
+          current() === board && state.previewToken === token && !showPrintDialogBlock());
         if (result?.mode === "unavailable") showToast("브라우저에서 인쇄 창을 열지 못했습니다. PDF로 저장해 인쇄해 주세요.");
       } catch (error) {
         rememberOutputPhotoFailure(error);
@@ -11537,6 +11763,32 @@ if (document.documentElement.dataset.season === "hanjung") {
       open.disabled = false;
     }
 
+    function bindWinterViewers() {
+      byId("standard-open").addEventListener("click", toggleStandardPanel);
+      bindStandardDocumentViewer();
+      byId("standard-panel").addEventListener("click", event => {
+        const trigger = event.target.closest("[data-shortcut-guide]");
+        if (trigger) {
+          openPhotoViewer("./assets/mobile-home-shortcut-guide.jpg?v=20260728-1",
+            "브라우저와 크롬에서 바탕화면 바로가기를 생성하는 방법", "휴대폰 바탕화면 바로가기 생성 안내", trigger);
+          return;
+        }
+        const button = event.target.closest("[data-standard-doc]");
+        if (button) openStandardDocumentViewer(button.dataset.standardDoc);
+      });
+      byId("photoViewerClose").addEventListener("click", closePhotoViewer);
+      byId("photoViewer").addEventListener("click", event => { if (event.target === event.currentTarget) closePhotoViewer(); });
+      document.addEventListener("keydown", event => {
+        if (!byId("photoViewer").hidden && (event.key === "Escape" || event.key === "Tab")) {
+          event.preventDefault();
+          if (event.key === "Escape") closePhotoViewer();
+          else byId("photoViewerClose").focus();
+          return;
+        }
+        handleStandardDocumentKeydown(event);
+      });
+    }
+
     function bind() {
       const on = (id, type, handler) => byId(id)?.addEventListener(type, handler);
       bindSeasonPeriod();
@@ -11585,13 +11837,12 @@ if (document.documentElement.dataset.season === "hanjung") {
       on("board-form", "input", handleBoardInput);
       on("board-form", "change", handleBoardInput);
       on("winter-curing-method", "change", handleBoardInput);
-      const dateInput = field(byId("board-form"), "pourDate");
-      for (const [id, offset] of [["prevPourDateButton", -1], ["nextPourDateButton", 1]]) {
-        on(id, "click", () => {
-          dateInput.value = weather.addDate(dateInput.value, offset) || weather.dateKey();
-          dateInput.dispatchEvent(new Event("input", { bubbles: true }));
-        });
-      }
+      bindPourDateControl({
+        getDate: () => current()?.pourDate,
+        commit: commitWinterPourDate,
+        commitDraftOnInput: () => Boolean(state.draftDateBoard && !state.draftDateBoard.photos.some(hasWinterPhotoSlotRecord)),
+        reportInvalid: message => report(message, true),
+      });
       on("pourPartLineBreakButton", "click", () => {
         const part = field(byId("board-form"), "part");
         part.setRangeText("\n", part.selectionStart, part.selectionEnd, "end");
@@ -11619,8 +11870,6 @@ if (document.documentElement.dataset.season === "hanjung") {
       on("journal-slots", "keydown", event => {
         if (event.key === "Escape") clearPhotoPasteSlot();
       });
-      on("photoViewerClose", "click", closePhotoViewer);
-      on("photoViewer", "click", event => { if (event.target === event.currentTarget) closePhotoViewer(); });
       document.addEventListener("paste", event => {
         const slot = state.pasteSlot;
         if (!slot || event.defaultPrevented) return;
@@ -11649,26 +11898,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         heading?.focus({ preventScroll: true });
       });
       bindOutput();
-      on("standard-open", "click", toggleStandardPanel);
-      bindStandardDocumentViewer();
-      on("standard-panel", "click", event => {
-        const trigger = event.target.closest("[data-shortcut-guide]");
-        if (trigger) {
-          openPhotoViewer("./assets/mobile-home-shortcut-guide.jpg?v=20260728-1",
-            "브라우저와 크롬에서 바탕화면 바로가기를 생성하는 방법", "휴대폰 바탕화면 바로가기 생성 안내", trigger);
-          return;
-        }
-        const button = event.target.closest("[data-standard-doc]");
-        if (button) openStandardDocumentViewer(button.dataset.standardDoc);
-      });
       document.addEventListener("keydown", event => {
-        if (!byId("photoViewer").hidden && (event.key === "Escape" || event.key === "Tab")) {
-          event.preventDefault();
-          if (event.key === "Escape") closePhotoViewer();
-          else byId("photoViewerClose").focus();
-          return;
-        }
-        handleStandardDocumentKeydown(event);
         if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "p") return;
         event.preventDefault();
         if (!event.repeat && !isViewerOpen()) void output("print");
@@ -11711,8 +11941,11 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (isSeasonNavigationPending) return;
       if (hasNavigationWork()) return report("현재 저장·출력 작업이 끝난 뒤 이동해 주세요.");
       isSeasonNavigationPending = true;
+      window.clearTimeout(state.previewTimer);
+      state.previewTimer = null;
       control.setAttribute("aria-busy", "true");
       const active = state.active;
+      let navigationStarted = false;
       try {
         await state.tasks;
         if (state.active !== active) return;
@@ -11720,24 +11953,29 @@ if (document.documentElement.dataset.season === "hanjung") {
           return report("저장 상태를 확인한 뒤 이동해 주세요.", true);
         }
         navigate();
+        navigationStarted = true;
       } catch {
         report("저장 상태를 확인하지 못해 이동을 중단했습니다.", true);
       } finally {
         isSeasonNavigationPending = false;
         control.removeAttribute("aria-busy");
+        if (navigationStarted) window.setTimeout(renderVisiblePreview, 500);
+        else renderVisiblePreview();
       }
     }
 
     async function initialize() {
+      bindWinterViewers();
       restoreWorkspaceListView("hanjung");
+      renderAdminModeStatus(state.daySlotAdmin);
       const sharedSummerInventory = canUseCloud() ? prepareWorkspaceInventory("hanjung") : null;
       const deepLink = winterBoardParameter();
+      let workspaceReady = false;
       let enabled = false;
       const enableWorkspace = () => {
-        if (enabled) return;
+        if (enabled || !workspaceReady) return;
         enabled = true;
         elements.mainLayout.inert = false;
-        if (state.database && takeWorkspaceNewBoardRequest("hanjung")) newBoard();
       };
       try {
         state.database = await openDatabase();
@@ -11770,6 +12008,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         });
         bindWorkspaceLibrary("hanjung", renderList, newBoard, navigateFromWinter, initialInventory);
         observePreview();
+        workspaceReady = true;
         const cloudReady = initializeCloud(enableWorkspace);
         scheduleWinterStorage();
         const cachedBoard = state.boards.get(deepLink);
@@ -11777,7 +12016,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         const currentSession = Number.isFinite(expiresAt) && expiresAt > Date.now() / 1000;
         setActive(cachedBoard && (!cachedBoard.cloudScope || currentSession) ? deepLink : null, false);
         if (!deepLink || current()) report("");
-        if (!deepLink || (cachedBoard && !cachedBoard.cloudScope)) enableWorkspace();
+        if (cachedBoard && !cachedBoard.cloudScope) enableWorkspace();
         if (winterCatalogLoading) {
           try {
             await loadWinterCatalog();
@@ -11787,12 +12026,23 @@ if (document.documentElement.dataset.season === "hanjung") {
           }
           scheduleWinterStorage();
         }
+        if (!deepLink) enableWorkspace();
+        if (takeWorkspaceNewBoardRequest("hanjung") && !deepLink) newBoard();
         await cloudReady;
         if (deepLink && !current()) report("이 기기에 해당 한중 대지가 없습니다.", true);
       } catch (error) {
         winterCatalogLoading = false;
         if (workspaceStorageBytes.hanjung === undefined) updateWorkspaceStorage("hanjung", null);
-        report(error.message || "기기에서 한중 대지 목록을 읽지 못했습니다.", true);
+        takeWorkspaceNewBoardRequest("hanjung");
+        if (!enabled) {
+          workspaceReady = false;
+          elements.mainLayout.hidden = true;
+          setOutputButtonsDisabled(true);
+          const notice = byId("winterStorageError");
+          notice.textContent = error?.message === "다른 한중 탭을 닫은 뒤 다시 열어 주세요." ? error.message
+            : "이 브라우저의 저장소를 읽지 못해 한중 대지를 열거나 저장할 수 없습니다. 브라우저 저장 설정을 확인한 뒤 새로고침해 주세요.";
+          notice.hidden = false;
+        } else report(error.message || "기기에서 한중 대지 목록을 읽지 못했습니다.", true);
       } finally {
         enableWorkspace();
       }

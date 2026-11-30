@@ -18,7 +18,7 @@
       }
     </script>
     <style>html:not([data-season="hanjung"]) [data-season-only="hanjung"],html[data-season="hanjung"] [data-season-only="seojung"]{display:none!important}</style>
-    <link rel="stylesheet" href="./styles.css?v=20261128-14">
+    <link rel="stylesheet" href="./styles.css?v=20261201-3">
   </head>
   <body>
     <div class="app curing-workspace">
@@ -55,10 +55,6 @@
           </div>
         </div>
       </header>
-      <div id="kakaoPdfNotice" class="inline-notice" data-season-only="seojung" hidden>
-        <p id="kakaoPdfInstruction" role="status"></p>
-        <button id="kakaoPdfBackupButton" class="small-button" type="button" hidden>현재 대지 JSON 보관</button>
-      </div>
       <noscript><p class="inline-notice">사진대지를 사용하려면 브라우저에서 자바스크립트를 허용한 뒤 다시 열어 주세요.</p></noscript>
       <section id="standardPanel" class="standard-panel" aria-label="콘크리트 시방서 요약" hidden>
         <div class="standard-panel-header">
@@ -153,6 +149,7 @@
       </section>
 
 
+      <p id="winterStorageError" class="inline-notice" role="alert" data-season-only="hanjung" hidden></p>
       <main class="layout" inert>
         <section id="boardListSection" class="board-list-section" aria-label="사진대지 목록">
           <div class="panel-heading">
@@ -161,13 +158,8 @@
               <button id="searchButton" class="icon-button" type="button" title="사진대지 검색" aria-label="검색" aria-controls="boardSearchBar" aria-expanded="false">
                 <svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg>
               </button>
-              <button id="newBoardButton" class="ghost-button" type="button" aria-controls="newBoardSeason" aria-expanded="false">+ 사진대지</button>
+              <button id="newBoardButton" class="ghost-button" type="button">+ 사진대지</button>
             </div>
-          </div>
-          <div id="newBoardSeason" class="workspace-new-board" role="group" aria-label="새 사진대지 양생 구분" hidden>
-            <span>양생 구분</span>
-            <button class="small-button" type="button" data-new-board-season="seojung">서중</button>
-            <button class="small-button" type="button" data-new-board-season="hanjung">한중</button>
           </div>
           <div id="boardSearchBar" class="board-search-bar" hidden>
             <label class="board-search-label">
@@ -177,6 +169,10 @@
             <button id="clearSearchButton" class="small-button" type="button" aria-label="검색어 지움" title="검색어 지움">
               <svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>
             </button>
+          </div>
+          <div id="boardFolderLocation" class="board-folder-location" hidden>
+            <span id="boardFolderLocationText" role="status"></span>
+            <button id="boardFolderLocationOpen" class="small-button" type="button">해당 폴더 열기</button>
           </div>
           <section id="weatherAuditPanel" class="weather-audit-panel admin-only" data-season-only="seojung" aria-label="기상청 우천 검증 현황"></section>
           <div class="workspace-library">
@@ -220,14 +216,14 @@
               <div class="board-date-heading">
                 <label class="field-label" for="pourDateInput">타설일</label>
                 <button id="boardOverviewToggle" class="small-button" type="button" aria-controls="boardOverview" aria-expanded="false" aria-label="대지 요약" title="대지 요약" hidden>
-                  <svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7Z" fill="currentColor" stroke="none"/></svg>
+                  요약
                 </button>
               </div>
               <div class="date-stepper">
                 <button id="prevPourDateButton" class="date-step-button" type="button" title="타설일 하루 전" aria-label="타설일 하루 전">
                   <svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m14 6-6 6 6 6"/></svg>
                 </button>
-                <input id="pourDateInput" class="board-field-control" name="pourDate" type="date">
+                <input id="pourDateInput" class="board-field-control" name="pourDate" type="text" inputmode="none" maxlength="10" spellcheck="false" aria-haspopup="dialog" aria-controls="pourDateCalendar">
                 <button id="nextPourDateButton" class="date-step-button" type="button" title="타설일 하루 후" aria-label="타설일 하루 후">
                   <svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m10 6 6 6-6 6"/></svg>
                 </button>
@@ -245,7 +241,6 @@
           <div class="board-notices">
             <p id="syncStatus" role="status"></p>
             <button id="winter-retry-save" class="small-button" type="button" data-season-only="hanjung" hidden>저장 다시 시도</button>
-            <p id="liveSyncStatus" class="connection-warning" data-season-only="seojung" role="status" hidden></p>
           </div>
           <div id="boardOverview" class="workspace-overview-content" aria-label="대지 요약" hidden>
             <div>
@@ -316,6 +311,24 @@
       </main>
     </div>
 
+    <dialog id="pourDateCalendar" class="winter-season-dialog pour-date-calendar" aria-labelledby="pourDateCalendarTitle">
+      <h2 id="pourDateCalendarTitle">타설일 선택</h2>
+      <div class="winter-calendar-nav">
+        <button id="pourDateCalendarPrev" type="button" class="small-button" aria-label="이전 달">‹</button>
+        <strong id="pourDateCalendarMonth" aria-live="polite"></strong>
+        <button id="pourDateCalendarNext" type="button" class="small-button" aria-label="다음 달">›</button>
+      </div>
+      <table class="winter-calendar" aria-labelledby="pourDateCalendarMonth">
+        <thead><tr>
+          <th scope="col" abbr="일요일">일</th><th scope="col" abbr="월요일">월</th><th scope="col" abbr="화요일">화</th><th scope="col" abbr="수요일">수</th><th scope="col" abbr="목요일">목</th><th scope="col" abbr="금요일">금</th><th scope="col" abbr="토요일">토</th>
+        </tr></thead>
+        <tbody id="pourDateCalendarDays"></tbody>
+      </table>
+      <div class="winter-season-actions">
+        <button id="pourDateCalendarClose" class="small-button" type="button">취소</button>
+      </div>
+    </dialog>
+
     <dialog id="winter-season-dialog" class="winter-season-dialog" data-season-only="hanjung" aria-labelledby="winter-season-title">
       <form id="winter-season-form">
         <h2 id="winter-season-title">한중 적용기간</h2>
@@ -381,9 +394,10 @@
       </div>
     </div>
 
+    <aside id="adminModeStatus" role="status" aria-live="polite" hidden>관리자 모드 실행 중</aside>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
     <script src="./config.js?v=20261127-8"></script>
-    <script src="./app.js?v=20261128-31"></script>
+    <script src="./app.js?v=20261201-4"></script>
   </body>
 </html>
