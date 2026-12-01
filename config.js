@@ -13,5 +13,5 @@ window.HANJUNG_CONFIG = Object.freeze({
     "세종특별자치시 연서면",
   ],
   forecastEvidenceFrom: "",
-  forecastEvidenceArchiveUrl: "",
+  forecastEvidenceArchiveUrl: "https://lab-chan.github.io/hanjung-weather-archive/evidence/",
 });
