@@ -9767,7 +9767,8 @@ if (document.documentElement.dataset.season === "hanjung") {
       ctx.fillStyle = "#222";
       ctx.textBaseline = "top";
 
-      if (snapshot.forecastImages.some(({ section }) => section !== undefined)) {
+      const singleDay = images.length === 1 && snapshot.forecastImages[0].section === "day";
+      if (!singleDay && snapshot.forecastImages.some(({ section }) => section !== undefined)) {
         const rangeIndex = snapshot.forecastImages.findIndex(({ section }) => section === "range");
         const dayIndex = snapshot.forecastImages.findIndex(({ section }) => section === "day");
         const { pourDate } = snapshot;
@@ -10028,6 +10029,10 @@ if (document.documentElement.dataset.season === "hanjung") {
     const forecastEvidenceArchiveUrl = String(config.forecastEvidenceArchiveUrl || "").trim();
     const localForecastEvidence = config.forecastEvidenceLocalOnHosted !== false ||
       location.protocol === "file:" || ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+    const forecastEvidenceAreaCodes = new Map([
+      ["세종특별자치시 장군면", "3611035000"],
+      ["세종특별자치시 연서면", "3611036000"],
+    ]);
     const endpoint = config.weatherUrl || (cloud && `${cloud.url}/functions/v1/hanjung-weather`) || "";
     const configuredForecastEvidenceFrom = String(config.forecastEvidenceFrom || "").trim();
     const forecastEvidenceFrom = weather.parseLocal(configuredForecastEvidenceFrom + "T00:00") !== null
@@ -11391,64 +11396,31 @@ if (document.documentElement.dataset.season === "hanjung") {
       return blob;
     }
 
-    async function forecastEvidenceImages(record, area, targetDate, slot, slotTime, readThreeHour) {
-      const sourceUrl = officialLink(record?.sourceUrl, "");
-      if (record?.area !== area || record.targetDate !== targetDate || record.slot !== slot ||
-          !sourceUrl || !["www.weather.go.kr", "weather.go.kr"].includes(new URL(sourceUrl).host)) {
-        throw new Error("기상청 화면 증빙의 지역·날짜·출처를 확인할 수 없습니다.");
+    async function forecastThreeHourImage(record, area, targetDate, slot, slotTime) {
+      const source = officialLink(record?.sourceUrl, "");
+      const sourceCode = /^https:\/\/(?:www\.)?weather\.go\.kr\/w\/forecast\/overall\/short-term\.do#dong\/(\d{10})\//.exec(source)?.[1];
+      const expectedCode = forecastEvidenceAreaCodes.get(area);
+      if (record?.schema !== 1 || record.kind !== "weather-nuri-three-hour-screen" ||
+          record.area !== area || record.targetDate !== targetDate || record.slot !== slot ||
+          record.throughHour !== 18 || !sourceCode || (expectedCode && sourceCode !== expectedCode)) {
+        throw new Error("기상청 3시간 예보의 지역·날짜·출처를 확인할 수 없습니다.");
       }
-      const manual = slot === "manual";
-      const evidenceTime = manual ? record.attachedAt : record.capturedAt;
-      const recordedAt = Date.parse(evidenceTime);
       const previousDay = weather.addDate(targetDate, -1);
-      const windowStart = manual ? null : weather.parseLocal(previousDay + "T" + slotTime);
+      const windowStart = weather.parseLocal(previousDay + "T" + slotTime);
+      const recordedAt = Date.parse(record.capturedAt);
+      const issuedAt = Date.parse(record.issuedAt);
       const timestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
-      if (!timestamp.test(evidenceTime || "") ||
-          !Number.isFinite(recordedAt) || recordedAt > Date.now() ||
-          (manual ? record.schema !== 3 || record.kind !== "manual-weather-nuri-screenshots" :
-            windowStart === null || recordedAt < windowStart || recordedAt >= windowStart + 60 * 60_000)) {
-        throw new Error("기상청 화면 증빙의 수집 또는 첨부 시각을 확인할 수 없습니다.");
+      if (!timestamp.test(record.capturedAt || "") || !timestamp.test(record.issuedAt || "") ||
+          !Number.isFinite(recordedAt) || !Number.isFinite(issuedAt) || windowStart === null ||
+          recordedAt < windowStart || recordedAt >= windowStart + 60 * 60_000 || recordedAt > Date.now() ||
+          issuedAt < weather.parseLocal(previousDay + "T00:00") || issuedAt > recordedAt) {
+        throw new Error("기상청 3시간 예보의 발표·수집 시각을 확인할 수 없습니다.");
       }
-      if (!manual && record.issuedAt !== undefined) {
-        const earliestIssue = weather.parseLocal(previousDay + (slot === "pm13" ? "T11:00" : "T05:00"));
-        const issuedAt = Date.parse(record.issuedAt);
-        if (!timestamp.test(record.issuedAt) || !Number.isFinite(issuedAt) || issuedAt < earliestIssue ||
-            issuedAt > recordedAt || (issuedAt - earliestIssue) % (60 * 60_000) !== 0) {
-          throw new Error("기상청 화면 증빙의 발표 시각을 확인할 수 없습니다.");
-        }
-      }
-      if (record.schema === 1) {
-        return [{ src: await forecastPng(record),
-          label: `기상청 날씨누리 · ${targetDate} 예보 · ${weather.labelTime(recordedAt)} KST 수집 · ${area}` }];
-      }
-      const rangeEnd = weather.addDate(targetDate, 6);
-      const sections = record.sections;
-      if (record.schema !== 3 || record.rangeEnd !== rangeEnd || !Array.isArray(sections) ||
-          sections.length !== 2 || sections[0]?.kind !== "range" || sections[1]?.kind !== "day" ||
-          sections[0].imageSha256 === sections[1].imageSha256) {
-        throw new Error("7일 예보와 타설일 3시간 예보의 화면 원본을 각각 확인해 주세요.");
-      }
-      const hourly = record.hourlyCoverage?.intervalMinutes === 60;
-      const threeHour = hourly && readThreeHour ? await readThreeHour().catch(() => null) : null;
-      const threeHourSource = officialLink(threeHour?.sourceUrl, "");
-      const threeHourCapture = Date.parse(threeHour?.capturedAt);
-      const threeHourIssue = Date.parse(threeHour?.issuedAt);
-      const threeHourValid = threeHour?.schema === 1 && threeHour.kind === "weather-nuri-three-hour-screen" &&
-        threeHour.area === area && threeHour.targetDate === targetDate && threeHour.slot === slot &&
-        threeHour.throughHour === 18 && threeHourSource &&
-        /^https:\/\/(?:www\.)?weather\.go\.kr\/w\/forecast\/overall\/short-term\.do#dong\/\d+\//.test(threeHourSource) &&
-        timestamp.test(threeHour.capturedAt || "") && threeHourCapture >= windowStart &&
-        threeHourCapture < windowStart + 60 * 60_000 && threeHourCapture <= Date.now() &&
-        timestamp.test(threeHour.issuedAt || "") && threeHourIssue >= weather.parseLocal(previousDay + "T00:00") &&
-        threeHourIssue <= threeHourCapture && !sections.some(entry => entry.imageSha256 === threeHour.imageSha256);
-      const threeHourImage = threeHourValid ? await forecastPng(threeHour, 10 * 1024 * 1024).catch(() => null) : null;
-      const hourlyOnly = hourly && !threeHourImage;
-      return Promise.all(sections.map(async entry => ({
-        src: (entry.kind === "day" && threeHourImage) || await forecastPng(entry, 10 * 1024 * 1024),
-        label: entry.kind === "range" ? "기상청 7일 예보 화면"
-          : hourlyOnly ? "기상청 1시간 예보 참고 화면" : "기상청 타설일 3시간 예보 화면",
-        ...(hourlyOnly ? {} : { section: entry.kind, rangeEnd }),
-      })));
+      return {
+        src: await forecastPng(record, 10 * 1024 * 1024),
+        label: `기상청 3시간 예보 · ${targetDate} ~ ${weather.addDate(targetDate, 1)} 18:00`,
+        section: "day",
+      };
     }
 
     async function loadForecastEvidence(area, targetDate) {
@@ -11460,23 +11432,15 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (!readers.length) return { images: [], error: "공개 기상증빙 보관소가 아직 연결되지 않았습니다." };
       let unavailable = false;
       let invalid = false;
-      let referenceImages = [];
       for (const [slot, slotTime] of [["pm13", "13:00"], ["am07", "07:00"]]) {
         for (const read of readers) {
           let record;
-          try { record = await read(targetDate, areaKey, slot); }
+          try { record = await read(targetDate, areaKey, slot + "-three-hour"); }
           catch { unavailable = true; continue; }
           if (record === null) continue;
           try {
-            if (record?.schema === 2) continue;
-            const images = await forecastEvidenceImages(record, area, targetDate, slot, slotTime,
-              () => read(targetDate, areaKey, slot + "-three-hour"));
-            if (!images.some(image => image.section === "day")) {
-              if (images.length > referenceImages.length) referenceImages = images;
-              continue;
-            }
             return {
-              images,
+              images: [await forecastThreeHourImage(record, area, targetDate, slot, slotTime)],
               preferred: slot === "pm13" && (!forecastEvidenceArchiveUrl || read === loadSharedForecastRecord),
             };
           } catch {
@@ -11484,22 +11448,9 @@ if (document.documentElement.dataset.season === "hanjung") {
           }
         }
       }
-      const attached = localForecastEvidence ? await loadLocalForecastRecord(targetDate, areaKey, "manual") : null;
-      if (attached !== null) {
-        try {
-          const images = await forecastEvidenceImages(attached, area, targetDate, "manual");
-          if (images.some(image => image.section === "day")) return { images };
-          if (images.length > referenceImages.length) referenceImages = images;
-        } catch {
-          invalid = true;
-        }
-      }
-      if (referenceImages.length) {
-        return { images: referenceImages, error: "7일 예보와 타설일 3시간 예보 화면이 모두 필요합니다." };
-      }
-      return { images: [], error: invalid ? "보관한 기상청 화면의 지역·날짜·시각과 원본 이미지를 확인해 주세요."
-        : unavailable ? "공유 기상청 화면을 읽지 못했습니다. 보관소 연결과 이미지 파일을 확인해 주세요."
-        : "해당 현장·타설일의 기상청 화면 캡처가 없습니다." };
+      return { images: [], error: invalid ? "보관한 기상청 3시간 예보의 지역·날짜·시각과 원본 이미지를 확인해 주세요."
+        : unavailable ? "공유 기상청 3시간 예보를 읽지 못했습니다. 보관소 연결과 이미지 파일을 확인해 주세요."
+        : "해당 현장·타설일의 기상청 3시간 예보 원본이 없습니다." };
     }
 
     function forecastForOutput(board, { preview = false } = {}) {
