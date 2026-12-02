@@ -14,4 +14,5 @@ window.HANJUNG_CONFIG = Object.freeze({
   ],
   forecastEvidenceFrom: "",
   forecastEvidenceArchiveUrl: "",
+  forecastEvidenceLocalOnHosted: false,
 });
