@@ -1546,6 +1546,11 @@ textarea:focus-visible,
   container: photo-card / inline-size;
 }
 
+.day-card[data-photo-drop] .photo-preview {
+  outline: 2px dashed currentColor;
+  outline-offset: -3px;
+}
+
 .day-card.complete {
   border-color: rgba(31, 122, 90, 0.34);
 }
@@ -2079,13 +2084,13 @@ body.viewer-open {
 }
 
 .standard-doc-search {
-  width: clamp(128px, 33%, 250px);
-  min-width: 128px;
+  grid-column: 1 / -1;
+  justify-self: end;
+  width: min(100%, 330px);
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
   align-items: center;
   gap: 5px;
-  flex: 0 1 auto;
 }
 
 .standard-doc-search-field {
@@ -2480,9 +2485,6 @@ body.viewer-open {
   }
 
   .standard-doc-search {
-    width: 36%;
-    flex-basis: 36%;
-    grid-template-columns: minmax(0, 1fr) minmax(30px, auto);
     gap: 4px;
   }
 
@@ -2794,6 +2796,18 @@ body:not(.admin-mode) .admin-only {
   cursor: not-allowed;
 }
 
+dialog[data-weather-print-choice] {
+  width: min(24rem, calc(100vw - 1rem));
+  max-height: calc(100dvh - 1rem);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  overflow: auto;
+}
+dialog[data-weather-print-choice]::backdrop { background: rgb(20 24 28 / 50%); }
+dialog[data-weather-print-choice] .confirm-actions { flex-wrap: wrap; }
+dialog[data-weather-print-choice] button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+dialog[data-weather-print-choice] [value="save"] { flex: 1 0 100%; }
+
 
 #cloud-panel {
   min-width: 0; overflow-wrap: anywhere;
@@ -2862,7 +2876,12 @@ body:not(.admin-mode) .admin-only {
   }
   .winter-season-dialog::backdrop { background: #17243480; }
   .winter-season-dialog h2 { margin: 0; }
-  .pour-date-calendar { width: min(312px, calc(100% - 20px)); max-height: calc(100% - 20px); }
+  .pour-date-calendar {
+    width: min(312px, calc(100% - 20px));
+    max-inline-size: calc(100% - 20px);
+    max-height: calc(100% - 20px);
+    scrollbar-width: thin;
+  }
   .pour-date-calendar h2 { margin-bottom: 10px; font-size: 17px; }
   .pour-date-calendar .winter-calendar-nav { grid-template-columns: 40px minmax(0, 1fr) 40px; align-items: center; }
   .pour-date-calendar .winter-calendar-nav strong { text-align: center; font-size: 15px; }
@@ -2924,10 +2943,16 @@ body:not(.admin-mode) .admin-only {
   .winter-season-actions button { min-height: 40px; }
   .winter-calendar-nav select { font-size: 16px; }
 }
+@media screen and (max-width: 240px) {
+  :root:has(#pourDateCalendar[open]) { overflow: hidden; }
+  .pour-date-calendar { width: 100%; max-inline-size: 100%; padding-inline: 0; }
+  .pour-date-calendar .winter-calendar button { border-radius: 6px; }
+  .pour-date-calendar :is(h2, .winter-calendar-nav, .winter-season-actions) { margin-inline: 5px; }
+}
 @media screen and (max-width: 820px) {
   .rain-toggle, .file-control, .upload-row .danger-button,
   .topbar-actions :is(.primary-button, .icon-button),
-  #newBoardButton, .date-stepper input { min-height: 44px; }
+  #newBoardButton, .date-stepper textarea { min-height: 44px; }
   .rain-toggle { min-width: 44px; }
   .small-button.board-list-tool-button { width: 44px; min-width: 44px; min-height: 44px; flex-basis: 44px; }
   .date-stepper { grid-template-columns: 44px minmax(0, 1fr) 44px; }
@@ -3094,7 +3119,7 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   flex-wrap: wrap;
   align-items: center;
   gap: 5px 8px;
-  margin: 0 10px 8px;
+  margin: 8px 10px;
   padding: 6px 8px;
   border: 1px solid var(--workspace-border);
   border-radius: 8px;
@@ -3173,12 +3198,19 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   .curing-workspace .topbar-meta {
     grid-area: 2 / 1 / 3 / -1;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: start;
     gap: 6px;
     min-height: 23px;
     padding: 5px 0 3px;
     border-top: 1px solid var(--workspace-border);
+  }
+  .curing-settings .winter-season-trigger {
+    flex-wrap: wrap;
+    max-inline-size: 100%;
+    min-inline-size: 0;
+    justify-content: start;
   }
   .curing-workspace .topbar-today { margin: 0; color: var(--muted); line-height: 17px; text-align: start; white-space: nowrap; }
   .curing-workspace .topbar-meta .storage-meter { position: relative; display: block; width: auto; min-width: 94px; margin-inline-start: auto; padding: 0; white-space: nowrap; }
@@ -3235,11 +3267,13 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   .workspace-library {
     display: grid;
     grid-template-columns: clamp(84px, calc(19vw - 4px), 104px) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    height: 238px;
     border-top: 1px solid var(--workspace-border);
     border-radius: 0 0 13px 13px;
     overflow: hidden;
   }
-  .workspace-filters { background: var(--surface); border-inline-end: 1px solid var(--workspace-border); padding: 5px 4px; min-width: 0; }
+  .workspace-filters { background: var(--surface); border-inline-end: 1px solid var(--workspace-border); padding: 5px 4px; min-width: 0; min-height: 0; }
   .workspace-years .workspace-folder {
     display: flex;
     align-items: center;
@@ -3261,20 +3295,27 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   .workspace-folder[aria-expanded="true"] { color: var(--ink); background: #edf2f8; }
   .workspace-years .workspace-folder[aria-pressed="true"] { color: var(--ink); background: var(--workspace-selected); border-color: #cbdcf4; box-shadow: inset 3px 0 var(--workspace-blue); }
   .workspace-years .workspace-folder:hover { color: var(--ink); background: var(--workspace-selected); }
-  .workspace-years { display: grid; align-content: start; gap: 2px; overflow-y: auto; max-height: 238px; scrollbar-width: thin; }
+  .workspace-years { display: grid; align-content: start; gap: 2px; height: 100%; overflow-y: auto; scrollbar-width: thin; scrollbar-gutter: stable; }
   .workspace-folder-children { margin-inline-start: 10px; padding-inline-start: 4px; border-inline-start: 1px solid var(--workspace-border); }
   .workspace-board-connection { display: inline-block; margin: 8px 10px; color: var(--workspace-blue); font-size: 12px; }
 
   .curing-workspace .board-list {
     display: block;
     min-width: 0;
-    min-height: 144px;
-    max-height: 246px;
+    min-height: 0;
+    max-height: none;
     padding: 0;
+    scrollbar-gutter: stable;
     transition: none;
   }
   .curing-workspace .board-list-item { min-height: 0; border: 0; border-bottom: 1px solid #e7ecf1; border-radius: 0; }
   .curing-workspace .board-list-item:last-child { border-bottom: 0; }
+  @supports (contain-intrinsic-block-size: auto 58px) {
+    body:not(.admin-mode) .curing-workspace .board-list-item {
+      content-visibility: auto;
+      contain-intrinsic-block-size: auto 58px;
+    }
+  }
   .curing-workspace .board-open-button {
     grid-template-columns: minmax(0, 1fr) max-content;
     grid-template-areas: "date count" "part count";
@@ -3337,8 +3378,9 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
     inset-inline-end: 0;
     transform: translateY(-50%);
     width: 28px; min-height: 24px; padding: 0;
-    border: 0; background: transparent; color: var(--muted);
+    border: 0; background: transparent; color: #8492a1;
   }
+  .board-date-heading #boardOverviewToggle:is(:hover, :focus-visible, [aria-expanded="true"]) { color: var(--muted); }
   #boardOverviewToggle .control-icon { width: 16px; height: 16px; }
   #boardOverviewToggle[aria-expanded="true"] .control-icon { transform: rotate(180deg); }
   .workspace-overview-content { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px 12px; margin-top: 10px; padding: 9px 10px; border-radius: 8px; background: var(--surface-soft); }
@@ -3347,71 +3389,123 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   .workspace-overview-progress { display: grid; justify-items: end; gap: 2px; margin: 0; color: var(--muted); font-size: 11px; white-space: nowrap; }
   .workspace-overview-progress strong { color: var(--ink); font-size: 20px; line-height: 1.1; font-variant-numeric: tabular-nums; }
 
-  .board-editor .field-grid { display: flex; flex-wrap: wrap; }
-  .board-editor .field-label { margin-bottom: 4px; }
-  .board-editor .project-field {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    max-width: 100%;
+  .board-editor {
+    --date-step-width: 32px;
+    --date-text-width: max(98px, calc(11ch + 8px));
+    --field-line-height: 1.25rem;
+    --field-height: max(var(--board-control-height), calc(var(--field-line-height) + 12px));
+    container: board-editor / inline-size;
+    font-size: 1rem;
   }
-  .board-editor .field-pour-date { flex: 1 1 194px; min-width: min(100%, 194px); }
-  .board-editor .pour-part-field { flex: 1 1 100%; }
+  .board-editor .field-grid {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+  }
+  .board-editor .field-label { margin-bottom: 4px; font-size: .875rem; }
+
+  @container board-editor (min-width: max(404px, 25.25em)) {
+    .board-editor .field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .board-editor .pour-part-field { grid-column: 1 / -1; }
+  }
+
+  @container board-editor (min-width: max(720px, 45em)) {
+    .board-editor .field-grid {
+      grid-template-columns: repeat(2, minmax(13em, 1fr)) minmax(18em, 2fr);
+    }
+    .board-editor .pour-part-field { grid-column: auto; }
+  }
   .curing-workspace .board-field-control {
     display: block;
     width: 100%;
     min-width: 0;
-    height: var(--board-control-height);
-    min-height: var(--board-control-height);
+    height: var(--field-height);
+    min-height: var(--field-height);
     padding: 0 10px;
     border: 1px solid var(--workspace-border);
     border-radius: var(--board-control-radius);
     background-color: var(--surface);
     color: var(--ink);
     font-family: inherit;
-    font-size: 16px;
+    font-size: 1rem;
     font-weight: 400;
-    line-height: 20px;
+    line-height: var(--field-line-height);
   }
   .curing-workspace .board-field-control:focus-visible { outline: 2px solid var(--workspace-blue); outline-offset: 1px; }
-  .curing-workspace .project-field .board-field-control,
-  .curing-workspace .project-field::after {
-    grid-area: 2 / 1;
+  .curing-workspace .project-field .board-field-control {
     padding-inline: 6px;
-    font-size: 16px;
     line-height: normal;
   }
-  .curing-workspace .project-field .board-field-control { width: 0; min-width: 100%; }
-  .curing-workspace .project-field::after {
-    content: attr(data-project-name);
-    padding-inline-end: 8px;
-    border-inline: 1px solid transparent;
-    visibility: hidden;
-    white-space: pre;
+  .curing-workspace .project-field .winter-project-name {
+    display: grid;
+    align-content: center;
+    height: auto;
+    padding-block: 5px;
+    line-height: var(--field-line-height);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
   }
   .curing-workspace #pourPartInput {
-    height: var(--board-control-height);
-    min-height: var(--board-control-height);
-    max-height: var(--board-control-height);
-    padding-block: 0;
+    field-sizing: content;
+    height: auto;
+    max-height: calc(var(--field-height) + 2 * var(--field-line-height));
+    padding-block: calc((var(--field-height) - var(--field-line-height) - 2px) / 2);
     padding-inline: 10px;
-    line-height: calc(var(--board-control-height) - 2px);
+    line-height: var(--field-line-height);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    scrollbar-width: thin;
   }
   .curing-workspace #pourDateInput:is(:read-only, :disabled) {
     opacity: 1;
     background-color: var(--surface-soft);
     color: var(--muted);
   }
-  .board-editor .date-stepper { grid-template-columns: 32px minmax(0, 1fr) 32px; }
+  .board-editor .date-stepper {
+    --date-arrow-width: clamp(24px, calc((100% - var(--date-text-width) - 8px) / 2), var(--date-step-width));
+    grid-template-columns: var(--date-arrow-width) minmax(0, 1fr) var(--date-arrow-width);
+  }
+  /* Keep the date readable when it cannot fit beside both 24px buttons. */
+  @container board-editor (width < max(154px, calc(11ch + 64px))) {
+    .board-editor .date-stepper { grid-template-columns: minmax(0, 1fr); }
+  }
   .board-editor .date-step-button {
-    width: 32px;
-    min-height: var(--board-control-height);
+    width: 100%;
+    min-height: var(--field-height);
     padding: 0;
     border-color: var(--workspace-border);
     border-radius: var(--board-control-radius);
   }
   .board-editor .date-step-button .control-icon { width: 16px; height: 16px; }
-  .board-editor .date-stepper input { min-width: 0; padding-inline: 3px; text-align: center; font-variant-numeric: tabular-nums; }
-  .board-editor .date-stepper input:not(:read-only, :disabled) { cursor: pointer; }
+  .board-editor .date-stepper textarea {
+    padding: calc((var(--field-height) - var(--field-line-height) - 2px) / 2) 3px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+    white-space: pre;
+    resize: none;
+    scrollbar-width: none;
+  }
+  .board-editor .date-stepper textarea:not(:read-only, :disabled) { cursor: pointer; }
+  @container board-editor (width < calc(11ch + 8px)) {
+    .board-editor .date-stepper textarea {
+      height: calc(var(--field-height) + var(--field-line-height));
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    @supports (field-sizing: content) {
+      .board-editor .date-stepper textarea { field-sizing: content; height: auto; }
+    }
+  }
+
+  @supports not (container-type: inline-size) {
+    @media (max-width: 18.75em), (horizontal-viewport-segments: 2) {
+      .board-editor .date-stepper { grid-template-columns: minmax(0, 1fr); }
+      .board-editor .date-stepper textarea {
+        height: calc(var(--field-height) + var(--field-line-height));
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+    }
+  }
 
   .day-workspace .section-title-row { flex-flow: row wrap; align-items: center; min-height: 32px; gap: 4px 7px; margin-bottom: 4px; }
   .day-workspace .day-section-actions { display: flex; align-items: center; justify-content: end; gap: 5px; max-width: 100%; margin-inline-start: auto; }
@@ -3538,6 +3632,7 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
 
   .curing-workspace .preview-section { padding: 0; }
   .workspace-preview-header { display: flex; align-items: center; }
+  html[data-season="hanjung"] #printArea[aria-busy] [data-forecast-page] { visibility: hidden; }
   #printPourDateButton { flex: 0 0 auto; width: 33px; min-height: 32px; margin-inline-end: 10px; padding: 0; border-color: var(--workspace-border); }
   #printPourDateButton .control-icon { width: 17px; height: 17px; }
   #printPourDateButton[aria-pressed="true"] { color: var(--workspace-blue); border-color: var(--workspace-blue); background: var(--workspace-selected); }
@@ -3553,7 +3648,7 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
     color: var(--ink);
     font-weight: 800;
   }
-  #previewBody { min-width: 0; padding: 0 10px 8px; }
+  #previewBody { min-width: 0; min-height: var(--preview-loading-height, 0px); padding: 0 10px 8px; }
   .preview-text-details {
     margin: 0 0 8px;
     padding: 5px 8px;
@@ -3604,6 +3699,11 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
     inset-inline-end: calc(100% - env(viewport-segment-width 0 0, 100%));
     max-inline-size: calc(env(viewport-segment-width 0 0, 100%) - 20px);
   }
+  .pour-date-calendar {
+    --date-calendar-pane-width: env(viewport-segment-width 0 0, 100%);
+    max-inline-size: max(min(180px, var(--date-calendar-pane-width)), calc(var(--date-calendar-pane-width) - 20px));
+    padding-inline: clamp(0px, calc((var(--date-calendar-pane-width) - 200px) / 2), 16px);
+  }
 }
 
 @media screen and (vertical-viewport-segments: 2) {
@@ -3617,15 +3717,7 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
 
 @media screen and (min-width: 930px) {
   .curing-workspace .layout { grid-template-columns: minmax(330px, .58fr) minmax(0, 1fr); gap: 13px; }
-  .curing-workspace .board-list { max-height: min(53dvh, 530px); }
-  .workspace-years { max-height: min(52dvh, 518px); }
-  .board-editor .pour-part-field { flex: 1.3 1 160px; }
-}
-
-@media screen and (max-width: 929px) {
-  .workspace-library { height: 238px; }
-  .curing-workspace .board-list { min-height: 0; height: 100%; }
-  .workspace-years { max-height: 227px; }
+  .workspace-library { height: clamp(144px, 53dvh, 530px); }
 }
 
 @media screen and (max-width: 820px) {
@@ -3647,8 +3739,11 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   .day-thumbnail-status { padding-inline: 2px; font-size: 10px; line-height: 1.05; }
 }
 
-@media screen and (max-width: 360px) {
-  .board-editor .field-pour-date { flex-basis: 100%; }
+@media screen and (pointer: coarse) {
+  .board-editor {
+    --board-control-height: 44px;
+    --date-step-width: 40px;
+  }
 }
 
 @media screen and (max-width: 340px), screen and (horizontal-viewport-segments: 2) {
@@ -3658,7 +3753,9 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
 }
 
 @media screen and (forced-colors: active) {
-  .workspace-years button[aria-pressed="true"] { text-decoration: underline; }
+  .workspace-years button[aria-pressed="true"],
+  .curing-workspace .board-list-item.active .board-part,
+  .day-workspace .day-thumbnail[aria-pressed="true"] strong { text-decoration: underline; }
 }
 
 @media screen and (horizontal-viewport-segments: 2) {
@@ -3667,6 +3764,65 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
     margin-inline: 7px auto;
   }
   .curing-workspace .layout { grid-template-columns: minmax(0, 1fr); }
-  .curing-workspace .board-editor :is(.field-pour-date, .pour-part-field) { flex-basis: 100%; }
+}
+
+.winter-photo-review {
+  width: min(34rem, calc(100vw - 1rem));
+  max-width: calc(100% - .5rem);
+  max-height: calc(100vh - 1rem);
+  max-height: calc(100dvh - 1rem);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--ink);
+  background: var(--surface);
+}
+.winter-photo-review[open] { display: flex; flex-direction: column; overflow: auto; }
+.winter-photo-review::backdrop { background: rgb(20 24 28 / 50%); }
+.winter-photo-review header, .winter-photo-review footer, .winter-photo-review-tools {
+  flex: none; padding: .65rem .9rem;
+}
+.winter-photo-review h2 { margin: 0; font-size: 1.13rem; }
+.winter-photo-review header p, .winter-photo-review-tools p {
+  margin: .15rem 0 0; color: var(--muted); font-size: .88rem; overflow-wrap: anywhere;
+}
+.winter-photo-review-tools, .winter-photo-review footer {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .4rem .65rem;
+  border-top: 1px solid var(--line);
+}
+.winter-photo-review-tools { justify-content: space-between; }
+.winter-photo-review footer { justify-content: flex-end; }
+.winter-photo-review ol {
+  overflow: auto; overscroll-behavior: contain; min-height: min(6rem, 32vh);
+  margin: 0; padding: 0 .9rem; list-style: none;
+}
+.winter-photo-review li {
+  display: grid; grid-template-columns: 3.5rem minmax(0, 1fr) minmax(7.5rem, auto);
+  gap: .45rem .65rem; align-items: center; border-top: 1px solid var(--line); padding: .55rem 0;
+}
+.winter-photo-review-thumb { width: 3.5rem; aspect-ratio: 1; background: var(--surface-soft); border-radius: 5px; overflow: hidden; }
+.winter-photo-review-thumb img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.winter-photo-review-file { min-width: 0; font-size: .88rem; overflow-wrap: anywhere; }
+.winter-photo-review-file strong { font-weight: 600; }
+.winter-photo-review-file small { display: block; color: var(--muted); }
+.winter-photo-review select { width: 100%; min-width: 0; min-height: 2.75rem; }
+.winter-photo-review footer button, .winter-photo-review-tools button {
+  min-width: 0; max-width: 100%; min-height: 2.75rem;
+  white-space: normal; overflow-wrap: anywhere;
+}
+.winter-photo-review-error { flex: none; margin: 0; padding: .35rem .9rem; overflow-wrap: anywhere; }
+.winter-photo-review-error:empty { display: none; }
+@media (max-width: 26rem) {
+  .winter-photo-review li { grid-template-columns: 3.5rem minmax(0, 1fr); }
+  .winter-photo-review-thumb { grid-row: span 2; }
+  .winter-photo-review select { grid-column: 2; }
+}
+@media (max-width: 300px) {
+  .winter-photo-review header, .winter-photo-review footer, .winter-photo-review-tools, .winter-photo-review ol {
+    padding-inline: .5rem;
+  }
+  .winter-photo-review li { grid-template-columns: minmax(0, 28%) minmax(0, 1fr); }
+  .winter-photo-review-thumb { width: 100%; grid-row: 1; }
+  .winter-photo-review select { grid-column: 1 / -1; }
 }
 
