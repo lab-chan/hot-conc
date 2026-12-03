@@ -3812,7 +3812,7 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
 }
 .winter-photo-review-error { flex: none; margin: 0; padding: .35rem .9rem; overflow-wrap: anywhere; }
 .winter-photo-review-error:empty { display: none; }
-@media (max-width: 26rem) {
+@media (max-width: 26rem), (horizontal-viewport-segments: 2) {
   .winter-photo-review li { grid-template-columns: 3.5rem minmax(0, 1fr); }
   .winter-photo-review-thumb { grid-row: span 2; }
   .winter-photo-review select { grid-column: 2; }
@@ -3826,3 +3826,80 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   .winter-photo-review select { grid-column: 1 / -1; }
 }
 
+dialog:not([open]) { display: none; }
+
+.dialog-fallback-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483600;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  background: rgb(20 24 28 / 50%);
+  overscroll-behavior: contain;
+}
+.dialog-fallback-overlay > dialog[open] {
+  position: static;
+  margin: 0;
+  overflow: auto;
+}
+
+@media screen and (pointer: coarse) {
+  .curing-workspace .topbar-actions .icon-button,
+  .workspace-list-actions #searchButton,
+  .workspace-list-actions #newBoardButton,
+  #add-photo-day {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .standard-doc-tool, .standard-doc-close { width: 44px; height: 44px; }
+  .standard-doc-toolbar {
+    max-height: 65vh;
+    max-height: calc(env(viewport-segment-height 0 0, 100dvh) * .65);
+    overflow-y: auto;
+  }
+  #standardDocSearch { width: min(100%, 26rem); display: flex; flex-wrap: wrap; justify-content: flex-end; }
+  .standard-doc-search-field { flex: 1 1 8rem; min-height: 44px; }
+  .standard-doc-search-field input { min-height: 40px; }
+  .standard-doc-actions, .standard-doc-controls { flex-wrap: wrap; }
+  .standard-doc-controls { flex-shrink: 1; min-width: 0; }
+
+  /* Keep the destructive control outside the thumbnail's selection target. */
+  .day-thumbnail-remove {
+    position: static;
+    width: 44px;
+    height: 44px;
+    margin: 3px auto 0;
+  }
+  .day-thumbnail[aria-pressed="true"] + .day-thumbnail-remove {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+@media screen and (pointer: coarse) and (max-width: 26rem),
+       screen and (pointer: coarse) and (horizontal-viewport-segments: 2) {
+  .standard-doc-toolbar { grid-template-columns: minmax(0, 1fr); }
+  .standard-doc-actions { justify-content: start; }
+}
+
+@media screen and (horizontal-viewport-segments: 2) {
+  dialog.winter-photo-review, dialog[data-weather-print-choice] {
+    inset-inline-end: calc(100% - env(viewport-segment-width 0 0, 100%));
+    max-inline-size: calc(env(viewport-segment-width 0 0, 100%) - 1rem);
+  }
+  .dialog-fallback-overlay {
+    padding-inline-end: calc(100% - env(viewport-segment-width 0 0, 100%));
+  }
+}
+
+@media screen and (vertical-viewport-segments: 2) {
+  dialog.winter-photo-review, dialog[data-weather-print-choice] {
+    inset-block-end: calc(100% - env(viewport-segment-height 0 0, 100%));
+    max-block-size: calc(env(viewport-segment-height 0 0, 100%) - 1rem);
+  }
+  .dialog-fallback-overlay {
+    padding-block-end: calc(100vh - env(viewport-segment-height 0 0, 100vh));
+    padding-block-end: calc(100dvh - env(viewport-segment-height 0 0, 100dvh));
+  }
+}

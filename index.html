@@ -60,17 +60,11 @@
       const workspaceSeasonReady = (linkedSeason ? Promise.resolve(linkedSeason) : readStartupWinterPeriod().then(seasonForPeriod))
         .then(season => {
           document.documentElement.dataset.season = season;
-          if (season === "seojung") {
-            const link = document.createElement("link");
-            link.rel = "preconnect";
-            link.href = "https://cdn.jsdelivr.net";
-            document.head.append(link);
-          }
         });
     </script>
     <style>html:not([data-season="hanjung"]) [data-season-only="hanjung"],html[data-season="hanjung"] [data-season-only="seojung"]{display:none!important}</style>
-  <link rel="stylesheet" href="./styles.css?v=20261204-5">
-    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261204-6">
+  <link rel="stylesheet" href="./styles.css?v=20261204-7">
+    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261204-7">
   </head>
   <body>
     <div class="app curing-workspace">
@@ -465,6 +459,15 @@
     <script src="./config.js?v=20261204-6"></script>
     <script>
       workspaceSeasonReady.then(() => {
+        const shared = window.CONCRETE_PHOTO_CONFIG;
+        if (document.documentElement.dataset.season === "seojung" &&
+            shared?.supabaseUrl && shared.supabaseAnonKey && shared.bucket) {
+          const preload = document.createElement("link");
+          preload.rel = "preload";
+          preload.as = "script";
+          preload.href = "./assets/supabase-2.45.4/supabase.js";
+          document.head.append(preload);
+        }
         const appScript = document.createElement("script");
         appScript.src = document.getElementById("workspaceAppPreload").href;
         document.body.append(appScript);
