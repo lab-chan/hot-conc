@@ -11884,22 +11884,20 @@ if (document.documentElement.dataset.season === "hanjung") {
 
     function renderForecastAssessment(ctx, assessment) {
       const metrics = forecastMetrics(assessment);
-      const windowLabel = assessment.windowScope === "through15" ? "18시 ~ 익일 15시" :
-        assessment.windowScope === "full" ? "18시 ~ 익일 18시" :
-          assessment.sampledThreeHour ? "3시간 예보 일부 누락" : "";
-      const minimumCriterion = "(기준 : 최저기온 0℃ 이하 예상";
+      const windowLabel = assessment.windowScope === "through15" ? ", 18시~익일 15시" :
+        assessment.windowScope === "full" ? ", 18시~익일 18시" : "";
       const subtitles = [
-        ["(보온ㆍ증기 양생 적용여부)"],
-        ["(기준 : 4℃ 이하)"],
-        windowLabel ? [minimumCriterion + ",", "관측 : " + windowLabel + ")"] : [minimumCriterion + ")"],
+        "(보온ㆍ증기 양생 적용여부)",
+        "(기준 : 4℃ 이하)",
+        `(최저기온 0℃ 이하${windowLabel})`,
       ];
       const metricWidth = forecastFrameWidth / metrics.length;
+      const scale = PRINT_MM_SCALE_EXPORT;
       drawForecastRule(ctx, 52, true);
       metrics.forEach(([label, value], index) => {
         const left = forecastFrameLeft + index * metricWidth;
         const x = index ? left + 3 : left;
         if (index) {
-          const scale = PRINT_MM_SCALE_EXPORT;
           ctx.strokeStyle = "#dadada";
           ctx.lineWidth = 0.2 * scale;
           ctx.beginPath();
@@ -11908,11 +11906,11 @@ if (document.documentElement.dataset.season === "hanjung") {
           ctx.stroke();
         }
         ctx.fillStyle = "#2a2a2a";
-        setForecastFont(ctx, 12, 500);
+        setForecastFont(ctx, 12, 700);
         putForecastText(ctx, label, x, 55, metricWidth - 5);
         ctx.fillStyle = "#626262";
         setForecastFont(ctx, 9);
-        subtitles[index].forEach((line, row) => putForecastText(ctx, line, x, 61 + row * 4.5, metricWidth - 5));
+        ctx.fillText(subtitles[index], x * scale, 61 * scale, (metricWidth - 5) * scale);
         ctx.fillStyle = index ? "#303030" : "#191919";
         setForecastFont(ctx, index ? 16 : 20, 700);
         putForecastText(ctx, value, x, 70, metricWidth - 5);
