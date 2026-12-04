@@ -147,15 +147,45 @@ jobs:
               if (!progressMatches) mark('unopened list progress mismatch');
               const width = await page.evaluate(()=>document.documentElement.scrollWidth - document.documentElement.clientWidth);
               if (width>0 || await page.locator('input[type=password]').count()) mark('initial mobile UI');
-              const selected = ids.find(id=>String(data.summary.get(id)?.part||'').trim()) || ids[0];
+              const selected = ids.find(id=>(data.summary.get(id)?.completed_count||0)>0 && String(data.summary.get(id)?.part||'').trim()) || ids.find(id=>String(data.summary.get(id)?.part||'').trim()) || ids[0];
+              const summary=data.summary.get(selected), expectedCount=`${summary.completed_count}/${summary.total_count}`;
+              const badge=page.locator('h2#photoSectionTitle #winterPhotoProgress');
+              if(await badge.count()!==1 || !(await badge.evaluate(el=>el.hidden && el.textContent.trim()===''))) mark('unselected count');
               const listButton = page.locator('[data-list-key="hanjung:'+selected+'"] .board-open-button');
-              await listButton.click();
+              await page.evaluate(expected=>{
+                document.addEventListener('click',ev=>{
+                  if(!ev.target.closest('#boardList [data-list-key^="hanjung:"] .board-open-button'))return;
+                  window.progressTap=performance.now();
+                  const deadline=performance.now()+12000;
+                  let matchingFrames=0;
+                  function observe() {
+                    const el=document.querySelector('h2#photoSectionTitle #winterPhotoProgress');
+                    const box=el?.getBoundingClientRect();
+                    const painted=el && !el.hidden && el.textContent.trim()===expected && box.width>0 && box.height>0 && box.top>=0 && box.bottom<=innerHeight
+                      && box.left>=0 && box.right<=innerWidth && el.contains(document.elementFromPoint(box.left+box.width/2,box.top+box.height/2));
+                    matchingFrames=painted ? matchingFrames+1 : 0;
+                    if(matchingFrames===2) {window.viewableProgress={elapsed:Math.round(performance.now()-window.progressTap)}; return;}
+                    if(performance.now()<deadline) requestAnimationFrame(observe);
+                  }
+                  requestAnimationFrame(observe);
+                },{capture:true,once:true});
+              },expectedCount);
+              await listButton.tap();
               for(let i=0; i<120 && !data.details.has(selected); i++) await pause(150);
               const detail = data.details.get(selected);
               if(!detail || detail.id!==selected) mark('selected record missing');
               await page.waitForFunction(text=>document.getElementById('pourPartInput')?.value===text, detail.part || '', {timeout:15000});
               let selectedUi = await page.evaluate(()=> new URL(location.href).searchParams.get('winterBoard') || '');
               if (selectedUi !== selected) mark('selected record in address');
+              await page.waitForFunction(()=>!!window.viewableProgress,{}, {timeout:13000});
+              const publicBadgeMs=await page.evaluate(()=>window.viewableProgress.elapsed);
+              const toggle=page.locator('#boardOverviewToggle'),state=page.locator('#boardOverview');
+              if(await toggle.getAttribute('aria-expanded')!=='false' || !await state.isHidden()) mark('default summary should be closed');
+              await toggle.tap();
+              await page.waitForFunction(v=>document.querySelector('#boardOverviewToggle')?.getAttribute('aria-expanded')==='true' && !document.querySelector('#boardOverview')?.hidden && document.querySelector('#boardOverviewProgress')?.textContent.trim()===v,expectedCount);
+              await toggle.tap();
+              if(await toggle.getAttribute('aria-expanded')!=='false' || !await state.isHidden() || await badge.textContent()!==expectedCount) mark('summary toggle affected selected count');
+              console.log('VISIBLE_WINTER_COUNT '+JSON.stringify({actualTouch:true,expectedCount,matchesSource:true,frames:2,visibleInViewportMs:publicBadgeMs,initialOverviewCollapsed:true,openedAndClosed:true}));
               await page.goto(base + '?mode=hanjung', {waitUntil:'domcontentloaded'});
               await page.waitForFunction(count => document.querySelectorAll('[data-list-key^="hanjung:"] .board-open-button').length===count,ids.length);
               if (data.status.get('get') !== 200 || data.status.get(progressRpc) !== 200 || data.pageErrors || data.writesBlocked) mark('unexpected request or browser error');
