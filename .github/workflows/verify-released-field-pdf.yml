@@ -198,8 +198,8 @@ jobs:
               ][n][j];
               const avg=metric('예상 일평균기온'), low=metric('타설 완료 후 24시간'), decision=metric('한중 적용여부 판정');
               const lookup=texts.find(v=>v.includes('조회일'))||'';
-              if (!['(보온ㆍ증기 양생 적용여부)','(기준 : 4℃ 이하)','(기준 : 최저기온 0℃ 이하 예상,',n===0?'관측 : 18시 ~ 익일 15시)':'관측 : 18시 ~ 익일 18시)'].every(label=>texts.includes(label))) throw Error('field metrics');
-              const limited=n!==0 || (texts.filter(t=>t==='관측 : 18시 ~ 익일 15시)').length===1
+              if (!['(보온ㆍ증기 양생 적용여부)','(기준 : 4℃ 이하)',n===0?'(최저기온 0℃ 이하, 18시~익일 15시)':'(최저기온 0℃ 이하, 18시~익일 18시)'].every(label=>texts.includes(label))) throw Error('field metrics');
+              const limited=n!==0 || (texts.filter(t=>t==='(최저기온 0℃ 이하, 18시~익일 15시)').length===1
                 && texts.includes('12.03 15시까지') && !texts.some(t=>t.includes('익일 18시 예보 미확보')));
               const issued=lookup.includes(['2026.12.01 17:30','2026.12.02 05:50','2026.12.03 07:20','2026.12.04 13:20'][n]);
               const boundary=low==='0.0 ℃';
@@ -210,10 +210,14 @@ jobs:
                 const actual=match && (match[1]==='bold'?700:match[1]==='normal'||!match[1]?400:Number(match[1]));
                 return actual===weight && Math.abs(Number(match[2])-point*25.4/72*6)<0.02;
               }
-              const exactTypography=['한중 적용여부 판정','예상 일평균기온','타설 완료 후 24시간'].every(label=>fontMatches(label,12,500))
-                && ['(보온ㆍ증기 양생 적용여부)','(기준 : 4℃ 이하)','(기준 : 최저기온 0℃ 이하 예상,',n===0?'관측 : 18시 ~ 익일 15시)':'관측 : 18시 ~ 익일 18시)'].every(label=>fontMatches(label,9,400));
-              if(!exactTypography)throw Error('field metrics');
-              console.log('RELEASE_FIELD',JSON.stringify({date,areaCode:cs,average:avg,minimum:low,decision,partialThrough15:n===0&&limited,zeroBoundary:boundary,approvedTypography:exactTypography,fieldConfirmationMessages:0,lookup,pdfRasterMatch:true,frameWidthMm:177.25,topMm:35,gapToWeeklyMm:20,gapToHourlyMm:15,bottomMm:20,hourlyFillsFrame:true}));
+              const exactTypography=['한중 적용여부 판정','예상 일평균기온','타설 완료 후 24시간'].every(label=>fontMatches(label,12,700))
+                && ['(보온ㆍ증기 양생 적용여부)','(기준 : 4℃ 이하)',n===0?'(최저기온 0℃ 이하, 18시~익일 15시)':'(최저기온 0℃ 이하, 18시~익일 18시)'].every(label=>fontMatches(label,9,400));
+              const metricTexts=rows.filter(r=>r.text && r.x/scale>=left-0.02 && r.x/scale<right+0.02);
+              const subtitleRow=metricTexts.filter(r=>near(r.y/scale,61));
+              const blankNextLine=!metricTexts.some(r=>r.y/scale>61.02 && r.y/scale<69.98);
+              const valueRow=metricTexts.filter(r=>near(r.y/scale,70) && /^(?:(?:-?\d+\.\d) ℃|적용|제외)$/.test(r.text));
+              if(!exactTypography || subtitleRow.length!==3 || valueRow.length!==3 || !blankNextLine) throw Error('field metrics');
+              console.log('RELEASE_FIELD',JSON.stringify({date,areaCode:cs,average:avg,minimum:low,decision,partialThrough15:n===0&&limited,zeroBoundary:boundary,approvedTypography:exactTypography,subtitlesOnSingleLine:true,nextLineClear:blankNextLine,fieldConfirmationMessages:0,lookup,pdfRasterMatch:true,frameWidthMm:177.25,topMm:35,gapToWeeklyMm:20,gapToHourlyMm:15,bottomMm:20,hourlyFillsFrame:true}));
               if(avg!==expected[0]+' ℃' || low!==expected[1]+' ℃' || decision!==expected[2] || !limited || !issued || boundary!==(n===1&&j===1)) throw Error('field metrics');
               if(!source || !a4 || facts.attemptedFieldWrite || pageErrors) {
                 console.log('HISTORY_DIAG',JSON.stringify({real,verifiedSource:candidates.some(c=>c.code===cs),expected:candidates.find(c=>c.code===cs)?.n||0,got:embedded.length,pages:pages.length,a4,blockedWrites:facts.attemptedFieldWrite,pageErrors}));
