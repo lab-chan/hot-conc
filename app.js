@@ -111,6 +111,7 @@ const PRINT_PREVIEW_JPEG_QUALITY = 0.86;
 const PRINT_PREVIEW_EDIT_DELAY_MS = 180;
 let printMmScale = PRINT_MM_SCALE_EXPORT;
 let printTextMeasureContext = null;
+let exportCanvasReadHint;
 const PRINT_PAGE_WIDTH_MM = 210;
 const PRINT_PAGE_HEIGHT_MM = 297;
 const PRINT_TABLE_WIDTH_MM = 152.02;
@@ -8571,7 +8572,7 @@ function updateWorkspacePreviewPourDate(area) {
           const canvas = document.createElement("canvas");
           canvas.width = Math.round(printMm(PRINT_PAGE_WIDTH_MM));
           canvas.height = Math.ceil(printMm(5)) + 1;
-          const ctx = canvas.getContext("2d");
+          const ctx = getExportCanvasContext(canvas);
           ctx.fillStyle = "#fff";
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.translate(0, -top);
@@ -9043,6 +9044,7 @@ async function canvasToJpegDataUrl(canvas, quality) {
     try {
       dataUrl = await blobToDataUrl(await canvasToJpegBlob(canvas, quality));
     } catch (error) {
+      if (canvasReadDenied(error)) throw error;
       // 일부 모바일 브라우저에서 toBlob이 null을 주는 경우가 있어 동기 방식으로 한 번 더 시도합니다.
       console.warn("toBlob JPEG 변환 실패. toDataURL로 대체합니다.", error);
       dataUrl = canvas.toDataURL("image/jpeg", quality);
@@ -9086,7 +9088,7 @@ function drawPrintPage(
     canvas.width = Math.round(printMm(PRINT_PAGE_WIDTH_MM));
     canvas.height = Math.round(printMm(PRINT_PAGE_HEIGHT_MM));
 
-    const ctx = canvas.getContext("2d");
+    const ctx = getExportCanvasContext(canvas);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
 
@@ -9381,7 +9383,7 @@ function drawPrintMainTextCanvas(ctx, text, x, y, width, height) {
 
 function getPrintTextMeasureContext(fontPt, fontFamily = '"Batang", "HCR Batang", serif') {
   if (!printTextMeasureContext) {
-    printTextMeasureContext = document.createElement("canvas").getContext("2d");
+    printTextMeasureContext = getExportCanvasContext(document.createElement("canvas"));
   }
   printTextMeasureContext.font = `${printPtAtScale(fontPt, PRINT_MM_SCALE_EXPORT)}px ${fontFamily}`;
   printTextMeasureContext.textAlign = "left";
@@ -10589,7 +10591,7 @@ async function resizePhotoToJpeg(file, maxWidth = IMAGE_MAX_WIDTH, maxHeight = I
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio));
   canvas.height = Math.max(1, Math.round(image.naturalHeight * ratio));
-  await drawResizedPhoto(canvas.getContext("2d"), image, file, ratio);
+  await drawResizedPhoto(getExportCanvasContext(canvas), image, file, ratio);
   return encodePhotoJpeg(canvas, IMAGE_QUALITY);
 }
 
@@ -10601,11 +10603,43 @@ function decodeBase64Bytes(base64) {
   return bytes;
 }
 
+function canvasReadDenied(error) {
+  return ["SecurityError", "NotAllowedError", "PermissionDeniedError"].includes(error?.name) ||
+    /permission denied|access denied|not permitted|not allowed|blocked by (?:a )?(?:permission|security|privacy)/i.test(error?.message || "");
+}
+
+function probeExportCanvas(readFrequently) {
+  try {
+    const sample = document.createElement("canvas");
+    sample.width = sample.height = 4;
+    const ctx = readFrequently ? sample.getContext("2d", { willReadFrequently: true }) : sample.getContext("2d");
+    if (!ctx) return "unavailable";
+    ctx.fillStyle = "#f40008";
+    ctx.fillRect(0, 0, 4, 4);
+    const pixel = ctx.getImageData(1, 1, 1, 1).data;
+    return pixel[0] === 244 && pixel[1] === 0 && pixel[2] === 8 && pixel[3] === 255 ? "ready" : "unverified";
+  } catch (error) {
+    return error?.name === "InvalidStateError" && !canvasReadDenied(error) ? "unavailable" : "unverified";
+  }
+}
+
+function getExportCanvasContext(canvas, options) {
+  if (exportCanvasReadHint === undefined) {
+    // Some Safari renderers cannot read back their default bitmap. Confirm the alternative on a clean canvas.
+    exportCanvasReadHint = probeExportCanvas(false) === "unavailable" && probeExportCanvas(true) === "ready";
+  }
+  const ctx = canvas.getContext("2d", exportCanvasReadHint ? { ...options, willReadFrequently: true } : options);
+  if (!ctx) throw new Error("이 브라우저에서 사진대지를 그릴 수 없습니다. 다른 브라우저에서 다시 시도해 주세요.");
+  return ctx;
+}
+
 async function encodePhotoJpeg(canvas, quality) {
   try {
     const blob = await canvasToJpegBlob(canvas, quality);
     if (blob.type === "image/jpeg" && blob.size > 0) return blob;
-  } catch { /* Some browsers only support JPEG export through a data URL. */ }
+  } catch (error) {
+    if (canvasReadDenied(error)) throw new Error("브라우저가 사진 변환을 허용하지 않았습니다. 사이트 권한을 확인해 주세요.");
+  }
 
   try {
     const prefix = "data:image/jpeg;base64,";
@@ -11301,7 +11335,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       const canvas = document.createElement("canvas");
       canvas.width = WIDTH;
       canvas.height = HEIGHT;
-      const ctx = canvas.getContext("2d");
+      const ctx = getExportCanvasContext(canvas);
       ctx.imageSmoothingQuality = "high";
       ctx.fillStyle = "#fff";
       ctx.fillRect(0, 0, WIDTH, HEIGHT);
@@ -13013,7 +13047,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       const canvas = element("canvas");
       canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio));
       canvas.height = Math.max(1, Math.round(image.naturalHeight * ratio));
-      const context = canvas.getContext("2d", { alpha: false });
+      const context = getExportCanvasContext(canvas, { alpha: false });
       context.fillStyle = "#fff";
       context.fillRect(0, 0, canvas.width, canvas.height);
       await drawResizedPhoto(context, image, file, ratio);
