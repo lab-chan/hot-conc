@@ -123,9 +123,14 @@ open.onsuccess = () => {
 };
 """
 
-# Intercept just the upcoming file chooser. The application creates its real input,
-# receives a normal change event and handles two distinct, generated PNG files.
+# DOM attributes bridge Safari's WebDriver and application JavaScript worlds.
 ARM_PICKER = """
+const root = document.documentElement;
+const trace = {fixtureFiles: 0, chooseClick: false, pickerClick: false, assignedFiles: 0,
+  inputSeen: false, changeSeen: false, changeFiles: 0, fillClick: false, confirmClick: false,
+  pickerError: false, pageErrors: 0};
+const report = () => { root.dataset.nativeQaPhotos = JSON.stringify(trace); };
+window.addEventListener('error', () => { trace.pageErrors++; report(); });
 const png = (width, color) => {
   const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = 24;
   const ctx = canvas.getContext('2d'); ctx.fillStyle = color; ctx.fillRect(0, 0, width, 24);
@@ -134,38 +139,81 @@ const png = (width, color) => {
 };
 const files = new DataTransfer();
 files.items.add(png(38, '#f40008')); files.items.add(png(39, '#05ea0b'));
-const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'click');
-const original = HTMLInputElement.prototype.click;
-HTMLInputElement.prototype.click = function(...args) {
-  if (this.type !== 'file' || !this.multiple) return original.apply(this,args);
-  if (descriptor) Object.defineProperty(HTMLInputElement.prototype, 'click', descriptor);
-  else delete HTMLInputElement.prototype.click;
-  this.files = files.files;
-  this.dispatchEvent(new Event('change',{bubbles:true}));
-};
+trace.fixtureFiles = files.files.length; report();
+document.addEventListener('click', event => {
+  const target = event.target;
+  if (target.closest?.('#winter-photo-1 button[data-action="choose"]')) trace.chooseClick = true;
+  if (target.closest?.('[data-winter-photo-fill]')) trace.fillClick = true;
+  if (target.closest?.('[data-winter-photo-confirm]')) trace.confirmClick = true;
+  report();
+  if (!target.matches?.('input[type=file][multiple]') || trace.pickerClick) return;
+  event.preventDefault();
+  trace.pickerClick = true; report();
+  setTimeout(() => {
+    try {
+      target.files = files.files;
+      trace.assignedFiles = target.files.length; report();
+      target.dispatchEvent(new Event('input', {bubbles:true}));
+      target.dispatchEvent(new Event('change', {bubbles:true}));
+    } catch { trace.pickerError = true; report(); }
+  }, 0);
+}, true);
+for (const name of ['input', 'change']) document.addEventListener(name, event => {
+  if (!event.target.matches?.('input[type=file][multiple]')) return;
+  if (name === 'input') trace.inputSeen = true;
+  else { trace.changeSeen = true; trace.changeFiles = event.target.files.length; }
+  report();
+}, true);
 """
 
-# Preserve actual blob generation and the request to download. Prevent the synthetic
-# test from opening an OS download sheet, which WebDriver cannot inspect on iOS.
-ARM_PDF = """
-const original = URL.createObjectURL;
-window.__qaPdf = {};
-URL.createObjectURL = function(blob) {
-  const url = original.call(this, blob);
-  if (blob.type === 'application/pdf') {
-    window.__qaPdf = {blob, url, requested:false};
-    URL.createObjectURL = original;
-  }
-  return url;
-};
+# Observe the application's actual PDF download link across isolated worlds.
+ARM_PDF = r"""
+const bridge = document.createElement('textarea');
+bridge.id = 'native-qa-pdf'; bridge.hidden = true; document.body.append(bridge);
 document.addEventListener('click', function onDownload(event) {
-  const a = event.target.closest('a[download]');
-  if (a && a.href === window.__qaPdf.url) {
-    window.__qaPdf.requested = true;
-    event.preventDefault();
-    document.removeEventListener('click', onDownload, true);
-  }
+  const a = event.target.closest?.('a[download]');
+  if (!a || !a.href.startsWith('blob:' + location.origin + '/') || !/\.pdf$/i.test(a.download)) return;
+  event.preventDefault();
+  document.removeEventListener('click', onDownload, true);
+  bridge.dataset.requested = 'true';
+  fetch(a.href).then(response => response.blob()).then(blob => {
+    if (blob.type !== 'application/pdf') throw new Error();
+    const reader = new FileReader();
+    reader.onload = () => { bridge.value = reader.result.split(',')[1]; bridge.dataset.ready = 'true'; };
+    reader.onerror = () => { bridge.dataset.error = 'true'; };
+    reader.readAsDataURL(blob);
+  }).catch(() => { bridge.dataset.error = 'true'; });
 }, true);
+"""
+
+PHOTO_STATUS = """
+const d = document.querySelector('dialog[data-winter-photo-review]');
+const choose = document.querySelector('#winter-photo-1 button[data-action="choose"]');
+const r = choose?.getBoundingClientRect();
+return {...JSON.parse(document.documentElement.dataset.nativeQaPhotos || '{}'),
+  choosePresent: !!choose, chooseRendered: !!r?.width && !!r?.height,
+  chooseInViewport: !!r && r.bottom > 0 && r.top < innerHeight,
+  chooseEnabled: !!choose && !choose.disabled, editorLocked: !!document.querySelector('.layout')?.inert,
+  reviewOpen: !!d?.open, rows: d?.querySelectorAll('[data-winter-photo-day]').length || 0,
+  assignedRows: d ? [...d.querySelectorAll('[data-winter-photo-day]')].filter(s=>+s.value>0).length : 0,
+  readyImages: d ? [...d.querySelectorAll('img')].filter(i=>i.naturalWidth>0).length : 0,
+  fillEnabled: !!d && !d.querySelector('[data-winter-photo-fill]')?.disabled,
+  confirmEnabled: !!d && !d.querySelector('[data-winter-photo-confirm]')?.disabled,
+  reviewError: !!d?.querySelector('[data-winter-photo-error]')?.textContent.trim(),
+  statusError: document.querySelector('#status')?.dataset.error === 'true'};
+"""
+PHOTO_DB_STATUS = """
+const [id, done] = arguments; let finished = false;
+function finish(info) { if (!finished) { finished = true; done(info); } }
+setTimeout(() => finish({dbResponded: false}), 1500);
+const req = indexedDB.open('hanjung-field-boards');
+req.onerror = () => finish({dbResponded:true, dbError:true});
+req.onsuccess = () => {
+  const db = req.result, read = db.transaction('boards').objectStore('boards').get(id);
+  read.onsuccess = () => { const b=read.result; db.close(); finish({dbResponded:true,
+    boardFound:!!b, storedPhotoCount:b?.photos?.filter(p=>p?.blob).length || 0}); };
+  read.onerror = () => { db.close(); finish({dbResponded:true, dbError:true}); };
+};
 """
 
 
@@ -192,6 +240,11 @@ def exercise(driver, origin, stage, browser):
     from selenium.webdriver.support.ui import WebDriverWait
     wait = WebDriverWait(driver, 45, poll_frequency=0.25)
     js = driver.execute_script
+
+    def in_page(source):
+        js("""const script=document.createElement('script');
+           script.textContent='(() => {\\n' + arguments[0] + '\\n})();';
+           document.head.append(script); script.remove();""", source)
 
     def click(selector):
         wait.until(lambda d: (e := d.find_element(By.CSS_SELECTOR, selector)) and e.is_displayed() and
@@ -237,22 +290,55 @@ def exercise(driver, origin, stage, browser):
     board = stage("new_board", create, report_value=False)
 
     def assign():
-        js(ARM_PICKER)
-        click('#winter-photo-1 button[data-action="choose"]')
-        click("dialog[open] [data-winter-photo-fill]")
-        assignment = js("return Array.from(document.querySelectorAll('dialog[open] [data-winter-photo-day]'), e=>e.value)")
-        require(assignment == ["1", "2"], "Unexpected photo assignments")
-        click("dialog[open] [data-winter-photo-confirm]")
+        def arm():
+            in_page(ARM_PICKER)
+            require(js(PHOTO_STATUS).get("fixtureFiles") == 2, "Fixture did not prepare two PNGs")
+
+        def review():
+            def ready(d):
+                trace = js(PHOTO_STATUS)
+                require(not trace.get("pickerError"), "File assignment failed in the fixture")
+                return trace if trace.get("reviewOpen") and trace.get("rows") == 2 else False
+            trace = wait.until(ready)
+            require(trace.get("changeSeen") and trace.get("changeFiles") == 2,
+                    "File change did not deliver two PNGs")
+            return trace
+
+        def fill():
+            click("dialog[open] [data-winter-photo-fill]")
+            values = js("return Array.from(document.querySelectorAll('dialog[open] [data-winter-photo-day]'), e=>e.value)")
+            require(values == ["1", "2"], "Unexpected photo assignments")
 
         def commit(d):
-            error = js("return document.querySelector('dialog[open] [data-winter-photo-error]')?.textContent.trim()")
-            require(not error, f"Photo review reported: {error}")
+            error = js("return !!document.querySelector('dialog[open] [data-winter-photo-error]')?.textContent.trim()")
+            require(not error, "Photo review reported an error")
             if js("return Boolean(document.querySelector('dialog[open][data-winter-photo-review]'))"):
                 return False
             data = d.execute_async_script(DB_READ, board)
             return data if data and len(data["photos"]) >= 2 and all(data["photos"][:2]) else False
 
-        stored = wait.until(commit)
+        def diagnostics():
+            snapshot = {}
+            try:
+                snapshot.update(js(PHOTO_STATUS))
+            except Exception:
+                snapshot["uiProbeUnavailable"] = True
+            try:
+                snapshot.update(driver.execute_async_script(PHOTO_DB_STATUS, board))
+            except Exception:
+                snapshot["dbProbeUnavailable"] = True
+            return snapshot
+
+        try:
+            stage("photo_fixture_armed", arm)
+            stage("photo_choose_click", lambda: click('#winter-photo-1 button[data-action="choose"]'))
+            stage("photo_review_open", review)
+            stage("photo_fill_days", fill)
+            stage("photo_confirm_click", lambda: click("dialog[open] [data-winter-photo-confirm]"))
+            stored = stage("photo_commit", lambda: wait.until(commit), report_value=False)
+        except Exception:
+            stage("photo_failure_state", diagnostics)
+            raise
         require(all(p["size"] > 0 and p["type"] == "image/jpeg" for p in stored["photos"][:2]),
                 "Stored JPEG content missing")
         ids = [p["id"] for p in stored["photos"][:2]]
@@ -295,14 +381,15 @@ def exercise(driver, origin, stage, browser):
     stage("reopen_saved_board", reopen)
 
     def pdf():
-        js(ARM_PDF)
+        in_page(ARM_PDF)
+        require(js("return !!document.querySelector('#native-qa-pdf')"), "PDF observation script unavailable")
         click("#printButton")
-        wait.until(lambda _: js("return window.__qaPdf.requested === true"))
-        encoded = driver.execute_async_script("""
-          const done = arguments[0], r = new FileReader();
-          r.onload = () => done(r.result.split(',')[1]); r.onerror = () => done(null);
-          r.readAsDataURL(window.__qaPdf.blob);
-        """)
+        def captured(d):
+            flags = js("return {...document.querySelector('#native-qa-pdf').dataset}")
+            require(flags.get("error") != "true", "Could not read the PDF from its generated blob URL")
+            return flags.get("requested") == "true" and flags.get("ready") == "true"
+        wait.until(captured)
+        encoded = js("const e=document.querySelector('#native-qa-pdf'); const v=e.value; e.remove(); return v")
         require(encoded, "Could not read the generated PDF blob")
         return validate_pdf(base64.b64decode(encoded, validate=True))
 
@@ -337,6 +424,7 @@ def main():
         start = time.monotonic()
         record = result["stages"][name] = {"status": "running"}
         save()
+        print(f"[start] {name}", flush=True)
         try:
             data = run()
             record["status"] = "passed"
@@ -350,6 +438,7 @@ def main():
         finally:
             record["elapsedSeconds"] = round(time.monotonic() - start, 2)
             save()
+            print(f"[{record['status']}] {name} {record['elapsedSeconds']}s", flush=True)
 
     driver = None
     try:
