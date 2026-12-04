@@ -11149,6 +11149,79 @@ if (document.documentElement.dataset.season === "hanjung") {
       };
     }
 
+    function fieldForecastAssessment(pourDate, forecast) {
+      const nextDay = addDate(pourDate, 1);
+      const dayHours = [3, 6, 9, 12, 15, 18, 21, 24];
+      const nextHours = dayHours.slice(0, 6);
+      const days = forecast?.intervalHours === 3 && Array.isArray(forecast.days) ? forecast.days : [];
+      const pointsByDay = [];
+      for (const [index, day] of days.entries()) {
+        if (index > 1 || day?.date !== (index ? nextDay : pourDate) || !Array.isArray(day.points)) return null;
+        const points = new Map();
+        for (const point of day.points) {
+          if (!dayHours.includes(point?.hour) || points.has(point.hour) ||
+              typeof point.temp !== "number" || temperature(point.temp) === null) return null;
+          points.set(point.hour, point.temp);
+        }
+        pointsByDay.push(points);
+      }
+      const [first = new Map(), next = new Map()] = pointsByDay;
+      const values = dayHours.map(hour => first.get(hour));
+      const average = values.every(Number.isFinite) ? values.reduce((sum, value) => sum + value, 0) / 8 : null;
+      const windowValues = [...values.slice(5), ...nextHours.map(hour => next.get(hour))];
+      const full = windowValues.every(Number.isFinite);
+      const through15 = !full && !next.has(18) && windowValues.slice(0, -1).every(Number.isFinite);
+      const observed = windowValues.filter(Number.isFinite);
+      const knownMin = observed.length ? Math.min(...observed) : null;
+      const cold = knownMin !== null && knownMin < 0;
+      const minimum24 = full || through15 || cold ? knownMin : null;
+      const status = (average !== null && average <= 4) || cold ? "applies" :
+        average !== null && (full || through15) ? "review" : "insufficient";
+      const windowScope = full ? "full" : through15 ? "through15" : "incomplete";
+      const endAt = full || through15 ? nextDay + (full ? "T18:00:00+09:00" : "T15:00:00+09:00") : "";
+      const after = [next.get(21), next.get(24)];
+      const afterWindowMinimum = after.every(Number.isFinite) ? Math.min(...after) : null;
+      const midnight = forecast?.intervalHours === 3 && typeof forecast.targetMidnightC === "number"
+        ? temperature(forecast.targetMidnightC) : null;
+      const minimum48 = midnight !== null && average !== null && full && afterWindowMinimum !== null
+        ? Math.min(midnight, ...values, ...next.values()) : null;
+      const notes = [];
+      if (minimum24 === 0) notes.push("0℃ 경계값 · 시방서 적용 여부 현장 확인");
+      else if (minimum24 !== null && Math.abs(minimum24) < 0.05) notes.push(`최저 원값 ${minimum24}℃`);
+      if (after.some(value => Number.isFinite(value) && value < 0)) notes.push("완료 후 24시간 이후 영하 · 초기동해 현장 확인");
+      return {
+        sampledThreeHour: true, windowScope, status, average, minimum24, minimum48, afterWindowMinimum,
+        forecastIssuedAt: forecast?.issuedAt || "", windowSourceUrl: forecast?.sourceUrl || "",
+        windowRawSha256: forecast?.rawSha256 || "", basis: "타설일 03~24시 기상청 3시간 예보 8개",
+        minimumBasis: `18시 완료 가정 · 3시간 예보 ${observed.length}개`,
+        startAt: pourDate + "T18:00:00+09:00", endAt,
+        note: notes.join(" · "),
+      };
+    }
+
+    function selectFieldForecast(candidates) {
+      const issued = candidate => Date.parse(candidate.chartAssessment?.forecastIssuedAt ||
+        candidate.images.find(image => image.section === "hourly48")?.issuedAt || candidate.images[0].issuedAt);
+      const [latest, previous] = [...candidates].sort((a, b) => issued(b) - issued(a));
+      if (!previous) return latest;
+      const current = latest.chartAssessment;
+      const older = previous.chartAssessment;
+      if ((older?.status === "applies" && (!current || current.status === "insufficient" || current.windowScope !== "full")) ||
+          (current && older && current.status !== "insufficient" && older.status !== "insufficient" && current.status !== older.status)) {
+        const note = [current?.note, "오전·오후 예보 차이 · 현장 확인"].filter(Boolean).join(" · ");
+        return { ...latest, selectionNote: note, chartAssessment: current && { ...current, note } };
+      }
+      if (!current || !older || current.status !== older.status || current.status === "insufficient" ||
+          ![current, older].every(value => value.windowScope === "full" && Number.isFinite(value.minimum24) &&
+            Number.isFinite(value.average) && Number.isFinite(value.afterWindowMinimum) && value.afterWindowMinimum >= 0)) return latest;
+      for (const key of ["minimum24", "average", "minimum48"]) {
+        if (Number.isFinite(current[key]) && Number.isFinite(older[key]) && current[key] !== older[key]) {
+          return older[key] > current[key] ? previous : latest;
+        }
+      }
+      return latest;
+    }
+
     function gridKey(site) {
       return site?.gridX && site?.gridY ? `${site.gridX},${site.gridY}` : "";
     }
@@ -11166,7 +11239,7 @@ if (document.documentElement.dataset.season === "hanjung") {
 
     root.HanjungWeather = {
       STANDARD, FORECAST_URL, OBSERVATION_URL, HOUR, dateKey, parseLocal, addDate, localTime, labelTime,
-      temperature, evaluate, assessmentText, evidenceAssessment, gridKey, forecastMatches, observationMatches,
+      temperature, evaluate, assessmentText, evidenceAssessment, fieldForecastAssessment, selectFieldForecast, gridKey, forecastMatches, observationMatches,
     };
   })(globalThis);
 
@@ -11218,6 +11291,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       const assessment = value || {};
       return {
         sampledThreeHour: assessment.sampledThreeHour === true,
+        windowScope: text(assessment.windowScope),
         status: text(assessment.status),
         forecastIssuedAt: text(assessment.forecastIssuedAt),
         windowSourceUrl: text(assessment.windowSourceUrl),
@@ -11377,12 +11451,12 @@ if (document.documentElement.dataset.season === "hanjung") {
       return { canvas, ctx };
     }
 
-    function forecastMetrics({ status, average, minimum24, minimum48, sampledThreeHour }) {
+    function forecastMetrics({ status, average, minimum24, minimum48, sampledThreeHour, windowScope }) {
       const result = status === "applies" ? "적용" : status === "review" ? "제외" : "—";
       return [
         ["한중 기온 판정", result],
         ["예상 일평균기온", forecastTemperatureText(average)],
-        sampledThreeHour ? ["완료 후 24시간 예보 최저", forecastTemperatureText(minimum24)] :
+        sampledThreeHour ? [windowScope === "full" ? "완료 후 24시간 예보 최저" : "확인 구간 최저", forecastTemperatureText(minimum24)] :
           ["48시간 최저", forecastTemperatureText(minimum48)],
       ];
     }
@@ -11390,7 +11464,9 @@ if (document.documentElement.dataset.season === "hanjung") {
     function renderForecastAssessment(ctx, assessment) {
       const metrics = forecastMetrics(assessment);
       const subtitles = assessment.sampledThreeHour
-        ? ["(현장 예보 기준)", "(4℃ 기준)", "(18시 완료 가정 · 3시간 예보)"]
+        ? ["(현장 예보 기준)", "(03~24시 8회 · 4℃ 기준)", assessment.windowScope === "through15"
+          ? "(타설일 18시~익일 15시)" : assessment.windowScope === "full"
+            ? "(타설일 18시~익일 18시)" : "(3시간 예보 일부 누락)"]
         : ["(보온 증기 양생 적용 여부)", "(4℃ 기준)", "(타설 완료 후 24시간 최저)"];
       const metricWidth = forecastFrameWidth / metrics.length;
       drawForecastRule(ctx, 25, true);
@@ -11408,6 +11484,15 @@ if (document.documentElement.dataset.season === "hanjung") {
         setForecastFont(ctx, 16, 700);
         putForecastText(ctx, value, x, 38, metricWidth - 3);
       });
+      const notes = [];
+      if (assessment.windowScope === "through15") notes.push("익일 18시 예보 미확보");
+      if (assessment.sampledThreeHour && assessment.note) notes.push(assessment.note);
+      if (assessment.sampledThreeHour && Number.isFinite(assessment.minimum48)) notes.push(`48시간 참고 최저 ${forecastTemperatureText(assessment.minimum48)}`);
+      if (notes.length) {
+        ctx.fillStyle = "#4c5964";
+        setForecastFont(ctx, 8);
+        putForecastText(ctx, notes.join(" · "), forecastFrameLeft, 48.5);
+      }
     }
 
     function drawForecastRule(ctx, y, strong = false) {
@@ -11497,7 +11582,9 @@ if (document.documentElement.dataset.season === "hanjung") {
       const rangeHeight = Math.min(originalRangeHeight, framesHeight * 0.46);
       const dayFrame = firstFrame + rangeHeight + secondSectionGap;
       const availableHeight = framesHeight - rangeHeight;
-      drawForecastFrame(ctx, rangeImage, "기상청 7일 예보", firstTitle, firstFrame, rangeHeight, range.crop);
+      const separateIssue = range.issuedAt && assessment.forecastIssuedAt && range.issuedAt !== assessment.forecastIssuedAt;
+      const rangeLabel = separateIssue ? `기상청 7일 예보 · ${global.HanjungWeather.labelTime(range.issuedAt)} 발표` : "기상청 7일 예보";
+      drawForecastFrame(ctx, rangeImage, rangeLabel, firstTitle, firstFrame, rangeHeight, range.crop);
       if (day.hourlyDirectMissing) {
         ctx.fillStyle = "#697681";
         ctx.textAlign = "left";
@@ -11518,7 +11605,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         setForecastFont(ctx, 8);
         ctx.textAlign = "right";
         putForecastText(ctx, dateRange, forecastFrameLeft + forecastFrameWidth, dayFrame - 5.8);
-        if (hourly.issuedAt && hourly.issuedAt !== (assessment.forecastIssuedAt || range.issuedAt)) {
+        if (hourly.issuedAt && (separateIssue || hourly.issuedAt !== (assessment.forecastIssuedAt || range.issuedAt))) {
           const chartIssue = global.HanjungWeather.labelTime(hourly.issuedAt).slice(5).replace("-", ".");
           ctx.textAlign = "left";
           putForecastText(ctx, `예보 ${chartIssue}`, forecastFrameLeft, dayFrame - 5.8);
@@ -11723,7 +11810,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         ...evidence.filter(item => item.crop && item.section !== "range").map(({ section, crop }) =>
           `${section} 표시 범위 ${crop.x},${crop.y},${crop.width},${crop.height}`),
         basis && `예상 일평균 · ${basis}`,
-        minimumBasis && `타설일 00시 기준 24·48시간 최저 · ${minimumBasis}`,
+        minimumBasis && (assessment.sampledThreeHour ? minimumBasis : `타설일 00시 기준 24·48시간 최저 · ${minimumBasis}`),
         startAt && endAt && `${startAt} ~ ${endAt}`,
         assessment.freezeNotice,
         note,
@@ -11890,6 +11977,8 @@ if (document.documentElement.dataset.season === "hanjung") {
       pasteSlot: null, viewerTrigger: null, seasonPeriod: defaultWinterSeasonPeriod,
     };
     const winterStoredBoardSizes = new Map();
+    const cloudDraftConflicts = new Map();
+    let requestedDraftRecovery = null;
     const winterDayWorkspace = createDayWorkspace(byId("summaryList"), byId("journal-slots"), clearPhotoPasteSlot);
 
     function element(tag, text, className) {
@@ -11956,11 +12045,11 @@ if (document.documentElement.dataset.season === "hanjung") {
 
     let storeWinterBlobsAsBytes = false;
 
-    async function write(store, value, expectedRevision, attachment, photoBatch, updateStoredTitle = false) {
+    async function write(store, value, expectedRevision, attachment, photoBatch, updateStoredTitle = false, draftBackup = null) {
       if (store !== "boards") return writeTransaction(store, value, expectedRevision, attachment, photoBatch);
       let blobError;
       if (updateStoredTitle || !storeWinterBlobsAsBytes) {
-        try { return await writeTransaction(store, value, expectedRevision, attachment, photoBatch, { updateStoredTitle }); }
+        try { return await writeTransaction(store, value, expectedRevision, attachment, photoBatch, { updateStoredTitle, draftBackup }); }
         catch (error) {
           if (error?.name !== "DataCloneError" && !/prepar(?:e|ing) blob\/file data to be stored/i.test(error?.message)) throw error;
           blobError = error;
@@ -11975,12 +12064,12 @@ if (document.documentElement.dataset.season === "hanjung") {
       const converted = savedBoard !== value || savedCapture !== capture;
       if (blobError && !converted) throw blobError;
       const savedAttachment = savedCapture && savedCapture !== capture ? { ...attachment, capture: savedCapture } : attachment;
-      await writeTransaction(store, savedBoard, expectedRevision, savedAttachment, photoBatch, { requireExisting: updateStoredTitle });
+      await writeTransaction(store, savedBoard, expectedRevision, savedAttachment, photoBatch, { requireExisting: updateStoredTitle, draftBackup });
       if (converted) storeWinterBlobsAsBytes = true;
     }
 
     function writeTransaction(store, value, expectedRevision, attachment, photoBatch,
-      { updateStoredTitle = false, requireExisting = updateStoredTitle } = {}) {
+      { updateStoredTitle = false, requireExisting = updateStoredTitle, draftBackup = null } = {}) {
       return new Promise((resolve, reject) => {
         const transaction = state.database.transaction(attachment ? [store, "captures"] : store, "readwrite");
         const table = transaction.objectStore(store);
@@ -12009,6 +12098,10 @@ if (document.documentElement.dataset.season === "hanjung") {
         }
         const put = (record = value) => {
           try {
+            if (draftBackup) {
+              table.add(draftBackup.board);
+              if (draftBackup.capture) transaction.objectStore("captures").add(draftBackup.capture);
+            }
             if (attachment && !attachment.reuse) {
               const captures = transaction.objectStore("captures");
               if (attachment.replace) captures.put(attachment.capture);
@@ -12035,7 +12128,9 @@ if (document.documentElement.dataset.season === "hanjung") {
             cancelBatch();
             return;
           }
-          if ((before.result?.revision || 0) !== expectedRevision || (requireExisting && !before.result)) {
+          if ((before.result?.revision || 0) !== expectedRevision || (requireExisting && !before.result) ||
+              (draftBackup && (before.result?.cloudPending?.id !== draftBackup.pendingId ||
+                before.result.cloudScope !== draftBackup.board.cloudScope))) {
             const conflict = new Error("다른 탭에서 이 대지를 변경했습니다. 내 변경본을 별도 대지로 저장할 수 있습니다.");
             conflict.name = "BoardRevisionConflict";
             abort(conflict);
@@ -12441,9 +12536,16 @@ if (document.documentElement.dataset.season === "hanjung") {
     function renderSaveRetry() {
       const board = current();
       const retry = byId("winter-retry-save");
-      retry.hidden = !board || !state.failed.has(board.id);
-      retry.disabled = Boolean(board && state.writes.get(board.id));
-      retry.textContent = board && state.conflicts.has(board.id) ? "내 변경본 따로 저장" : "저장 다시 시도";
+      const sharedConflict = hasCloudDraftConflict(board) && !state.failed.has(board.id);
+      retry.hidden = !board || (!sharedConflict && !state.failed.has(board.id));
+      retry.disabled = Boolean(board && (state.writes.get(board.id) || requestedDraftRecovery?.id === board.id));
+      retry.textContent = sharedConflict ? "내 초안 보관하고 공유본 열기" :
+        board && state.conflicts.has(board.id) ? "내 변경본 따로 저장" : "저장 다시 시도";
+    }
+
+    function hasCloudDraftConflict(board) {
+      return Boolean(board?.cloudPending && board.cloudPending.scope === accountScope() &&
+        cloudDraftConflicts.get(board.id) === board.cloudPending.id);
     }
 
     function readStoredRecord(store, id) {
@@ -14249,6 +14351,39 @@ if (document.documentElement.dataset.season === "hanjung") {
       return { date: value.date, temp: value.temp };
     }
 
+    // The two original 17:30 sheets predate storage of the following day's chart readings.
+    // Bind the transcription to the verified original PNG, including its last visible 15:00 column.
+    const historicalNextDayReadings = new Map([
+      ["fa0551197a531c20292d7b33ca7741224c85fa4d68ab80f821f17ea94ba01b45", { area: "세종특별자치시 장군면", temps: [10, 10, 12, 15, 15] }],
+      ["dd1fb003bdcc920266b274d88fa0bc6c0a8e5e375bab9126473bd6fbee8f357c", { area: "세종특별자치시 연서면", temps: [10, 10, 12, 14, 14] }],
+    ]);
+
+    // Digitized cells in the two later original charts attached to the 2 December collection receipt.
+    const historicalContinuousReadings = new Map([
+      ["e79d7a488cf8849babd59e340b0b7e79a6b8987035acb3a258a8c7cf4f18c5fd",
+        { area: "세종특별자치시 장군면", original: "e4a2f87afb792d2c7a7699bc97e9488caee951ce28c7604ff61e75191ffc4eb0",
+          days: [[11, 11, 13, 13, 15, 9, 6, 3], [2, -1, 3, 10, 13, 8, 5, 3]] }],
+      ["1c3536d8ed15d9dfe5436270484cdbc5db7de356d4d3a1df1bd4de84ec6c20c1",
+        { area: "세종특별자치시 연서면", original: "f482b64831b81e87145b416995e34234de2322dcbfbb3407a805340ce232683d",
+          days: [[11, 10, 13, 12, 14, 9, 7, 4], [3, 0, 3, 10, 13, 8, 5, 3]] }],
+    ]);
+
+    function fieldAssessmentForImages(targetDate, images, forecast) {
+      const chart = images.find(image => image.section === "hourly48") ||
+        images.find(image => image.section === "hourly-prefix") || images.find(image => image.section === "hourly-window") || images[1];
+      const readings = targetDate === "2026-12-03" && chart && historicalContinuousReadings.get(chart.imageSha256);
+      if (readings && readings.area === chart.area && chart.fullImageSha256 === readings.original &&
+          Date.parse(chart.issuedAt) === Date.parse("2026-12-02T05:50:00+09:00")) {
+        return weather.fieldForecastAssessment(targetDate, {
+          intervalHours: 3, sourceUrl: chart.sourceUrl, issuedAt: chart.issuedAt,
+          days: readings.days.map((day, index) => ({ date: weather.addDate(targetDate, index),
+            points: day.map((temp, i) => ({ hour: (i + 1) * 3, temp })) })),
+        });
+      }
+      const sameIssue = chart?.issuedAt && Date.parse(chart.issuedAt) === Date.parse(forecast?.issuedAt);
+      return weather.fieldForecastAssessment(targetDate, sameIssue && forecast.intervalHours === 3 ? forecast : null);
+    }
+
     function evidenceTemperatures(record, images, targetDate) {
       const optional = record.temperatureForecast;
       const interval = optional?.intervalHours;
@@ -14262,7 +14397,9 @@ if (document.documentElement.dataset.season === "hanjung") {
           /^[0-9a-f]{64}$/.test(day.sourceImageSha256 || "") && day.sourceImageSha256 === record.fullPage?.imageSha256 &&
           day.points.length > 0 && day.points.length < count;
         return (day.points.length === count || partialNextDay) && day.points.every((point, i) =>
-          point?.hour === (i + 1) * interval && typeof point.temp === "number" && weather.temperature(point.temp) !== null);
+          (partialNextDay ? Number.isInteger(point?.hour) && point.hour >= 3 && point.hour <= 24 && point.hour % 3 === 0 &&
+            (!i || point.hour > day.points[i - 1].hour) : point?.hour === (i + 1) * interval) &&
+          typeof point.temp === "number" && weather.temperature(point.temp) !== null);
       })) return null;
       const targetMidnightC = interval === 1 && typeof optional.targetMidnightC === "number"
         ? weather.temperature(optional.targetMidnightC) : null;
@@ -14272,7 +14409,17 @@ if (document.documentElement.dataset.season === "hanjung") {
         typeof optional.rawSha256 === "string" && /^[a-f0-9]{64}$/.test(optional.rawSha256);
       if ((optional.sourceUrl !== undefined || optional.rawSha256 !== undefined ||
           record.threeHourArchiveVersion === 1) && !numericSource) return null;
-      return { intervalHours: interval, days: optional.days, issuedAt: timestamps.issuedAt,
+      let days = optional.days;
+      const original = images.find(image => image.section === "hourly-prefix" && image.issuedAt === timestamps.issuedAt &&
+        image.imageSha256 === record.fullPage?.imageSha256);
+      const readings = original && historicalNextDayReadings.get(original.imageSha256);
+      if (targetDate === "2026-12-02" && interval === 3 && days.length === 1 && readings?.area === timestamps.area &&
+          Date.parse(timestamps.issuedAt) === Date.parse("2026-12-01T17:30:00+09:00")) {
+        days = [...days, { date: weather.addDate(targetDate, 1), partial: true, sourceImageSha256: original.imageSha256,
+          points: readings.temps.map((temp, i) => ({ hour: (i + 1) * 3, temp })) }];
+      }
+      return { intervalHours: interval, days, issuedAt: timestamps.issuedAt,
+        ...(interval === 3 ? { sourceUrl: timestamps.sourceUrl } : {}),
         ...(targetMidnightC !== null ? { targetMidnightC } : {}),
         ...(afterWindowDailyMinimum ? { afterWindowDailyMinimum } : {}),
         ...(numericSource ? { sourceUrl: optional.sourceUrl, rawSha256: optional.rawSha256 } : {}),
@@ -14373,24 +14520,8 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (source.origin !== "https://www.weather.go.kr" || source.pathname !== "/w/wnuri-fct2021/main/digital-forecast.do" ||
           source.username || source.password || source.hash || source.searchParams.getAll("code").join() !== forecastArchiveAreaCodes.get(chart.area) ||
           source.searchParams.getAll("hr1").join() !== "N") return null;
-      const valid = data.days.every((day, index) => day?.date === weather.addDate(targetDate, index) &&
-        Array.isArray(day.points) && day.points.length === (index === 0 ? 8 : 6) &&
-        day.points.every((point, i) => point?.hour === (i + 1) * 3 && typeof point.temp === "number" &&
-          weather.temperature(point.temp) !== null));
-      if (!valid) return null;
-      const [day, following] = data.days;
-      const average = day.points.reduce((total, point) => total + point.temp, 0) / 8;
-      const window = [...day.points.slice(5), ...following.points];
-      const minimum24 = Math.min(...window.map(point => point.temp));
-      return {
-        sampledThreeHour: true, average, minimum24, minimum48: null,
-        status: average <= 4 || minimum24 < 0 ? "applies" : "review",
-        forecastIssuedAt: chart.issuedAt, windowSourceUrl: source.href, windowRawSha256: data.rawSha256,
-        basis: "타설일 03~24시 기상청 3시간 예보 8개",
-        minimumBasis: "18시 완료 가정 · 타설일 18시~다음 날 18시 기상청 3시간 예보 9개",
-        startAt: targetDate + "T18:00:00+09:00", endAt: following.date + "T18:00:00+09:00",
-        note: minimum24 === 0 ? "0℃ 경계값은 현장에서 확인해 주세요." : "",
-      };
+      if (!Array.isArray(data.days[1]?.points) || data.days[1].points.some(point => point?.hour > 18)) return null;
+      return weather.fieldForecastAssessment(targetDate, { ...data, sourceUrl: source.href, issuedAt: chart.issuedAt });
     }
 
     async function readLocalForecastSupplement(area, targetDate, areaKey = forecastAreaArchiveKey(area), read = loadLocalForecastRecord) {
@@ -14432,6 +14563,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       let singleImage = null;
       let dailyFallback = null;
       let manualFallback = null;
+      const scheduled = new Map();
       let reviewData = null;
       const sharedThreeHour = [];
       const forecastSlots = [["pm13", "13:00"], ["am07", "07:00"]];
@@ -14481,7 +14613,12 @@ if (document.documentElement.dataset.season === "hanjung") {
             }
             const preferred = slot === "pm13" && (!forecastEvidenceArchiveUrl || read === loadSharedForecastRecord);
             if (images.some(image => image.section === "hourly48")) {
-              return { images, ...await temperatureSources(record, images), preferred };
+              if (!scheduled.has(slot)) {
+                const sources = await temperatureSources(record, images);
+                scheduled.set(slot, { images, ...sources, preferred,
+                  chartAssessment: fieldAssessmentForImages(targetDate, images, sources.temperatureForecast) });
+              }
+              break;
             }
             if (read === loadSharedForecastRecord && record.threeHourArchiveVersion === 1) {
               sharedThreeHour.push({ record, images, preferred, slot, slotTime });
@@ -14493,10 +14630,10 @@ if (document.documentElement.dataset.season === "hanjung") {
         }
       }
       try {
-        const attached = extraRead ? await extraRead(targetDate, areaKey, "manual") : null;
+        const attached = extraRead && !scheduled.size ? await extraRead(targetDate, areaKey, "manual") : null;
         if (attached !== null) {
           const images = await forecastEvidenceImages(attached, area, targetDate, "manual");
-          if (images.some(image => image.section === "hourly48")) {
+          if (!scheduled.size && images.some(image => image.section === "hourly48")) {
             return { images, ...await temperatureSources(attached, images) };
           }
           if (!dailyFallback || images.some(image => image.section === "hourly-prefix")) manualFallback = { record: attached, images };
@@ -14508,27 +14645,39 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (sharedThreeHour.length === 1) {
         const source = sharedThreeHour[0];
         const [slot, slotTime] = forecastSlots.find(([key]) => key !== source.slot);
-        sharedThreeHour.push({ ...source, preferred: false, slot, slotTime });
+        sharedThreeHour.push({ ...source, alternateFor: source.slot, preferred: false, slot, slotTime });
       }
-      for (const { record, images, preferred, slot, slotTime } of sharedThreeHour) {
+      for (const { record, images, preferred, slot, slotTime, alternateFor } of sharedThreeHour) {
+        if (alternateFor && scheduled.has(alternateFor)) continue;
         try {
           const chart = await loadSharedForecastThreeHour(area, areaKey, targetDate, slot, slotTime, record, images);
-          if (chart) return { images: [...images, chart], ...await temperatureSources(record, images), preferred };
+          if (chart && !scheduled.has(slot)) {
+            const combined = [...images, chart];
+            const sources = await temperatureSources(record, images);
+            scheduled.set(slot, { images: combined, ...sources, preferred,
+              chartAssessment: fieldAssessmentForImages(targetDate, combined, sources.temperatureForecast) });
+          }
         } catch { /* Keep the verified primary images when the shared chart is incomplete or invalid. */ }
-      }
-      if (manualFallback) {
-        const { record, images } = manualFallback;
-        return { images, ...await temperatureSources(record, images) };
-      }
-      if (dailyFallback) {
-        const { record, images, preferred } = dailyFallback;
-        const nativeHourly = record.threeHourArchiveVersion === 1 || record.hourlyCoverage?.intervalMinutes === 60;
-        return { images: nativeHourly ? [images[0], { ...images[1], hourlyDirectMissing: true }] : images,
-          ...await temperatureSources(record, images), preferred };
       }
       // Prefer scheduled originals. The previous-day preview retains its own capture time.
       for (const [slot, slotTime] of [...forecastSlots, ["preview", null]]) {
+        if (slot === "preview") {
+          if (scheduled.size) return weather.selectFieldForecast([...scheduled.values()]);
+          if (manualFallback) {
+            const { record, images } = manualFallback;
+            return { images, ...await temperatureSources(record, images) };
+          }
+          if (dailyFallback) {
+            const { record, images, preferred } = dailyFallback;
+            const nativeHourly = record.threeHourArchiveVersion === 1 || record.hourlyCoverage?.intervalMinutes === 60;
+            return { images: nativeHourly ? [images[0], { ...images[1], hourlyDirectMissing: true }] : images,
+              ...await temperatureSources(record, images), preferred };
+          }
+        }
+        if (scheduled.get(slot)?.chartAssessment?.status && scheduled.get(slot).chartAssessment.status !== "insufficient") continue;
         for (const read of readers) {
+          // This archive has separate manifest/PNG files, already verified above.
+          if (read === loadSharedForecastRecord && (scheduled.size || dailyFallback || manualFallback || sharedThreeHour.length)) continue;
           let record;
           try { record = await read(targetDate, areaKey, slot + "-three-hour"); }
           catch { unavailable = true; continue; }
@@ -14545,7 +14694,11 @@ if (document.documentElement.dataset.season === "hanjung") {
                   rangeEnd: weekly.endDate, label: `7일 예보 · ${targetDate} ~ ${weekly.endDate}` });
               } catch { /* Keep the verified hourly chart if the weekly screen cannot be verified. */ }
             }
-            return { images, chartAssessment: standaloneForecastAssessment(record, chart, targetDate) };
+            const candidate = { images, chartAssessment: standaloneForecastAssessment(record, chart, targetDate) ||
+              weather.fieldForecastAssessment(targetDate, null) };
+            if (slot === "preview") return candidate;
+            scheduled.set(slot, candidate);
+            break;
           } catch { invalid = true; }
         }
       }
@@ -14632,14 +14785,15 @@ if (document.documentElement.dataset.season === "hanjung") {
       const reasons = [];
       const originalForecast = hasOriginalForecastPair(forecast);
       const standalone = forecast.images[0]?.section === "three-hour";
-      const forecastAssessment = originalForecast
-        ? weather.evidenceAssessment(board.pourDate, forecast.temperatureForecast, forecast.windowForecast) : forecast.chartAssessment || null;
+      const forecastAssessment = forecast.chartAssessment || (originalForecast
+        ? fieldAssessmentForImages(board.pourDate, forecast.images, forecast.temperatureForecast) : null);
       const pourPart = board.part?.trim() || "";
       if (!pourPart) reasons.push("타설부위를 입력해 주세요.");
       if (board.recoveredFrom) reasons.push("다른 탭과 저장이 겹쳤을 때 보관한 변경본입니다. 원본 대지와 대조하세요.");
       if (standalone && !forecastAssessment) {
         reasons.push("기온 판정용 예보 원문을 확인해 주세요.");
       }
+      if (forecast.selectionNote) reasons.push(forecast.selectionNote);
       if (standalone && forecast.images[1]?.section !== "weekly") {
         reasons.push("7일 예보 화면 원본을 확인해 주세요.");
       } else if (!originalForecast && !standalone) {
@@ -14647,9 +14801,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       } else if (originalForecast && !forecast.images.some(image => image.section === "hourly48")) {
         reasons.push("48시간 연속 원본 미확보");
       }
-      if (forecastAssessment && !forecastAssessment.sampledThreeHour && (forecastAssessment.minimum24 === null || forecastAssessment.minimum48 === null)) {
-        reasons.push("24·48시간 최저 산정용 정시 예보 부족");
-      } else if (forecastAssessment?.status === "insufficient") {
+      if ((originalForecast && !forecastAssessment) || forecastAssessment?.status === "insufficient") {
         reasons.push("판정용 예보 부족");
       }
       const missingDays = photos.flatMap((photo, index) => photo.blob?.size || curingHoldLabel(photo) ? [] : [index + 1]);
@@ -15078,6 +15230,15 @@ if (document.documentElement.dataset.season === "hanjung") {
       on("winter-retry-save", "click", async () => {
         const board = current();
         if (!board) return;
+        if (!state.failed.has(board.id) && hasCloudDraftConflict(board)) {
+          if (navigator.onLine === false) return report("온라인 연결 후 공유본을 열 수 있습니다. 내 초안은 이 기기에 보관돼 있습니다.", true);
+          if (requestedDraftRecovery || state.writes.get(board.id)) return;
+          requestedDraftRecovery = { id: board.id, pendingId: board.cloudPending.id, scope: accountScope(), revision: state.versions.get(board.id) };
+          nextCloudRead = 0;
+          requestCloudRefresh();
+          renderSaveRetry();
+          return;
+        }
         if (state.conflicts.has(board.id)) {
           await recoverBoardCopy(board);
           return;
@@ -15433,7 +15594,7 @@ if (document.documentElement.dataset.season === "hanjung") {
     function scheduleCloudWork() {
       clearTimeout(cloudWorkTimer);
       if (!cloud || navigator.onLine === false || state.busy.has("cloud")) return;
-      let next = cloudRefreshDue && !document.hidden ? Date.now() : Infinity;
+      let next = (cloudRefreshDue || requestedDraftRecovery) && !document.hidden ? Date.now() : Infinity;
       for (const job of pendingCloudBoards.values()) next = Math.min(next, job.readyAt);
       if (Number.isFinite(next)) cloudWorkTimer = setTimeout(runCloudWork, Math.max(0, next - Date.now()));
     }
@@ -15455,7 +15616,7 @@ if (document.documentElement.dataset.season === "hanjung") {
             pendingCloudBoards.set(id, job);
           }
         }
-      } else if (cloudRefreshDue && !document.hidden) {
+      } else if ((cloudRefreshDue || requestedDraftRecovery) && !document.hidden) {
         cloudRefreshDue = false;
         await refreshCloudBoards(undefined, true);
       }
@@ -15464,7 +15625,7 @@ if (document.documentElement.dataset.season === "hanjung") {
 
     function requestCloudRefresh() {
       if (!cloud || document.hidden) return;
-      if (Date.now() < nextCloudRead) return;
+      if (Date.now() < nextCloudRead && !requestedDraftRecovery) return;
       cloudRefreshDue = true;
       scheduleCloudWork();
     }
@@ -15585,12 +15746,17 @@ if (document.documentElement.dataset.season === "hanjung") {
           opened.cloudLink = link;
           if (opened.cloudPending?.id === pending.id) delete opened.cloudPending;
         }
+        if (cloudDraftConflicts.get(id) === pending.id) {
+          cloudDraftConflicts.delete(id);
+          if (state.active === id) renderSaveRetry();
+        }
       });
     }
 
     async function syncBoard(id, author) {
       backgroundCloudTransfer = true;
       state.busy.add("cloud");
+      let sentMutation = null;
       try {
         const copy = restoreWinterStoredRecord("boards", await readStoredRecord("boards", id));
         const pending = copy?.cloudPending;
@@ -15607,6 +15773,8 @@ if (document.documentElement.dataset.season === "hanjung") {
         }
         const previousAttemptCommitted = copy.cloudAttempt?.scope === author && copy.cloudAttempt.id === remote?.mutation_id;
         if (remote && !previousAttemptCommitted && (known?.author !== author || Number(known.remoteRevision) !== Number(remote.revision))) {
+          cloudDraftConflicts.set(id, pending.id);
+          if (state.active === id) renderSaveRetry();
           throw sharedBoardConflict("공유본이 다른 기기에서 바뀌었습니다. 현재 초안은 기기에 보관돼 있습니다.");
         }
         const reuseAttachments = pending.titleOnly && remote?.payload?.board?.id === id;
@@ -15636,6 +15804,7 @@ if (document.documentElement.dataset.season === "hanjung") {
           return true;
         });
         if (!stillCurrent) return false;
+        sentMutation = pending.id;
         const [updated] = await winterRoomRpc(cloud, "save", {
           p_id: rowId, p_expected: remote?.revision || 0, p_mutation: pending.id,
           p_payload: { schema: 1, mutationId: pending.id, board: { ...metadata, photos }, capture },
@@ -15644,7 +15813,14 @@ if (document.documentElement.dataset.season === "hanjung") {
         await acknowledgeCloudBoard(id, pending, localRevision, updated.revision);
         if (author === accountScope()) renderCloud("공유 저장을 완료했습니다.");
       } catch (error) {
-        if (author === accountScope()) renderCloud(error.message + " 기기 변경본을 보관했습니다. 공유 목록 새로고침으로 다시 시도할 수 있습니다.");
+        if (author === accountScope()) {
+          if (sentMutation && error.status === 409) {
+            cloudDraftConflicts.set(id, sentMutation);
+            if (state.active === id) renderSaveRetry();
+          }
+          if (hasCloudDraftConflict(state.boards.get(id))) renderCloud("같은 대지가 다른 기기에서 바뀌었습니다. 내 초안을 따로 보관하고 공유본을 열 수 있습니다.");
+          else renderCloud(error.message + " 기기 변경본을 보관했습니다. 공유 목록 새로고침으로 다시 시도할 수 있습니다.");
+        }
         return error.name !== "CloudBoardConflict";
       } finally {
         state.busy.delete("cloud");
@@ -15721,15 +15897,43 @@ if (document.documentElement.dataset.season === "hanjung") {
       return [id];
     }
 
+    async function prepareCloudDraftBackup(local, incomingCapture, pendingId) {
+      const saved = await readStoredRecord("boards", local.id);
+      if (saved?.cloudPending?.id !== pendingId || saved.cloudScope !== accountScope()) {
+        throw Object.assign(new Error("기기에 저장한 초안이 바뀌었습니다."), { name: "BoardRevisionConflict" });
+      }
+      const draft = { ...saved, id: newId(), recoveredFrom: local.id, revision: 1, changedAt: new Date().toISOString() };
+      delete draft.cloudLink;
+      delete draft.cloudPending;
+      delete draft.cloudAttempt;
+      // A remote capture may replace a record with the same ID. Give the local draft its original bytes.
+      let capture = null;
+      const captureId = incomingCapture?.id;
+      if (captureId && (draft.lock?.captureId === captureId || draft.pendingCapture?.reuseId === captureId)) {
+        const stored = await readStoredRecord("captures", captureId);
+        if (!stored?.blob || !accessible(stored)) throw new Error("기기에 저장한 기상 캡처를 확인할 수 없습니다.");
+        capture = { ...stored, id: newId() };
+        if (draft.lock?.captureId === captureId) draft.lock = { ...draft.lock, captureId: capture.id };
+        if (draft.pendingCapture?.reuseId === captureId) draft.pendingCapture = { ...draft.pendingCapture, reuseId: capture.id };
+      }
+      // Recovery is user initiated. Prepare portable bytes before opening the single IndexedDB transaction.
+      const [storedDraft, storedCapture] = await Promise.all([
+        encodeWinterStoredRecord("boards", draft), capture && encodeWinterStoredRecord("captures", capture),
+      ]);
+      return { board: storedDraft, capture: storedCapture, pendingId };
+    }
+
     async function refreshCloudBoards(onSelectedReady, background = false) {
       if (!cloud || state.busy.has("cloud")) return;
       const author = accountScope();
+      const recovery = requestedDraftRecovery;
+      let recoveryError = "";
       backgroundCloudTransfer = background || typeof onSelectedReady === "function";
       startupCloudRefresh = typeof onSelectedReady === "function";
       state.busy.add("cloud");
       try {
         const selected = winterBoardParameter();
-        const ids = await readChangedCloudBoards();
+        const ids = recovery ? (recovery.id === state.active && recovery.scope === author ? [recovery.id] : []) : await readChangedCloudBoards();
         const imported = new Set();
         let displayedDuringRefresh = null;
         let conflicts = 0;
@@ -15751,14 +15955,16 @@ if (document.documentElement.dataset.season === "hanjung") {
             if (row.id === selected && state.active === selected) onSelectedReady?.();
             continue;
           }
-          if (local && (local.cloudPending || previous?.author !== author || previous.localRevision !== state.versions.get(row.id) ||
+          const recovering = recovery?.id === row.id && hasCloudDraftConflict(local) && local.cloudPending.id === recovery.pendingId;
+          if (!recovering && local && (local.cloudPending || previous?.author !== author || previous.localRevision !== state.versions.get(row.id) ||
               state.writes.get(row.id) || state.failed.has(row.id))) {
             if (!state.writes.get(row.id) && !pendingCloudBoards.has(row.id)) skippedCloudRevisions.set(row.id, row.revision);
             conflicts += 1;
             continue;
           }
           const canImport = () => stillSelected() && !state.writes.get(row.id) && !state.failed.has(row.id) && state.boards.get(row.id) === local &&
-            (!local || previous.localRevision === state.versions.get(row.id)) &&
+            (!local || (recovering ? local.cloudPending?.id === recovery.pendingId && state.versions.get(row.id) === recovery.revision :
+              previous.localRevision === state.versions.get(row.id))) &&
             ![...state.busy].some(task => task.startsWith("photo:" + row.id + ":"));
           try {
             const board = payload.board;
@@ -15798,7 +16004,15 @@ if (document.documentElement.dataset.season === "hanjung") {
                 forecastInput.disabled = true;
               }
               try {
-                await write("boards", board, prior, capture ? { capture, replace: true } : null);
+                const backup = recovering ? await prepareCloudDraftBackup(local, capture, recovery.pendingId) : null;
+                if (backup && (accountScope() !== author || !canImport())) return false;
+                await write("boards", board, prior, capture ? { capture, replace: true } : null, null, false, backup);
+                if (backup) {
+                  if (backup.capture) state.captures.set(backup.capture.id, backup.capture);
+                  rememberStoredWinterBoard(backup.board);
+                  publishWorkspaceBoardChange(winterBoardChangeKey, backup.board.id, backup.board.revision);
+                }
+                cloudDraftConflicts.delete(board.id);
                 if (capture) state.captures.set(capture.id, capture);
                 state.boards.delete(board.id);
                 rememberStoredWinterBoard(board);
@@ -15816,7 +16030,7 @@ if (document.documentElement.dataset.season === "hanjung") {
               }
               if (board.id === state.active || (board.id === winterBoardParameter() && !state.active)) {
                 setActive(board.id, false);
-                report("");
+                report(recovering ? "내 초안을 이 기기의 복구본으로 보관하고 최신 공유본을 열었습니다." : "");
                 displayedDuringRefresh = board;
               }
               return true;
@@ -15829,6 +16043,9 @@ if (document.documentElement.dataset.season === "hanjung") {
             if (board.id !== state.active) scheduleWinterList();
             if (board.id === selected && displayedDuringRefresh === board) onSelectedReady?.();
           } catch (error) {
+            if (recovering && error?.name === "QuotaExceededError") {
+              recoveryError = "저장 공간이 부족해 공유본을 열지 못했습니다. 이 기기에 공간을 확보한 뒤 다시 시도해 주세요.";
+            }
             if (error?.name === "BoardRevisionConflict") {
               conflicts += 1;
               requestStoredWinterBoardRefresh(row.id);
@@ -15854,6 +16071,13 @@ if (document.documentElement.dataset.season === "hanjung") {
         nextCloudRead = error?.terminal ? Infinity : Date.now() + Math.min(60000, 5000 * 2 ** Math.min(++cloudReadFailures, 4));
         renderCloud(error.message + " 기기 자료를 보관했습니다. 공유 목록 새로고침으로 다시 시도할 수 있습니다.");
       } finally {
+        if (recovery && requestedDraftRecovery === recovery) {
+          requestedDraftRecovery = null;
+          renderSaveRetry();
+          if (state.active === recovery.id && hasCloudDraftConflict(current())) {
+            report(recoveryError || "공유본을 열지 못했습니다. 내 초안은 보관돼 있습니다. 다시 시도해 주세요.", true);
+          }
+        }
         state.busy.delete("cloud");
         backgroundCloudTransfer = false;
         startupCloudRefresh = false;
