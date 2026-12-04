@@ -1,0 +1,66 @@
+name: Browser checks for the mobile release
+on:
+  push:
+    branches: [qa/mobile-browsers-20261204]
+    paths:
+      - '.github/workflows/mobile-browsers.yml'
+      - 'qa/native_browser_check.py'
+      - 'app.js'
+      - 'index.html'
+      - 'styles.css'
+permissions:
+  contents: read
+jobs:
+  browser:
+    name: ${{ matrix.browser }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {browser: firefox, os: ubuntu-24.04}
+          - {browser: safari, os: macos-26}
+          - {browser: ios-safari, os: macos-26}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare isolated web app
+        run: |
+          python3 -m venv "$RUNNER_TEMP/selenium"
+          "$RUNNER_TEMP/selenium/bin/pip" --disable-pip-version-check install 'selenium==4.38.0' 'pypdf[image]>=5,<7'
+          mkdir -p "$RUNNER_TEMP/site"
+          git archive HEAD -- index.html app.js styles.css assets standards | tar -x -C "$RUNNER_TEMP/site"
+          echo 'window.CONCRETE_PHOTO_CONFIG = {}; window.HANJUNG_CONFIG = {};' > "$RUNNER_TEMP/site/config.js"
+      - name: Start Safari automation
+        if: matrix.browser != 'firefox'
+        run: sudo /usr/bin/safaridriver --enable
+      - name: Start iPhone simulator
+        if: matrix.browser == 'ios-safari'
+        run: |
+          xcrun simctl list -j devices available > "$RUNNER_TEMP/devices.json"
+          UDID=$(python3 - "$RUNNER_TEMP/devices.json" <<'PY'
+          import json, re, sys
+          devices=json.load(open(sys.argv[1]))["devices"]
+          pools=sorted(((tuple(int(s) for s in re.findall(r"\d+", osid.split("iOS-")[-1])), entries) for osid, entries in devices.items() if ".iOS-" in osid),reverse=True)
+          for _, entries in pools:
+              candidates=[e for e in entries if e.get("isAvailable") and e["name"].startswith("iPhone")]
+              if candidates:
+                  selected=next((e for e in candidates if e["name"]=="iPhone 17"),candidates[0])
+                  print(selected["udid"])
+                  break
+          else:
+              raise SystemExit("No iPhone simulator available")
+          PY
+          )
+          echo "IOS_SIMULATOR_UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$UDID" -b
+      - name: Check app in native browser
+        run: |
+          EXTRA=()
+          if [ -n "${IOS_SIMULATOR_UDID:-}" ]; then EXTRA+=(--udid "$IOS_SIMULATOR_UDID"); fi
+          "$RUNNER_TEMP/selenium/bin/python" "$GITHUB_WORKSPACE/qa/native_browser_check.py" --browser "${{ matrix.browser }}" --root "$RUNNER_TEMP/site" --output "$RUNNER_TEMP/result.json" "${EXTRA[@]}"
+      - name: Show browser results
+        if: always()
+        run: test ! -f "$RUNNER_TEMP/result.json" || cat "$RUNNER_TEMP/result.json"
