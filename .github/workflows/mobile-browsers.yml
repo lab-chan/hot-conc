@@ -3,8 +3,8 @@ on:
   push:
     branches: [qa/mobile-browsers-20261204]
     paths:
-      - '.github/workflows/mobile-browsers.yml'
-      - 'qa/native_browser_check.py'
+      - '.github/workflows/*.yml'
+      - 'qa/*.py'
       - 'app.js'
       - 'index.html'
       - 'styles.css'
@@ -12,14 +12,14 @@ permissions:
   contents: read
 jobs:
   browser:
-    name: ${{ matrix.browser }}
+    name: ${{ matrix.browser }} on ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - {browser: firefox, os: ubuntu-24.04}
           - {browser: safari, os: macos-15-intel}
-          - {browser: ios-safari, os: macos-15}
+          - {browser: safari, os: macos-26}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 16
     steps:
@@ -36,31 +36,14 @@ jobs:
       - name: Start Safari automation
         if: matrix.browser != 'firefox'
         run: sudo /usr/bin/safaridriver --enable
-      - name: Start iPhone simulator
-        if: matrix.browser == 'ios-safari'
-        run: |
-          xcrun simctl list -j devices available > "$RUNNER_TEMP/devices.json"
-          UDID=$(python3 - "$RUNNER_TEMP/devices.json" <<'PY'
-          import json, re, sys
-          devices=json.load(open(sys.argv[1]))["devices"]
-          pools=sorted(((tuple(int(s) for s in re.findall(r"\d+", osid.split("iOS-")[-1])), entries) for osid, entries in devices.items() if ".iOS-" in osid),reverse=True)
-          for _, entries in pools:
-              candidates=[e for e in entries if e.get("isAvailable") and e["name"].startswith("iPhone")]
-              if candidates:
-                  selected=next((e for e in candidates if e["name"]=="iPhone 17"),candidates[0])
-                  print(selected["udid"])
-                  break
-          else:
-              raise SystemExit("No iPhone simulator available")
-          PY
-          )
-          echo "IOS_SIMULATOR_UDID=$UDID" >> "$GITHUB_ENV"
-          xcrun simctl bootstatus "$UDID" -b
       - name: Check app in native browser
         run: |
-          EXTRA=()
-          if [ -n "${IOS_SIMULATOR_UDID:-}" ]; then EXTRA+=(--udid "$IOS_SIMULATOR_UDID"); fi
-          "$RUNNER_TEMP/selenium/bin/python" "$GITHUB_WORKSPACE/qa/native_browser_check.py" --browser "${{ matrix.browser }}" --root "$RUNNER_TEMP/site" --output "$RUNNER_TEMP/result.json" "${EXTRA[@]}"
+          "$RUNNER_TEMP/selenium/bin/python" "$GITHUB_WORKSPACE/qa/native_browser_check.py" --browser "${{ matrix.browser }}" --root "$RUNNER_TEMP/site" --output "$RUNNER_TEMP/result.json"
       - name: Show browser results
         if: always()
         run: test ! -f "$RUNNER_TEMP/result.json" || cat "$RUNNER_TEMP/result.json"
+
+  iphone:
+    uses: ./.github/workflows/mobile-simulator-safari.yml
+  pixel:
+    uses: ./.github/workflows/android-emulator-job.yml

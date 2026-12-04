@@ -1,11 +1,6 @@
 name: Android Chrome on a Pixel emulator
 on:
-  push:
-    branches: [qa/mobile-browsers-20261204]
-    paths:
-      - '.github/workflows/android-emulator-job.yml'
-      - 'qa/mobile_simulator_check.py'
-
+  workflow_call:
 permissions:
   contents: read
 
