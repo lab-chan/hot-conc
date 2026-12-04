@@ -1,0 +1,44 @@
+name: Check visible day photos in regular Safari
+on:
+  push:
+    branches: [qa/safari-visible-day-photo]
+permissions:
+  contents: read
+jobs:
+  visible-day-photos:
+    runs-on: macos-26
+    timeout-minutes: 17
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify Safari and prepare the selected public release
+        run: |
+          set -euo pipefail
+          version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' /Applications/Safari.app/Contents/Info.plist)
+          echo "Safari $version"
+          [[ "$version" == 27.2 || "$version" == 27.2.* ]]
+          release=$(cat qa-safari-target.txt)
+          [[ "$release" =~ ^[0-9a-f]{40}$ ]]
+          git fetch -q --no-tags --depth=1 origin "$release"
+          test "$(git rev-parse FETCH_HEAD)" = "$release"
+          python3 -m venv "$RUNNER_TEMP/selenium"
+          "$RUNNER_TEMP/selenium/bin/pip" --disable-pip-version-check install 'selenium==4.38.0' 'pypdf[image]>=5,<7'
+          mkdir -p "$RUNNER_TEMP/site" "$RUNNER_TEMP/safari-visible"
+          git archive "$release" -- index.html app.js styles.css assets standards | tar -x -C "$RUNNER_TEMP/site"
+          test "$(git hash-object "$RUNNER_TEMP/site/app.js")" = "$(git rev-parse "$release:app.js")"
+          test "$(git hash-object "$RUNNER_TEMP/site/index.html")" = "$(git rev-parse "$release:index.html")"
+          echo 'window.CONCRETE_PHOTO_CONFIG = {}; window.HANJUNG_CONFIG = {};' > "$RUNNER_TEMP/site/config.js"
+          echo "Visible photo release=$release"
+      - name: Select and scroll to both actual photos, session one
+        run: |
+          "$RUNNER_TEMP/selenium/bin/python" qa/mobile_simulator_check.py --platform macos-safari --port 32901 --root "$RUNNER_TEMP/site" --output "$RUNNER_TEMP/safari-visible/first.json"
+      - name: Repeat in a new isolated origin and record
+        if: always()
+        run: |
+          "$RUNNER_TEMP/selenium/bin/python" qa/mobile_simulator_check.py --platform macos-safari --port 32902 --root "$RUNNER_TEMP/site" --output "$RUNNER_TEMP/safari-visible/second.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: regular-safari-visible-photo-results
+          path: ${{ runner.temp }}/safari-visible

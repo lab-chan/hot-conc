@@ -156,6 +156,34 @@ EXERCISE = r"""
       await click('[data-summary-day="'+day+'"]');
       let img;
       try {
+        const slotSelector='#winter-photo-'+day;
+        const aria=$('[data-summary-day="'+day+'"]');
+        const slot=await wait('selected card '+day,()=>{
+          const e=$(slotSelector);
+          return aria?.getAttribute('aria-pressed')==='true' && aria.getAttribute('aria-controls')===e?.id &&
+            !e.hidden && e.classList.contains('is-day-active') && e;
+        });
+        const source=await wait('picture element '+day,()=>slot.querySelector('.photo-preview img'));
+        const observe=node=>new Promise(resolve=>{
+          const timer=setTimeout(()=>{io.disconnect();resolve({timeout:true});},2200);
+          const io=new IntersectionObserver(([e])=>{clearTimeout(timer);io.disconnect();
+            const b=e.boundingClientRect, box=e.intersectionRect;
+            resolve({visible:e.isIntersecting&&box.width>0&&box.height>0,ratio:e.intersectionRatio,
+              x:Math.round(b.x),y:Math.round(b.y),w:Math.round(b.width),h:Math.round(b.height),
+              visibleWidth:Math.round(box.width),visibleHeight:Math.round(box.height)});
+          });io.observe(node);
+        });
+        const snapshot=async()=>({card:await observe(slot),image:await observe(source),
+          scrollY,viewport:viewport(),visibility:document.visibilityState,pressed:aria.getAttribute('aria-pressed'),
+          complete:source.complete,loading:source.loading,naturalWidth:source.naturalWidth,naturalHeight:source.naturalHeight});
+        const before=await snapshot();await mark('day_before_scroll',{day,...before});
+        const rawStart=performance.now();
+        source.scrollIntoView({block:'center',inline:'nearest',behavior:'auto'});
+        const reached=await wait('photo in viewport '+day,async()=>{
+          const frame=await snapshot();
+          return frame.visibility==='visible' && frame.card.visible && frame.image.visible && frame;
+        },9000);
+        await mark('day_visible',{day,...reached,elapsedMs:Math.round(performance.now()-rawStart)});
         img = await wait('day '+day+' JPEG', () => {
           const i = $('#winter-photo-'+day+' .photo-preview img');
           return i?.naturalWidth && i;
@@ -167,6 +195,9 @@ EXERCISE = r"""
         throw error;
       }
       check(img.naturalWidth === width && img.naturalHeight === 24, 'Wrong reopened picture');
+      // The unforced natural size was already verified while the image was visible.
+      await img.decode();
+      await mark('day_visible_jpeg',{day,width:img.naturalWidth,height:img.naturalHeight,decodeAfterNaturalSize:true});
       sizes.push([img.naturalWidth,img.naturalHeight]);
     }
     await mark('reopened', {sizes});
