@@ -1,0 +1,106 @@
+name: Read the published weather evidence
+on:
+  push:
+    branches: [qa/mobile-live-readback-20261204]
+permissions: {}
+jobs:
+  weather-readback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Prepare Chrome
+        run: |
+          echo "CHROME_EXE=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          cd "$RUNNER_TEMP"
+          npm install --ignore-scripts --no-audit --no-fund playwright-core@1.62.1
+      - name: Read the live weather API in the deployed app with an isolated sample sheet
+        run: |
+          cd "$RUNNER_TEMP"
+          cat > weather.cjs <<'JS'
+          const { chromium } = require('playwright-core');
+          const { createHash } = require('node:crypto');
+          const { setTimeout: pause } = require('node:timers/promises');
+          const home = 'https://lab-chan.github.io/hot-conc/';
+          const db = 'https://fgktnhtcswxczbnrfbai.supabase.co';
+          const appHash = 'b95fd04aebe6719a305e44fbef7e0706f9d6c68607de402dbad9a0a7e8710a82';
+          const digest = value => createHash('sha256').update(value).digest('hex');
+          async function verify(browser, date, area, ordinal) {
+            const id = '12345678-1111-4111-8111-00000000000' + ordinal;
+            const cs = area.endsWith('장군면') ? '3611035000' : '3611036000';
+            const board = { id, site:{name:'QA', area},forecastArea:area,pourDate:date,part:'QA',expectedAt:'',pouredAt:'',curingMethod:'steam',
+              changedAt:date+'T09:00:00+09:00',photos:[{id:'fixture-photo',warmHold:true}] };
+            const fixture = {id,revision:1,mutation_id:'11111111-1111-4111-8111-111111111111',payload:{schema:1,board}};
+            const ctx = await browser.newContext({ viewport:{width:390,height:844},isMobile:true,hasTouch:true,timezoneId:'Asia/Seoul',serviceWorkers:'block' });
+            const facts = {metadata:0,records:0,readStatus:0,goodImages:false,sameBytes:false,weekly:false,through18:false,attemptedFieldWrite:0};
+            try {
+              await ctx.routeWebSocket('**/*',s=>s.close());
+              await ctx.route('**/*',async r=>{
+                const req=r.request(), u=new URL(req.url()), method=req.method();
+                if(u.origin==='https://lab-chan.github.io' && u.pathname.startsWith('/hot-conc/') && ['GET','HEAD'].includes(method)) return r.continue();
+                if(u.origin===db) {
+                  if(method==='OPTIONS') return r.continue();
+                  if(u.pathname==='/rest/v1/hanjung_weather_evidence'&& method==='GET') return r.continue();
+                  if(u.pathname.startsWith('/rest/v1/rpc/hanjung_room_') && method==='POST') {
+                    const op=u.pathname.split('hanjung_room_')[1];
+                    const response=op==='list' ? [{id,revision:1,mutation_id:fixture.mutation_id}]
+                      : op==='summaries' ? [{id,revision:1,pour_date:date,part:'QA',site_name:'QA',site_area:area,concrete_spec:'',curing_method:'steam'}]
+                      : op==='get' ? [fixture] : null;
+                    if(response) return r.fulfill({json:response,headers:{'access-control-allow-origin':'*'}});
+                    facts.attemptedFieldWrite++;
+                  }
+                }
+                return r.abort();
+              });
+              const page=await ctx.newPage();await page.clock.setFixedTime(new Date('2026-12-06T02:30:00Z'));
+              await page.addInitScript(()=>{
+                window.forecastQA = [];
+                const text=CanvasRenderingContext2D.prototype.fillText;
+                CanvasRenderingContext2D.prototype.fillText=function(label,x,y,...rest){
+                  if(/7일 예보/.test(label)) window.forecastQA.push(['week',y]);
+                  else if(/18시/.test(label) && /3시간/.test(label) && !/가정/.test(label)) window.forecastQA.push(['chart',y]);
+                  return text.call(this,label,x,y,...rest);
+                };
+              });
+              page.on('response',async r=>{
+                try {
+                  const u=new URL(r.url());
+                  if(u.pathname!=='/rest/v1/hanjung_weather_evidence'||u.searchParams.get('area_code')!=='eq.'+cs||u.searchParams.get('target_date')!=='eq.'+date) return;
+                  if(r.request().method()!=='GET')return;
+                  const rows=await r.json();
+                  if(u.searchParams.get('select')==='slot,sha256,bytes'){facts.metadata=rows.length;return;}
+                  for(const row of rows){
+                    const record=JSON.parse(row.record_json);
+                    if(!record.weekly||!record.image)continue;
+                    const image=Buffer.from(record.image.split(',').pop(),'base64'),week=Buffer.from(record.weekly.image.split(',').pop(),'base64');
+                    facts.records++;
+                    facts.readStatus=r.status();
+                    facts.sameBytes=digest(row.record_json)===u.searchParams.get('sha256')?.slice(3);
+                    facts.goodImages=digest(image)===record.imageSha256 && digest(week)===record.weekly.imageSha256;
+                    facts.weekly=record.weekly.startDate===date && (Date.parse(record.weekly.endDate)-Date.parse(date))===6*86400000;
+                    facts.through18=record.throughHour===18;
+                  }
+                }catch{}
+              });
+              await page.goto(home+'?mode=hanjung&winterBoard='+id,{waitUntil:'domcontentloaded'});
+              await page.waitForFunction(()=>document.getElementById('pourPartInput')?.value==='QA',{}, {timeout:25000});
+              await page.locator('#printArea').scrollIntoViewIfNeeded();
+              await page.waitForFunction(()=>document.querySelector('#printArea [data-forecast-page] img')?.naturalWidth>0,{}, {timeout:30000});
+              const draws=await page.evaluate(()=>window.forecastQA);
+              const wk=draws.findIndex(x=>x[0]==='week'),g=draws.findIndex((x,i)=>i>wk&&x[0]==='chart');
+              const a4Order=wk>=0&&g>wk&&draws[g][1]>draws[wk][1];
+              if(!(facts.goodImages&&facts.sameBytes&&facts.weekly&&facts.through18&&a4Order&&facts.readStatus===200&&facts.attemptedFieldWrite===0)) {
+                console.log('EVIDENCE_DIAG',JSON.stringify({date,cs,...facts,weekLabels:draws.filter(x=>x[0]==='week').length,chartLabels:draws.filter(x=>x[0]==='chart').length}));
+                throw new Error('evidence validation');
+              }
+              console.log('LIVE_EVIDENCE',JSON.stringify({date,areaCode:cs,bytesMatch:true,weeklyAndThrough18:true,a4Order,publicStatus:facts.readStatus}));
+            }finally{await ctx.close();}
+          }
+          (async()=>{
+            const response=await fetch(home+'app.js?weather-readback='+Date.now());
+            if(!response.ok||digest(Buffer.from(await response.arrayBuffer()))!==appHash)throw new Error('release');
+            const browser=await chromium.launch({executablePath:process.env.CHROME_EXE,headless:true,args:['--no-sandbox']});
+            try {let n=0;for(const date of ['2026-12-04','2026-12-05']) for(const suffix of ['장군면','연서면'])await verify(browser,date,'세종특별자치시 '+suffix,++n);}
+            finally{await browser.close();}
+          })().catch(e=>{console.error('LIVE_EVIDENCE_FAILED', e.name, /^evidence validation$|^release$/.test(e.message)? e.message:'');process.exitCode=1;});
+          JS
+          node weather.cjs
