@@ -6884,7 +6884,6 @@ function setWorkspaceFolderParams(url) {
 function getWorkspaceBoardUrl(season, id) {
   const url = new URL(location.href);
   for (const key of ["mode", "board", "winterBoard", "newBoardRequest"]) url.searchParams.delete(key);
-  if (url.hash === "#cloud-panel") url.hash = "";
   url.searchParams.set("mode", season);
   if (id) url.searchParams.set(season === "hanjung" ? "winterBoard" : "board", id);
   setWorkspaceFolderParams(url);
@@ -7314,7 +7313,7 @@ function renderWorkspaceBoardRow({ id, season, pourDate, title, details = "", co
   const date = formatListDate(pourDate);
   const weatherStatus = rain.status;
   const count = rain.pendingWithoutPhotos ? "–" : completed;
-  const progress = total == null ? "열어서 사진 확인"
+  const progress = total == null ? ""
     : weatherStatus ? (completed ? `${completed}/${total} · ${weatherStatus}` : weatherStatus)
       : `${count}/${total} 양생`;
   const complete = total > 0 && completed >= total;
@@ -7327,10 +7326,10 @@ function renderWorkspaceBoardRow({ id, season, pourDate, title, details = "", co
     <${tag} class="board-open-button" ${attributes} aria-label="${escapeAttribute(label)}" title="${escapeAttribute([title, details].filter(Boolean).join("\n"))}">
       <span class="board-date">${escapeHtml(date)}</span>
       <span class="board-part">${escapeHtml(title)}</span>
-      <span class="board-counts">
+      <span class="board-counts${progress ? "" : " without-progress"}">
         <span class="board-primary-count">
           <span class="board-season-tag">${workspaceSeasonNames[season]}</span>
-          <span class="board-count${complete ? " complete" : weatherStatus ? " is-pending" : ""}">${escapeHtml(progress)}</span>
+          ${progress ? `<span class="board-count${complete ? " complete" : weatherStatus ? " is-pending" : ""}">${escapeHtml(progress)}</span>` : ""}
         </span>
         ${badges.map(([className, text]) => `<span class="board-count ${className}">${escapeHtml(text)}</span>`).join("")}
         ${method ? `<span class="board-curing-method">${escapeHtml(method)}</span>` : ""}
@@ -7504,21 +7503,6 @@ function renderWorkspaceBoardRows(currentRows, season, search, {
     }
     if (notice.textContent !== message) notice.textContent = message;
     rows.push(notice);
-  }
-  if (opposite === "hanjung" && workspaceFolder.season === opposite && window.HANJUNG_CONFIG?.supabaseUrl &&
-      otherSeasonListStatus !== "loading") {
-    let connection = previousStatuses.get("connection:hanjung");
-    if (!connection) {
-      connection = document.createElement("a");
-      connection.dataset.workspaceBoard = "cloud-panel";
-      connection.dataset.listKey = "connection:hanjung";
-      connection.className = "workspace-board-connection";
-      connection.textContent = "한중 공유 저장소 열기";
-    }
-    const url = getWorkspaceBoardUrl(opposite);
-    url.hash = "cloud-panel";
-    if (connection.href !== url.href) connection.href = url.href;
-    rows.push(connection);
   }
   const changed = rows.length !== previous.length || rows.some((row, index) => row !== previous[index]);
   if (changed) {
@@ -13119,6 +13103,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (state.active !== next) {
         winterSelectionVersion++;
         pendingWinterBatchWrite?.controller.abort();
+        byId("winter-cloud-error").textContent = "";
       }
       state.active = next;
       if (state.draftDateBoard?.id !== state.active) state.draftDateBoard = null;
@@ -15463,7 +15448,6 @@ if (document.documentElement.dataset.season === "hanjung") {
       } finally {
         enableWorkspace();
       }
-      if (location.hash === "#cloud-panel" && !byId("cloud-panel").hidden) byId("cloud-panel").scrollIntoView({ block: "nearest" });
     }
 
     function rememberStoredWinterBoard(board) {
@@ -15650,14 +15634,6 @@ if (document.documentElement.dataset.season === "hanjung") {
       requestCloudRefresh();
     }
 
-    function renderCloud(message) {
-      if (!cloud) return;
-      for (const id of ["cloud-save", "cloud-reload"]) {
-        if (byId(id)) byId(id).hidden = false;
-      }
-      byId("cloud-status").textContent = message || "현장에 새 대지와 수정사항을 자동으로 공유합니다.";
-    }
-
     function safeSegment(value) {
       if (!/^[a-f0-9-]{36}$/i.test(value || "")) throw new Error("공유 자료의 식별자가 올바르지 않습니다.");
       return value;
@@ -15756,7 +15732,10 @@ if (document.documentElement.dataset.season === "hanjung") {
         const opened = state.boards.get(id);
         if (opened && opened.cloudScope === pending.scope) {
           opened.cloudLink = link;
-          if (opened.cloudPending?.id === pending.id) delete opened.cloudPending;
+          if (opened.cloudPending?.id === pending.id) {
+            delete opened.cloudPending;
+            if (state.active === id) byId("winter-cloud-error").textContent = "";
+          }
         }
         if (cloudDraftConflicts.get(id) === pending.id) {
           cloudDraftConflicts.delete(id);
@@ -15823,15 +15802,17 @@ if (document.documentElement.dataset.season === "hanjung") {
         });
         if (!updated) throw sharedBoardConflict("다른 기기에서 먼저 공유 저장했습니다. 이 기기의 내용은 보관돼 있습니다.");
         await acknowledgeCloudBoard(id, pending, localRevision, updated.revision);
-        if (author === accountScope()) renderCloud("공유 저장을 완료했습니다.");
       } catch (error) {
         if (author === accountScope()) {
           if (sentMutation && error.status === 409) {
             cloudDraftConflicts.set(id, sentMutation);
             if (state.active === id) renderSaveRetry();
           }
-          if (hasCloudDraftConflict(state.boards.get(id))) renderCloud("같은 대지가 다른 기기에서 바뀌었습니다. 내 초안을 따로 보관하고 공유본을 열 수 있습니다.");
-          else renderCloud(error.message + " 기기 변경본을 보관했습니다. 공유 목록 새로고침으로 다시 시도할 수 있습니다.");
+          if (state.active === id) {
+            byId("winter-cloud-error").textContent = hasCloudDraftConflict(current())
+              ? "같은 대지가 다른 기기에서 바뀌었습니다. 내 초안을 따로 보관하고 공유본을 열 수 있습니다."
+              : error.message;
+          }
         }
         return error.name !== "CloudBoardConflict";
       } finally {
@@ -15948,8 +15929,6 @@ if (document.documentElement.dataset.season === "hanjung") {
         const ids = recovery ? (recovery.id === state.active && recovery.scope === author ? [recovery.id] : []) : await readChangedCloudBoards();
         const imported = new Set();
         let displayedDuringRefresh = null;
-        let conflicts = 0;
-        let skipped = 0;
         for (const id of ids) {
           const [row] = await winterRoomRpc(cloud, "get", { p_id: id });
           if (!row || row.id !== id) continue;
@@ -15971,7 +15950,6 @@ if (document.documentElement.dataset.season === "hanjung") {
           if (!recovering && local && (local.cloudPending || previous?.author !== author || previous.localRevision !== state.versions.get(row.id) ||
               state.writes.get(row.id) || state.failed.has(row.id))) {
             if (!state.writes.get(row.id) && !pendingCloudBoards.has(row.id)) skippedCloudRevisions.set(row.id, row.revision);
-            conflicts += 1;
             continue;
           }
           const canImport = () => stillSelected() && !state.writes.get(row.id) && !state.failed.has(row.id) && state.boards.get(row.id) === local &&
@@ -16042,15 +16020,13 @@ if (document.documentElement.dataset.season === "hanjung") {
               }
               if (board.id === state.active || (board.id === winterBoardParameter() && !state.active)) {
                 setActive(board.id, false);
+                if (recovering) byId("winter-cloud-error").textContent = "";
                 report(recovering ? "내 초안을 이 기기의 복구본으로 보관하고 최신 공유본을 열었습니다." : "");
                 displayedDuringRefresh = board;
               }
               return true;
             });
-            if (!saved) {
-              conflicts += 1;
-              continue;
-            }
+            if (!saved) continue;
             imported.add(board.id);
             if (board.id !== state.active) scheduleWinterList();
             if (board.id === selected && displayedDuringRefresh === board) onSelectedReady?.();
@@ -16059,11 +16035,10 @@ if (document.documentElement.dataset.season === "hanjung") {
               recoveryError = "저장 공간이 부족해 공유본을 열지 못했습니다. 이 기기에 공간을 확보한 뒤 다시 시도해 주세요.";
             }
             if (error?.name === "BoardRevisionConflict") {
-              conflicts += 1;
               requestStoredWinterBoardRefresh(row.id);
             } else {
-              skipped += 1;
               if (error?.terminal) skippedCloudRevisions.set(row.id, row.revision);
+              if (stillSelected() && !recovering) report("공유본을 이 기기에 보관하지 못했습니다.", true);
               console.warn("Could not import a shared winter board", error);
             }
           }
@@ -16073,15 +16048,11 @@ if (document.documentElement.dataset.season === "hanjung") {
         else if (!background || imported.size) renderList();
         cloudReadFailures = 0;
         nextCloudRead = 0;
-        if (!background || imported.size || conflicts || skipped) {
-          renderCloud(`공유 대지 ${imported.size}건 반영${conflicts ? ` · 변경 충돌 ${conflicts}건 (기기 변경본 보관)` : ""}${skipped ? ` · 공유본 보관 실패 ${skipped}건` : ""}`);
-        }
       } catch (error) {
         cloudRefreshDue = false;
         cloudCatalogError = true;
         scheduleWinterList();
         nextCloudRead = error?.terminal ? Infinity : Date.now() + Math.min(60000, 5000 * 2 ** Math.min(++cloudReadFailures, 4));
-        renderCloud(error.message + " 기기 자료를 보관했습니다. 공유 목록 새로고침으로 다시 시도할 수 있습니다.");
       } finally {
         if (recovery && requestedDraftRecovery === recovery) {
           requestedDraftRecovery = null;
@@ -16122,31 +16093,17 @@ if (document.documentElement.dataset.season === "hanjung") {
             publishWorkspaceBoardChange(winterBoardChangeKey, board.id, saved.revision);
           });
         } catch {
-          renderCloud("기존 대지의 공유를 마치지 못했습니다. PC 원본을 다시 열면 이어서 반영합니다.");
+          report("기존 대지의 공유를 마치지 못했습니다. PC 원본을 다시 열면 이어서 반영합니다.", true);
         }
       }
     }
 
     async function initializeCloud(onSelectedReady) {
       if (!cloud) return;
-      byId("cloud-panel").hidden = false;
-      byId("cloud-save")?.addEventListener("click", async () => {
-        const board = current();
-        const scope = accountScope();
-        if (!scope || !board || board.recoveredFrom || state.failed.has(board.id)) {
-          renderCloud("저장된 원본 대지를 선택한 뒤 공유하세요.");
-          return;
-        }
-        if (board.cloudPending?.scope === scope) enqueueCloudBoard(board.id, scope, 0);
-        else if (board.cloudLink?.author === scope && board.cloudLink.localRevision === state.versions.get(board.id)) requestCloudRefresh();
-        else await persist(board);
-      });
-      byId("cloud-reload")?.addEventListener("click", retryCloudConnection);
       bindWorkspaceResume(requestCloudRefresh);
       window.addEventListener("online", retryCloudConnection);
       window.setInterval(requestCloudRefresh, 5000);
       resumeCloudWrites();
-      renderCloud();
       void publishInstalledWinterBoards();
       await refreshCloudBoards(onSelectedReady);
     }

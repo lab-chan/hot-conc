@@ -469,7 +469,7 @@ textarea:focus {
   color: var(--accent-dark);
 }
 
-#syncStatus:empty, #cloud-status:empty { margin: 0; }
+#syncStatus:empty { margin: 0; }
 
 button:focus-visible,
 a[href]:focus-visible,
@@ -2809,20 +2809,6 @@ dialog[data-weather-print-choice] button { max-width: 100%; white-space: normal;
 dialog[data-weather-print-choice] [value="save"] { flex: 1 0 100%; }
 
 
-#cloud-panel {
-  min-width: 0; overflow-wrap: anywhere;
-}
-#cloud-panel .supporting-text {
-  margin: 4px 0; color: var(--muted); font-size: 12px; line-height: 1.6;
-}
-#cloud-panel [data-error="true"] { color: var(--danger); }
-#cloud-panel .form-actions {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 10px;
-}
-
-#cloud-panel { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
-#cloud-signin { display: grid; gap: 8px; }
-#cloud-signin label { min-width: 0; }
 
 .curing-method-options {
   display: flex;
@@ -3297,7 +3283,6 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   .workspace-years .workspace-folder:hover { color: var(--ink); background: var(--workspace-selected); }
   .workspace-years { display: grid; align-content: start; gap: 2px; height: 100%; overflow-y: auto; scrollbar-width: thin; scrollbar-gutter: stable; }
   .workspace-folder-children { margin-inline-start: 10px; padding-inline-start: 4px; border-inline-start: 1px solid var(--workspace-border); }
-  .workspace-board-connection { display: inline-block; margin: 8px 10px; color: var(--workspace-blue); font-size: 12px; }
 
   .curing-workspace .board-list {
     display: block;
@@ -3342,6 +3327,7 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
     white-space: nowrap;
   }
   .workspace-library:has([data-board-season][aria-pressed="true"]) .board-season-tag { display: none; }
+  .board-season-tag:only-child { position: static; }
   .workspace-library:not(:has([data-board-season][aria-pressed="true"])) .board-primary-count:has(+ .board-count) { margin-block-start: 10px; }
   .curing-workspace .board-part { font-size: 14px; line-height: 1.35; }
   .curing-workspace .board-counts { grid-area: count; align-self: center; justify-content: end; }
@@ -3357,7 +3343,8 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
     font-weight: 650;
     line-height: 12px;
   }
-  .board-counts:has(> .board-count) .board-curing-method { position: static; transform: none; align-self: center; }
+  .board-counts:has(> .board-count) .board-curing-method,
+  .board-counts.without-progress .board-curing-method { position: static; transform: none; align-self: center; }
   .curing-workspace .empty-list { margin: 8px; min-height: 54px; border-style: solid; border-color: #e5eaf1; background: #f8fafc; padding: 10px; }
   .workspace-list-skeleton { padding-inline: 11px; }
   .workspace-list-skeleton i { display: block; height: 58px; border-bottom: 1px solid #e7ecf1; padding-top: 12px; }
