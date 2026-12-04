@@ -6757,20 +6757,28 @@ async function encodeWinterStoredRecord(store, record) {
   return copy;
 }
 
+function restoreWinterStoredBlob(stored) {
+  return typeof stored.name === "string" && typeof File === "function"
+    ? new File([stored.bytes], stored.name, { type: stored.type, lastModified: stored.lastModified })
+    : new Blob([stored.bytes], { type: stored.type });
+}
+
 function restoreWinterStoredRecord(store, record) {
-  if (record?.storageBlobFormat !== winterStoredBlobFormat || (store !== "boards" && store !== "captures")) return record;
-  const restored = mapWinterAttachmentRows(store, record, row => {
+  if (record?.storageBlobFormat !== winterStoredBlobFormat) return record;
+  const restoreRow = row => {
     for (const key of ["blob", "detailBlob"]) {
       const stored = row?.[key];
-      if (!isStoredWinterBlob(stored)) continue;
-      row[key] = typeof stored.name === "string" && typeof File === "function"
-        ? new File([stored.bytes], stored.name, { type: stored.type, lastModified: stored.lastModified })
-        : new Blob([stored.bytes], { type: stored.type });
+      if (isStoredWinterBlob(stored)) row[key] = restoreWinterStoredBlob(stored);
     }
-    return row;
-  });
-  delete restored.storageBlobFormat;
-  return restored;
+  };
+  // Keep record identity for edits and cloud imports that may already refer to it.
+  if (store === "boards") {
+    if (Array.isArray(record.photos)) record.photos.forEach(restoreRow);
+    if (record.pendingCapture) restoreRow(record.pendingCapture);
+  } else if (store === "captures") restoreRow(record);
+  else return record;
+  delete record.storageBlobFormat;
+  return record;
 }
 
 const winterBoardChangeKey = "hanjung-field-boards:committed-change";
@@ -10548,13 +10556,40 @@ function loadPhotoImage(blob) {
   });
 }
 
+async function drawResizedPhoto(context, image, file, ratio) {
+  const canvas = context.canvas;
+  const jpeg = file.type === "image/jpeg" || (!file.type && /\.jpe?g$/i.test(file.name || ""));
+  if (ratio <= 0.5 && jpeg && !isHeicFile(file) && typeof ImageDecoder === "function") {
+    let decoder;
+    let frame;
+    try {
+      // JPEG decoders round to supported sizes. Leave room for a final downsample.
+      decoder = new ImageDecoder({
+        data: file.stream(), type: "image/jpeg",
+        desiredWidth: Math.ceil(canvas.width * 1.5), desiredHeight: Math.ceil(canvas.height * 1.5),
+      });
+      frame = (await decoder.decode()).image;
+      if (frame.displayWidth >= canvas.width && frame.displayHeight >= canvas.height &&
+          Math.abs(frame.displayHeight - frame.displayWidth * image.naturalHeight / image.naturalWidth) <= 2) {
+        context.drawImage(frame, 0, 0, canvas.width, canvas.height);
+        return;
+      }
+    } catch { /* Fall back when the decoder or the canvas cannot use this frame. */ }
+    finally {
+      frame?.close();
+      decoder?.close();
+    }
+  }
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+}
+
 async function resizePhotoToJpeg(file, maxWidth = IMAGE_MAX_WIDTH, maxHeight = IMAGE_MAX_HEIGHT) {
   const image = await loadAttachedPhotoImage(file, IMAGE_QUALITY);
   const ratio = Math.min(1, maxWidth / image.naturalWidth, maxHeight / image.naturalHeight);
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio));
   canvas.height = Math.max(1, Math.round(image.naturalHeight * ratio));
-  canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+  await drawResizedPhoto(canvas.getContext("2d"), image, file, ratio);
   return canvasToJpegBlob(canvas, IMAGE_QUALITY);
 }
 
@@ -11827,7 +11862,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       return new Promise((resolve, reject) => {
         const request = state.database.transaction(store).objectStore(store).getAll();
         request.onsuccess = () => {
-          try { resolve(request.result.map(record => restoreWinterStoredRecord(store, record))); }
+          try { resolve(request.result); }
           catch (error) { reject(error); }
         };
         request.onerror = () => reject(request.error);
@@ -11836,11 +11871,11 @@ if (document.documentElement.dataset.season === "hanjung") {
 
     let storeWinterBlobsAsBytes = false;
 
-    async function write(store, value, expectedRevision, attachment, photoBatch) {
+    async function write(store, value, expectedRevision, attachment, photoBatch, updateStoredTitle = false) {
       if (store !== "boards") return writeTransaction(store, value, expectedRevision, attachment, photoBatch);
       let blobError;
-      if (!storeWinterBlobsAsBytes) {
-        try { return await writeTransaction(store, value, expectedRevision, attachment, photoBatch); }
+      if (updateStoredTitle || !storeWinterBlobsAsBytes) {
+        try { return await writeTransaction(store, value, expectedRevision, attachment, photoBatch, { updateStoredTitle }); }
         catch (error) {
           if (error?.name !== "DataCloneError" && !/prepar(?:e|ing) blob\/file data to be stored/i.test(error?.message)) throw error;
           blobError = error;
@@ -11855,11 +11890,12 @@ if (document.documentElement.dataset.season === "hanjung") {
       const converted = savedBoard !== value || savedCapture !== capture;
       if (blobError && !converted) throw blobError;
       const savedAttachment = savedCapture && savedCapture !== capture ? { ...attachment, capture: savedCapture } : attachment;
-      await writeTransaction(store, savedBoard, expectedRevision, savedAttachment, photoBatch);
+      await writeTransaction(store, savedBoard, expectedRevision, savedAttachment, photoBatch, { requireExisting: updateStoredTitle });
       if (converted) storeWinterBlobsAsBytes = true;
     }
 
-    function writeTransaction(store, value, expectedRevision, attachment, photoBatch) {
+    function writeTransaction(store, value, expectedRevision, attachment, photoBatch,
+      { updateStoredTitle = false, requireExisting = updateStoredTitle } = {}) {
       return new Promise((resolve, reject) => {
         const transaction = state.database.transaction(attachment ? [store, "captures"] : store, "readwrite");
         const table = transaction.objectStore(store);
@@ -11886,14 +11922,14 @@ if (document.documentElement.dataset.season === "hanjung") {
           if (photoBatch.signal.aborted) return cancelBatch();
           photoBatch.signal.addEventListener("abort", cancelBatch, { once: true });
         }
-        const put = () => {
+        const put = (record = value) => {
           try {
             if (attachment && !attachment.reuse) {
               const captures = transaction.objectStore("captures");
               if (attachment.replace) captures.put(attachment.capture);
               else captures.add(attachment.capture);
             }
-            table.put(value);
+            table.put(record);
           } catch (error) {
             abort(error);
           }
@@ -11914,10 +11950,19 @@ if (document.documentElement.dataset.season === "hanjung") {
             cancelBatch();
             return;
           }
-          if ((before.result?.revision || 0) !== expectedRevision) {
+          if ((before.result?.revision || 0) !== expectedRevision || (requireExisting && !before.result)) {
             const conflict = new Error("다른 탭에서 이 대지를 변경했습니다. 내 변경본을 별도 대지로 저장할 수 있습니다.");
             conflict.name = "BoardRevisionConflict";
             abort(conflict);
+            return;
+          }
+          if (updateStoredTitle) {
+            // Keep the persisted attachment representation, including legacy and mixed records.
+            const record = before.result;
+            record.part = value.part;
+            record.changedAt = value.changedAt;
+            record.revision = value.revision;
+            put(record);
             return;
           }
           if (!attachment?.reuse) {
@@ -11953,7 +11998,7 @@ if (document.documentElement.dataset.season === "hanjung") {
 
     function current() {
       const board = state.boards.get(state.active);
-      return board && accessible(board) ? board : null;
+      return board && accessible(board) ? restoreWinterStoredRecord("boards", board) : null;
     }
 
     function workspace() {
@@ -11998,7 +12043,9 @@ if (document.documentElement.dataset.season === "hanjung") {
           }
           const revision = photoBatch?.revision ?? (state.versions.get(id) || 0);
           copy.revision = revision + 1;
-          await write("boards", copy, revision, confirmation, photoBatch);
+          // Earlier queued changes have finished. Failed drafts still need the full snapshot.
+          const updateStoredTitle = titleOnly && state.versions.has(id) && !state.failed.has(id);
+          await write("boards", copy, revision, confirmation, photoBatch, updateStoredTitle);
           if (confirmation) {
             board.lock = confirmation.lock;
             delete board.pendingCapture;
@@ -12063,7 +12110,9 @@ if (document.documentElement.dataset.season === "hanjung") {
     }
 
     function isCompletedPhotoSlot(photo) {
-      return hasUsablePhoto(photo) || (!hasPhotoAttachment(photo) && Boolean(curingHoldLabel(photo)));
+      // Catalog rows can count stored bytes before the board is opened.
+      return (isStoredWinterBlob(photo.blob) && photo.blob.bytes.byteLength > 0) ||
+        hasUsablePhoto(photo) || (!hasPhotoAttachment(photo) && Boolean(curingHoldLabel(photo)));
     }
 
     function rememberUnavailablePhoto(blob) {
@@ -12284,7 +12333,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       return new Promise((resolve, reject) => {
         const request = state.database.transaction(store).objectStore(store).get(id);
         request.onsuccess = () => {
-          try { resolve(restoreWinterStoredRecord(store, request.result)); }
+          try { resolve(request.result); }
           catch (error) { reject(error); }
         };
         request.onerror = () => reject(request.error);
@@ -12936,7 +12985,6 @@ if (document.documentElement.dataset.season === "hanjung") {
     async function imageFile(file, original) {
       const issue = winterPhotoFileIssue(file, original);
       if (issue) throw new Error(issue);
-      const isHeic = isHeicFile(file);
       const image = original ? await loadPhotoImage(file) : await loadAttachedPhotoImage(file, 0.7);
       if (original) return file;
       const ratio = Math.min(1, 1280 / image.naturalWidth, 853 / image.naturalHeight);
@@ -12946,27 +12994,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       const context = canvas.getContext("2d", { alpha: false });
       context.fillStyle = "#fff";
       context.fillRect(0, 0, canvas.width, canvas.height);
-      const jpeg = file.type === "image/jpeg" || (!file.type && /\.jpe?g$/i.test(file.name || ""));
-      let decoder;
-      let frame;
-      if (ratio <= 0.5 && jpeg && !isHeic && typeof ImageDecoder === "function") {
-        try {
-          // JPEG decoders round to supported sizes. Leave room for a final downsample.
-          decoder = new ImageDecoder({
-            data: file.stream(), type: "image/jpeg",
-            desiredWidth: Math.ceil(canvas.width * 1.5), desiredHeight: Math.ceil(canvas.height * 1.5),
-          });
-          frame = (await decoder.decode()).image;
-        } catch { /* The loaded image remains available for unsupported JPEGs. */ }
-      }
-      try {
-        const usableFrame = frame && frame.displayWidth >= canvas.width && frame.displayHeight >= canvas.height &&
-          Math.abs(frame.displayHeight - frame.displayWidth * image.naturalHeight / image.naturalWidth) <= 2;
-        context.drawImage(usableFrame ? frame : image, 0, 0, canvas.width, canvas.height);
-      } finally {
-        frame?.close();
-        decoder?.close();
-      }
+      await drawResizedPhoto(context, image, file, ratio);
       return new Promise((resolve, reject) => canvas.toBlob(blob => blob
         ? resolve(blob) : reject(new Error("사진을 변환하지 못했습니다.")), "image/jpeg", 0.7));
     }
@@ -13576,7 +13604,7 @@ if (document.documentElement.dataset.season === "hanjung") {
 
     function lockedCapture(board) {
       const record = state.captures.get(board?.lock?.captureId);
-      return record && accessible(record) ? record : null;
+      return record && accessible(record) ? restoreWinterStoredRecord("captures", record) : null;
     }
 
     function forecastPlan(board) {
@@ -15306,8 +15334,12 @@ if (document.documentElement.dataset.season === "hanjung") {
       const parts = asset.path.split("/");
       if (parts.length !== 3 || parts[1] !== boardId) throw new Error("공유 첨부자료 경로가 대지와 일치하지 않습니다.");
       const path = parts.map(safeSegment).join("/");
-      if (cached?.blob && cached.asset?.path === asset.path && cached.asset?.sha256 === asset.sha256 &&
-          await digestHex(await readBlobAsArrayBuffer(cached.blob)) === asset.sha256) return cached.blob;
+      if (cached?.blob && cached.asset?.path === asset.path && cached.asset?.sha256 === asset.sha256) {
+        const stored = cached.blob;
+        const portable = isStoredWinterBlob(stored);
+        const bytes = portable ? stored.bytes : await readBlobAsArrayBuffer(stored);
+        if (await digestHex(bytes) === asset.sha256) return portable ? restoreWinterStoredBlob(stored) : stored;
+      }
       const response = await requiredResponse(await cloudRequest(`/storage/v1/object/authenticated/hanjung-assets/${path}`));
       const blob = await response.blob();
       if (await digestHex(await readBlobAsArrayBuffer(blob)) !== asset.sha256) throw new Error("공유 첨부자료의 원본이 일치하지 않습니다.");

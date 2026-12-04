@@ -187,7 +187,7 @@ def validate_pdf(data):
             "sha256": hashlib.sha256(data).hexdigest(), "nativeDownloadTested": False}
 
 
-def exercise(driver, origin, stage):
+def exercise(driver, origin, stage, browser):
     from selenium.webdriver.common.by import By
     from selenium.webdriver.support.ui import WebDriverWait
     wait = WebDriverWait(driver, 45, poll_frequency=0.25)
@@ -206,6 +206,23 @@ def exercise(driver, origin, stage):
         return size
 
     stage("basic_screen", basic)
+    if browser != "ios-safari":
+        def resize():
+            original = driver.get_window_size()
+            try:
+                driver.set_window_size(390, original["height"])
+                driver.execute_async_script("const done=arguments[0]; requestAnimationFrame(()=>requestAnimationFrame(()=>done(true)))")
+                narrow = js(VIEWPORT)
+                require(narrow["pageWidth"] <= narrow["width"] + 1, f"Horizontal overflow after narrowing: {narrow}")
+            finally:
+                driver.set_window_size(original["width"], original["height"])
+            driver.execute_async_script("const done=arguments[0]; requestAnimationFrame(()=>requestAnimationFrame(()=>done(true)))")
+            restored = js(VIEWPORT)
+            require(restored["width"] > narrow["width"], f"Expected two different actual widths: {narrow}, {restored}")
+            require(restored["pageWidth"] <= restored["width"] + 1, f"Horizontal overflow after widening: {restored}")
+            return {"requestedNarrowWindow": 390, "narrow": narrow, "restored": restored}
+
+        stage("desktop_resize", resize)
     title = "QA native"
 
     def create():
@@ -243,14 +260,28 @@ def exercise(driver, origin, stage):
         return stored
 
     saved = stage("assign_two_pngs", assign, report_value=False)
+    revised_title = "QA edited"
+
+    def edit_title():
+        field = driver.find_element(By.ID, "pourPartInput")
+        field.clear()
+        field.send_keys(revised_title)
+        updated = wait.until(lambda d: (row := d.execute_async_script(DB_READ, board)) and
+                             row["part"] == revised_title and row["revision"] > saved["revision"] and row)
+        require(updated["photos"] == saved["photos"], "Editing the title changed a photo ID, type or size")
+        return {"storedRevisionAdvanced": True, "photoIdsPreserved": True,
+                "photos": [{"type": p["type"], "bytes": p["size"]} for p in updated["photos"][:2]]}
+
+    stage("edit_title_preserves_photos", edit_title)
 
     def reopen():
         driver.refresh()
         wait.until(lambda _: js(READY))
         require(parse_qs(urlsplit(driver.current_url).query).get("winterBoard") == [board], "Changed board after refresh")
-        wait.until(lambda _: js("return document.querySelector('#pourPartInput').value") == title)
+        wait.until(lambda _: js("return document.querySelector('#pourPartInput').value") == revised_title)
         after = driver.execute_async_script(DB_READ, board)
-        require(after and after["photos"] == saved["photos"], "Saved photo metadata changed after refresh")
+        require(after and after["part"] == revised_title and after["photos"] == saved["photos"],
+                "Edited title or photo metadata changed after refresh")
         sizes = []
         for day, width in [(1, 38), (2, 39)]:
             click(f'[data-summary-day="{day}"]')
@@ -276,6 +307,17 @@ def exercise(driver, origin, stage):
         return validate_pdf(base64.b64decode(encoded, validate=True))
 
     stage("generated_pdf", pdf)
+
+    def summer():
+        driver.get(origin + "?mode=seojung")
+        wait.until(lambda _: js("""return document.documentElement.dataset.season === 'seojung' &&
+          document.querySelector('.layout') && !document.querySelector('.layout').inert &&
+          document.querySelectorAll('#dayGrid [data-day-card]').length === 5"""))
+        size = js(VIEWPORT)
+        require(size["pageWidth"] <= size["width"] + 1, f"Horizontal summer page overflow: {size}")
+        return {"days": 5, "viewport": size}
+
+    stage("summer_default_five_days", summer)
 
 
 def main():
@@ -314,7 +356,7 @@ def main():
         with serve(args.root.resolve(strict=True)) as origin:
             driver = stage("start_browser", lambda: open_browser(args), report_value=False)
             stage("platform", lambda: check_browser(args, driver))
-            exercise(driver, origin, stage)
+            exercise(driver, origin, stage, args.browser)
         result["status"] = "passed"
     except Exception as error:
         result.update(status="failed", error=type(error).__name__,
