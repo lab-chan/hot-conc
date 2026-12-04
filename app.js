@@ -129,7 +129,6 @@ const PRINT_PHOTO_HEIGHT_MM = 80;
 const STANDARD_DOCUMENT_MIN_ZOOM = 0.75;
 const STANDARD_DOCUMENT_MAX_ZOOM = 3;
 const STANDARD_DOCUMENT_ZOOM_STEP = 0.25;
-const STANDARD_DOCUMENT_SEARCH_DELAY_MS = 120;
 const STANDARD_DOCUMENT_PAGE_WIDTH = 1488;
 const STANDARD_DOCUMENT_PAGE_HEIGHT = 2103;
 const STANDARD_DOCUMENTS = {
@@ -347,7 +346,7 @@ let isInitializing = false;
 let standardDocumentScrollFrame = 0;
 let standardDocumentSearchJump = null;
 let standardDocumentReadingPosition = null;
-let standardDocumentSearchTimer = null;
+let standardDocumentSearchQueued = false;
 let standardDocumentSearchRequest = 0;
 let lastStandardZoomAt = -Infinity;
 
@@ -673,7 +672,7 @@ function bindStandardDocumentViewer() {
   elements.standardDocSearchInput.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.isComposing) return;
     event.preventDefault();
-    if (standardDocumentSearchTimer !== null) {
+    if (standardDocumentSearchQueued) {
       cancelStandardDocumentSearch();
       void handleStandardDocumentSearchInput();
       return;
@@ -711,6 +710,7 @@ function setStandardDocumentSearchOpen(open) {
     return;
   }
   elements.standardDocSearchInput.focus({ preventScroll: true });
+  if (activeStandardDocumentKey) void loadStandardDocumentIndex(activeStandardDocumentKey);
 }
 
 function isHandheldBrowser() {
@@ -1292,8 +1292,7 @@ function resetStandardDocumentSearch() {
 }
 
 function cancelStandardDocumentSearch() {
-  clearTimeout(standardDocumentSearchTimer);
-  standardDocumentSearchTimer = null;
+  standardDocumentSearchQueued = false;
   standardDocumentSearchRequest += 1;
 }
 
@@ -1303,11 +1302,33 @@ function queueStandardDocumentSearch() {
     void handleStandardDocumentSearchInput();
     return;
   }
-  standardDocumentSearchTimer = setTimeout(() => {
-    standardDocumentSearchTimer = null;
+  const request = standardDocumentSearchRequest;
+  standardDocumentSearchQueued = true;
+  Promise.resolve().then(() => {
+    if (request !== standardDocumentSearchRequest) return;
+    standardDocumentSearchQueued = false;
     void handleStandardDocumentSearchInput();
-  }, STANDARD_DOCUMENT_SEARCH_DELAY_MS);
-  renderStandardDocumentSearchState();
+  });
+}
+
+async function loadStandardDocumentIndex(documentKey) {
+  const config = STANDARD_DOCUMENTS[documentKey];
+  if (!config || getStandardDocumentIndex(documentKey)) return;
+  const indexUrl = config.indexUrl || STANDARD_DOCUMENT_SEARCH_INDEX_URL;
+  unavailableStandardDocumentIndexes.delete(documentKey);
+  if (!standardDocumentSearchLoads.has(indexUrl)) {
+    const load = loadScript(indexUrl).finally(() => standardDocumentSearchLoads.delete(indexUrl));
+    standardDocumentSearchLoads.set(indexUrl, load);
+  }
+  try {
+    await standardDocumentSearchLoads.get(indexUrl);
+    if (!getStandardDocumentIndex(documentKey)) {
+      document.querySelector(`script[src="${indexUrl}"]`)?.remove();
+      unavailableStandardDocumentIndexes.add(documentKey);
+    }
+  } catch {
+    unavailableStandardDocumentIndexes.add(documentKey);
+  }
 }
 
 async function handleStandardDocumentSearchInput() {
@@ -1315,43 +1336,22 @@ async function handleStandardDocumentSearchInput() {
   const query = elements.standardDocSearchInput.value;
   const documentKey = activeStandardDocumentKey;
   const config = getActiveStandardDocument();
-  const indexUrl = config?.indexUrl || STANDARD_DOCUMENT_SEARCH_INDEX_URL;
   if (config && normalizeStandardDocumentSearchText(query) && !getStandardDocumentIndex(documentKey)) {
-    if (!standardDocumentSearchLoads.has(indexUrl)) {
-      unavailableStandardDocumentIndexes.delete(documentKey);
-      const load = loadScript(indexUrl)
-        .then(() => {
-          if (!getStandardDocumentIndex(documentKey)) {
-            document.querySelector(`script[src="${indexUrl}"]`)?.remove();
-            throw new Error("Standard document search index unavailable.");
-          }
-        })
-        .finally(() => { standardDocumentSearchLoads.delete(indexUrl); });
-      standardDocumentSearchLoads.set(indexUrl, load);
-    }
+    const loading = loadStandardDocumentIndex(documentKey);
     renderStandardDocumentSearchState();
-    try {
-      await standardDocumentSearchLoads.get(indexUrl);
-    } catch {
-      unavailableStandardDocumentIndexes.add(documentKey);
-    }
+    await loading;
     if (request !== standardDocumentSearchRequest || elements.standardDocViewer.hidden ||
         elements.standardDocSearch.hidden || activeStandardDocumentKey !== documentKey ||
         elements.standardDocSearchInput.value !== query) return;
   }
   if (normalizeStandardDocumentSearchText(query)) syncStandardDocumentPageFromScroll();
   standardDocumentSearchMatches = findStandardDocumentSearchMatches(documentKey, query);
+  const nextMatch = standardDocumentSearchMatches.find(match => match.page >= activeStandardDocumentPage) ||
+    standardDocumentSearchMatches[0];
+  if (nextMatch) activeStandardDocumentPage = nextMatch.page;
   renderStandardDocumentSearchHighlights();
   renderStandardDocumentSearchState();
-
-  if (standardDocumentSearchMatches.length) {
-    const nextMatch =
-      standardDocumentSearchMatches.find((match) => match.page >= activeStandardDocumentPage) ||
-      standardDocumentSearchMatches[0];
-    activeStandardDocumentPage = nextMatch.page;
-    renderStandardDocumentSearchState();
-    scrollStandardDocumentSearchMatchIntoView(activeStandardDocumentPage);
-  }
+  if (nextMatch) scrollStandardDocumentSearchMatchIntoView(nextMatch.page);
 }
 
 function getStandardDocumentIndex(documentKey) {
@@ -1421,17 +1421,15 @@ function findStandardDocumentSearchBoxes(page, normalizedQuery) {
 }
 
 function renderStandardDocumentSearchHighlights() {
-  elements.standardDocPages.querySelectorAll(".standard-doc-highlight-layer").forEach((layer) => {
-    layer.replaceChildren();
-  });
-
-  standardDocumentSearchMatches.forEach((match) => {
-    const pageElement = elements.standardDocPages.querySelector(`[data-standard-page="${match.page}"]`);
-    const layer = pageElement?.querySelector(".standard-doc-highlight-layer");
-    if (!layer) return;
-
+  const byPage = new Map(standardDocumentSearchMatches.map(match => [match.page, match.boxes]));
+  for (const layer of elements.standardDocPages.querySelectorAll(".standard-doc-highlight-layer")) {
+    const boxes = byPage.get(Number(layer.closest("[data-standard-page]").dataset.standardPage));
+    if (!boxes) {
+      if (layer.firstChild) layer.replaceChildren();
+      continue;
+    }
     const fragment = document.createDocumentFragment();
-    match.boxes.forEach((box) => {
+    for (const box of boxes) {
       const highlight = document.createElement("span");
       highlight.className = "standard-doc-search-highlight";
       highlight.style.left = `${box.x}%`;
@@ -1439,9 +1437,9 @@ function renderStandardDocumentSearchHighlights() {
       highlight.style.width = `${box.w}%`;
       highlight.style.height = `${box.h}%`;
       fragment.appendChild(highlight);
-    });
-    layer.appendChild(fragment);
-  });
+    }
+    layer.replaceChildren(fragment);
+  }
 }
 
 function moveToStandardDocumentSearchMatch(direction) {
@@ -1474,7 +1472,7 @@ function renderStandardDocumentSearchState() {
   const indexUrl = getActiveStandardDocument()?.indexUrl || STANDARD_DOCUMENT_SEARCH_INDEX_URL;
   const loading = standardDocumentSearchLoads.has(indexUrl);
   const unavailable = unavailableStandardDocumentIndexes.has(activeStandardDocumentKey);
-  const pending = standardDocumentSearchTimer !== null;
+  const pending = standardDocumentSearchQueued;
   const canNavigate = hasQuery && !pending && !loading && !unavailable && standardDocumentSearchMatches.length > 0;
   elements.standardDocSearchPrevious.disabled = !canNavigate;
   elements.standardDocSearchNext.disabled = !canNavigate;
@@ -3323,8 +3321,8 @@ async function saveEntry(day, photoType = activePhotoType, patch = null) {
   const saved = await persistEntry(day, photoType, patch);
   if (!saved) return false;
 
-  await syncCurrentBoardIntoList();
-  renderAll();
+  const listSelection = await syncCurrentBoardIntoList();
+  renderAll({ listSelection });
   return true;
 }
 
@@ -4020,8 +4018,8 @@ async function handlePhotoSelection(photoType, startDay, files) {
       }
     }
 
-    await syncCurrentBoardIntoList();
-    renderAll();
+    const listSelection = await syncCurrentBoardIntoList();
+    renderAll({ listSelection });
 
     const failedText = failed > 0 ? ` ${failedSlots.join(", ")} 등록 실패. 뒤 사진의 일차는 변경하지 않았습니다.` : "";
     const doneText = completed > 0
@@ -5048,10 +5046,8 @@ function hasBoardSettingsFields(value) {
 function getBoardSettingsForRecord(board, shareCode, { trackAvailability = true } = {}) {
   const hasSettingsColumn = Boolean(board && Object.prototype.hasOwnProperty.call(board, "settings"));
   if (trackAvailability && hasSettingsColumn) boardSettingsColumnAvailable = true;
-  const localFallback = loadBoardSettingsFallback(shareCode);
-  const migrationFallback = localFallback || getLegacyBoardSettings();
   return normalizeBoardSettings(board?.settings, {
-    fallback: hasBoardSettingsFields(board?.settings) ? null : migrationFallback,
+    fallback: hasBoardSettingsFields(board?.settings) ? null : loadBoardSettingsFallback(shareCode) || getLegacyBoardSettings(),
   });
 }
 
@@ -6221,7 +6217,9 @@ function renderBoardList() {
   const includeCurrent = !workspaceFolder.season || workspaceFolder.season === "seojung";
   const visible = includeCurrent && !boardListUnavailable ? getVisibleBoardList() : [];
   renderWorkspaceFolders(inventory);
-  const rows = visible.map(board => getSummerBoardListRow(board));
+  const today = getSeoulTodayDateKey();
+  const weatherChecking = isSummerRainCheckInProgress();
+  const rows = visible.map(board => getCurrentSummerListRow(board, today, weatherChecking));
   renderWorkspaceBoardRows(rows, "seojung", boardSearchQuery, {
     inventory,
     emptyText: getEmptyBoardListText(),
@@ -6232,6 +6230,7 @@ function renderBoardList() {
   });
   renderedSummerBoardList = {
     inventory: boardList,
+    visible,
     viewKey: getSummerBoardListViewKey(),
     weather: weatherDailyByDate,
     weatherChecking: isSummerRainCheckInProgress(),
@@ -6239,6 +6238,26 @@ function renderBoardList() {
     winterStatus: otherSeasonListStatus,
     winterLinkBase: getWorkspaceBoardUrl("hanjung").href,
   };
+}
+
+const summerListRowSources = new WeakMap();
+
+function getCurrentSummerListRow(board, today, weatherChecking) {
+  const row = renderedWorkspaceRows.get(`seojung:${board.shareCode}`);
+  const cached = summerListRowSources.get(board);
+  // The open editor can change a photo in place before it finishes saving.
+  if (board.shareCode !== state.shareCode && cached && cached.row === row &&
+      cached.entries === board.entries && cached.settings === board.settings && cached.date === board.pourDate &&
+      cached.part === board.pourPart && cached.project === board.projectName &&
+      cached.today === today && cached.admin === isAdminMode && cached.weather === weatherDailyByDate &&
+      cached.weatherChecking === weatherChecking && cached.availability === photoAvailabilityRevision) return row;
+  const updated = getSummerBoardListRow(board);
+  if (board.shareCode !== state.shareCode) summerListRowSources.set(board, {
+    row: updated, entries: board.entries, settings: board.settings, date: board.pourDate, part: board.pourPart,
+    project: board.projectName, today, admin: isAdminMode, weather: weatherDailyByDate,
+    weatherChecking, availability: photoAvailabilityRevision,
+  });
+  return updated;
 }
 
 function getSummerBoardListViewKey(today = getSeoulTodayDateKey()) {
@@ -6360,6 +6379,7 @@ function getSummerBoardListRow(board, { curingRecords = getBoardCuringRecords(bo
     showWeatherStatus: isAdminMode,
   });
   row.curingRecords = curingRecords;
+  summerListRowSources.delete(board);
   return row;
 }
 
@@ -7601,8 +7621,28 @@ function getVisibleBoardList(boards = boardList, weatherMismatches) {
 
 function getBoardSearchFilteredList(sourceBoards = boardList) {
   const query = createBoardSearch(boardSearchQuery);
-  return query.text ? sourceBoards.filter(board => matchesBoardSearch(query, board.pourDate,
-    board.searchText || normalizeSearchText(board.pourPart), normalizeSearchText(board.projectName))) : sourceBoards;
+  if (!query.text) return sourceBoards;
+  const projectNames = new Map();
+  return sourceBoards.filter(board => matchesSummerBoardSearch(board, query, projectNames));
+}
+
+function matchesSummerBoardSearch(board, query, projectNames) {
+  if (!projectNames.has(board.projectName)) projectNames.set(board.projectName, normalizeSearchText(board.projectName));
+  return matchesBoardSearch(query, board.pourDate, board.searchText || normalizeSearchText(board.pourPart), projectNames.get(board.projectName));
+}
+
+function searchKeepsVisibleBoards(view, value) {
+  if (!view || !hasCurrentSummerBoardListWeather(view) || view.photoAvailabilityRevision !== photoAvailabilityRevision ||
+      view.winterStatus !== otherSeasonListStatus || activePhotoMutationCount || boardSettingsSaveCount) return false;
+  const before = createBoardSearch(boardSearchQuery);
+  const after = createBoardSearch(value);
+  // Adding text can only remove results. Date queries also match parsed date components.
+  if (!after.text || before.date || after.date || !after.text.includes(before.text)) return false;
+  if (!before.text && !elements.boardList.querySelector(".board-list-item")) return false;
+  const projectNames = new Map();
+  if (!view.visible.every(board => matchesSummerBoardSearch(board, after, projectNames))) return false;
+  return workspaceFolder.season === "seojung" || weatherMismatchFilterActive ||
+    otherSeasonBoards.every(board => !matchesOtherSeasonBoardSearch(board, before) || matchesOtherSeasonBoardSearch(board, after));
 }
 
 function getEmptyBoardListText() {
@@ -7664,7 +7704,13 @@ function handleBoardSearchInput() {
   if (applyAdminCode(value)) return;
   if (value === boardSearchQuery) return;
 
+  const view = getCurrentSummerBoardListView();
+  const sameResults = searchKeepsVisibleBoards(view, value);
   boardSearchQuery = value;
+  if (sameResults) {
+    view.viewKey = getSummerBoardListViewKey();
+    return;
+  }
   scheduleBoardListRender();
 }
 
@@ -14090,7 +14136,10 @@ if (document.documentElement.dataset.season === "hanjung") {
       return { chunks, byteLength };
     }
 
-    function databaseForecastReader(targetDate, area) {
+    const verifiedForecastRecords = new Map();
+    let verifiedForecastRecordBytes = 0;
+
+    function databaseForecastReader(targetDate, area, localRecords) {
       const areaCode = forecastArchiveAreaCodes.get(area);
       if (!areaCode || !evidenceDatabase?.supabaseUrl || !evidenceDatabase.supabaseAnonKey) return null;
       const url = new URL("/rest/v1/hanjung_weather_evidence", evidenceDatabase.supabaseUrl);
@@ -14117,18 +14166,41 @@ if (document.documentElement.dataset.season === "hanjung") {
         if (!meta) return null;
         if (!/^[a-f0-9]{64}$/.test(meta.sha256) || !Number.isSafeInteger(meta.bytes) ||
             meta.bytes < 2 || meta.bytes > 20 * 1024 * 1024) throw new Error("공유 기상증빙 크기를 확인해 주세요.");
-        const query = new URL(url);
-        query.searchParams.set("slot", "eq." + slot);
-        query.searchParams.set("sha256", "eq." + meta.sha256);
-        query.searchParams.set("select", "record_json");
-        const records = await rows(query, meta.bytes * 2 + 256);
-        const json = records.length === 1 && records[0].record_json;
-        if (typeof json !== "string") throw new Error("공유 기상증빙이 갱신되었습니다.");
-        const bytes = new TextEncoder().encode(json);
-        if (bytes.length !== meta.bytes || await digestHex(bytes) !== meta.sha256) {
-          throw new Error("공유 기상증빙 원본 해시를 확인해 주세요.");
+        // The freshly fetched inventory is authoritative, including removals and replacements.
+        const cacheKey = JSON.stringify([url.href, slot, meta.sha256, meta.bytes]);
+        const cached = verifiedForecastRecords.get(cacheKey);
+        if (cached) {
+          verifiedForecastRecords.delete(cacheKey);
+          verifiedForecastRecords.set(cacheKey, cached);
+          return cached.record;
         }
-        return JSON.parse(json);
+        const matchesInventory = async json => {
+          if (json.length > meta.bytes) return false;
+          const bytes = new TextEncoder().encode(json);
+          return bytes.length === meta.bytes && await digestHex(bytes) === meta.sha256;
+        };
+        let json = localRecords?.has(slot) ? JSON.stringify(localRecords.get(slot)) : null;
+        if (json == null || !await matchesInventory(json)) {
+          const query = new URL(url);
+          query.searchParams.set("slot", "eq." + slot);
+          query.searchParams.set("sha256", "eq." + meta.sha256);
+          query.searchParams.set("select", "record_json");
+          const records = await rows(query, meta.bytes * 2 + 256);
+          json = records.length === 1 && records[0].record_json;
+          if (typeof json !== "string") throw new Error("공유 기상증빙이 갱신되었습니다.");
+          if (!await matchesInventory(json)) throw new Error("공유 기상증빙 원본 해시를 확인해 주세요.");
+        }
+        const record = JSON.parse(json);
+        if (!verifiedForecastRecords.has(cacheKey)) {
+          verifiedForecastRecords.set(cacheKey, { record, bytes: meta.bytes });
+          verifiedForecastRecordBytes += meta.bytes;
+          while (verifiedForecastRecordBytes > 16 * 1024 * 1024 || verifiedForecastRecords.size > 24) {
+            const oldestKey = verifiedForecastRecords.keys().next().value;
+            verifiedForecastRecordBytes -= verifiedForecastRecords.get(oldestKey).bytes;
+            verifiedForecastRecords.delete(oldestKey);
+          }
+        }
+        return record;
       };
     }
 
@@ -14541,19 +14613,24 @@ if (document.documentElement.dataset.season === "hanjung") {
       return forecast?.intervalHours === 1 && forecast.days.length === 2 && forecast.targetMidnightC !== undefined;
     }
 
-    async function loadForecastEvidence(area, targetDate, localOnly = false) {
+    async function loadForecastEvidence(area, targetDate, localOnly = false, readLocal = loadLocalForecastRecord) {
       const areaKey = forecastAreaArchiveKey(area);
-      const databaseRead = !localOnly && evidenceDatabase && databaseForecastReader(targetDate, area);
+      const localRecords = !localOnly && evidenceDatabase && localForecastEvidence ? new Map() : null;
+      const databaseRead = !localOnly && evidenceDatabase && databaseForecastReader(targetDate, area, localRecords);
       let localFallback = null;
-      if (databaseRead && localForecastEvidence) {
-        localFallback = await loadForecastEvidence(area, targetDate, true);
+      if (databaseRead && localRecords) {
+        localFallback = await loadForecastEvidence(area, targetDate, true, async (date, key, slot) => {
+          const record = await readLocal(date, key, slot);
+          if (record != null) localRecords.set(slot, record);
+          return record;
+        });
         if (hasOriginalForecastPair(localFallback)) return localFallback;
       }
       const readers = [];
       if (!localOnly && forecastEvidenceArchiveUrl) readers.push(loadSharedForecastRecord);
       if (databaseRead) readers.push(databaseRead);
-      const extraRead = databaseRead || (localForecastEvidence && loadLocalForecastRecord);
-      if (localForecastEvidence && !databaseRead) readers.push(loadLocalForecastRecord);
+      const extraRead = databaseRead || (localForecastEvidence && readLocal);
+      if (localForecastEvidence && !databaseRead) readers.push(readLocal);
       if (!readers.length) return { images: [], error: "공개 기상증빙 보관소가 아직 연결되지 않았습니다." };
       let unavailable = false;
       let invalid = false;
@@ -14608,7 +14685,8 @@ if (document.documentElement.dataset.season === "hanjung") {
               singleImage ??= images;
               continue;
             }
-            const preferred = slot === "pm13" && (!forecastEvidenceArchiveUrl || read === loadSharedForecastRecord);
+            const preferred = slot === "pm13" && read !== databaseRead &&
+              (!forecastEvidenceArchiveUrl || read === loadSharedForecastRecord);
             if (images.some(image => image.section === "hourly48")) {
               if (!scheduled.has(slot)) {
                 const sources = await temperatureSources(record, images);
@@ -15662,13 +15740,17 @@ if (document.documentElement.dataset.season === "hanjung") {
       return btoa(binary);
     }
 
-    async function uploadAsset(board, blob, kind) {
+    async function uploadAsset(board, blob, kind, previousAsset) {
+      const scope = accountScope();
       const bytes = new Uint8Array(await readBlobAsArrayBuffer(blob));
       const hash = await digestHex(bytes);
       const mixed = await digestHex(new TextEncoder().encode(board.id + ":" + kind + ":" + hash));
       const id = mixed.slice(0, 8) + "-" + mixed.slice(8, 12) + "-4" + mixed.slice(13, 16) +
         "-8" + mixed.slice(17, 20) + "-" + mixed.slice(20, 32);
       const asset = { id, path: ["room", safeSegment(board.id), id].join("/"), sha256: hash };
+      // The already committed revision and the final save both require a complete
+      // asset in this room. Reuse it only after hashing the current local bytes.
+      if (previousAsset?.id === id && previousAsset.path === asset.path && previousAsset.sha256 === hash) return asset;
       const [found] = await winterRoomRpc(cloud, "asset_info", { p_id: id });
       if (found) {
         if (found.board_id !== board.id || found.sha256 !== hash || Number(found.byte_size) !== bytes.length) {
@@ -15679,15 +15761,38 @@ if (document.documentElement.dataset.season === "hanjung") {
       const metadata = { p_id: id, p_board: board.id, p_sha256: hash,
         p_mime: blob.type || "image/jpeg", p_size: bytes.length };
       let complete = false;
-      for (let start = 0; start < bytes.length; start += roomChunkBytes) {
-        complete = await winterRoomRpc(cloud, "put_chunk", { ...metadata, p_index: start / roomChunkBytes,
+      const transferred = await runRoomTransfers(Math.ceil(bytes.length / roomChunkBytes), 3, () => scope === accountScope(), async index => {
+        const start = index * roomChunkBytes;
+        const confirmed = await winterRoomRpc(cloud, "put_chunk", { ...metadata, p_index: index,
           p_data: encodeRoomChunk(bytes.subarray(start, start + roomChunkBytes)) });
-      }
-      if (complete !== true) throw new Error("공유 사진의 원본 저장이 완료되지 않았습니다.");
+        if (confirmed === true) complete = true;
+      });
+      if (!transferred || !complete) throw new Error("공유 사진의 원본 저장이 완료되지 않았습니다.");
       return asset;
     }
 
-    async function loadAsset(boardId, asset, cached) {
+    // Selected field photos share a single budget of eight reads. Drain outstanding
+    // reads on error or navigation before the next board starts its transfer.
+    const roomReadLimit = 8;
+    async function runRoomTransfers(count, limit, active, transfer) {
+      let next = 0, failure = null;
+      const keepReading = () => !failure && active();
+      async function worker(slot) {
+        while (next < count && keepReading()) {
+          const index = next++;
+          try {
+            await transfer(index, slot, keepReading);
+          } catch (error) {
+            if (!failure) failure = error;
+          }
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(count, limit) }, (_, slot) => worker(slot)));
+      if (failure) throw failure;
+      return active();
+    }
+
+    async function loadAsset(boardId, asset, cached, limit, active) {
       const id = safeSegment(asset?.id);
       if (asset.path !== ["room", safeSegment(boardId), id].join("/")) {
         throw sharedBoardConflict("공유 첨부자료 경로가 대지와 일치하지 않습니다.");
@@ -15703,16 +15808,19 @@ if (document.documentElement.dataset.season === "hanjung") {
           return blob;
         }
       }
+      if (!active()) return null;
       const [info] = await winterRoomRpc(cloud, "asset_info", { p_id: id });
       const size = Number(info?.byte_size);
       if (info?.board_id !== boardId || info.sha256 !== asset.sha256 || !Number.isSafeInteger(size) ||
           size <= 0 || size > 30 * 1024 * 1024) throw new Error("공유 첨부자료의 원본 정보를 확인할 수 없습니다.");
       const bytes = new Uint8Array(size);
-      for (let start = 0; start < size; start += roomChunkBytes) {
-        const chunk = decodeBase64Bytes(await winterRoomRpc(cloud, "get_chunk", { p_id: id, p_index: start / roomChunkBytes }));
+      const complete = await runRoomTransfers(Math.ceil(size / roomChunkBytes), limit, active, async index => {
+        const start = index * roomChunkBytes;
+        const chunk = decodeBase64Bytes(await winterRoomRpc(cloud, "get_chunk", { p_id: id, p_index: index }));
         if (chunk.length !== Math.min(roomChunkBytes, size - start)) throw new Error("공유 첨부자료의 일부가 누락됐습니다.");
         bytes.set(chunk, start);
-      }
+      });
+      if (!complete) return null;
       if (await digestHex(bytes) !== asset.sha256) throw new Error("공유 첨부자료의 원본이 일치하지 않습니다.");
       const blob = new Blob([bytes], { type: info.media_type });
       verifiedRoomBlobs.set(blob, asset.sha256);
@@ -15771,8 +15879,9 @@ if (document.documentElement.dataset.season === "hanjung") {
         const reuseAttachments = pending.titleOnly && remote?.payload?.board?.id === id;
         const photos = reuseAttachments ? remote.payload.board.photos : [];
         if (!reuseAttachments) {
+          const previousPhotos = new Map((remote?.payload?.board?.photos || []).map(photo => [photo.id, photo.asset]));
           for (const { blob, ...photo } of copy.photos) {
-            photos.push(blob ? { ...photo, asset: await uploadAsset(copy, blob, "photo") } : photo);
+            photos.push(blob ? { ...photo, asset: await uploadAsset(copy, blob, "photo", previousPhotos.get(photo.id)) } : photo);
           }
         }
         let capture = reuseAttachments ? remote.payload.capture : undefined;
@@ -15780,8 +15889,9 @@ if (document.documentElement.dataset.season === "hanjung") {
         if (copy.lock && !reuseAttachments) {
           if (!locked?.blob) throw new Error("보관된 기상청 캡처를 확인할 수 없습니다.");
           const { blob, detailBlob, asset, detailAsset, cloudScope, ...metadata } = locked;
-          capture = { ...metadata, asset: await uploadAsset(copy, blob, "screenshot") };
-          if (detailBlob) capture.detailAsset = await uploadAsset(copy, detailBlob, "screenshot");
+          const previous = remote?.payload?.capture;
+          capture = { ...metadata, asset: await uploadAsset(copy, blob, "screenshot", previous?.asset) };
+          if (detailBlob) capture.detailAsset = await uploadAsset(copy, detailBlob, "screenshot", previous?.detailAsset);
         }
         const { pendingCapture, cloudLink, cloudPending, cloudAttempt, revision, cloudScope, ...metadata } = copy;
         if (author !== accountScope()) return false;
@@ -15923,10 +16033,14 @@ if (document.documentElement.dataset.season === "hanjung") {
       let recoveryError = "";
       backgroundCloudTransfer = background || typeof onSelectedReady === "function";
       startupCloudRefresh = typeof onSelectedReady === "function";
+      const linkedId = winterBoardParameter();
+      const openLinkFirst = startupCloudRefresh && !sharedWinterCatalogReady && !state.boards.has(linkedId) &&
+        /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(linkedId || "");
       state.busy.add("cloud");
       try {
-        const selected = winterBoardParameter();
-        const ids = recovery ? (recovery.id === state.active && recovery.scope === author ? [recovery.id] : []) : await readChangedCloudBoards();
+        const selected = linkedId;
+        const ids = recovery ? (recovery.id === state.active && recovery.scope === author ? [recovery.id] : []) :
+          openLinkFirst ? [linkedId] : await readChangedCloudBoards();
         const imported = new Set();
         let displayedDuringRefresh = null;
         for (const id of ids) {
@@ -15963,19 +16077,27 @@ if (document.documentElement.dataset.season === "hanjung") {
             delete board.cloudAttempt;
             delete board.pendingCapture;
             const localPhotos = new Map(local?.photos.map(photo => [photo.id, photo]));
-            for (const photo of board.photos) {
-              if (!stillSelected()) break;
-              if (photo.asset) photo.blob = await loadAsset(board.id, photo.asset, localPhotos.get(photo.id));
-            }
-            if (!stillSelected()) continue;
+            const attachments = board.photos.filter(photo => photo.asset).map(photo => ({
+              target: photo, key: "blob", asset: photo.asset, cached: localPhotos.get(photo.id),
+            }));
             const item = payload.capture;
             const cached = item && state.captures.get(item.id);
             const previousCapture = accessible(cached) ? cached : null;
-            const capture = item?.asset ? { ...item, blob: await loadAsset(board.id, item.asset, previousCapture), cloudScope: author } : null;
+            const capture = item?.asset ? { ...item, cloudScope: author } : null;
+            if (capture) attachments.push({ target: capture, key: "blob", asset: item.asset, cached: previousCapture });
             if (capture && item.detailAsset) {
-              capture.detailBlob = await loadAsset(board.id, item.detailAsset,
-                previousCapture && { asset: previousCapture.detailAsset, blob: previousCapture.detailBlob });
+              attachments.push({ target: capture, key: "detailBlob", asset: item.detailAsset,
+                cached: previousCapture && { asset: previousCapture.detailAsset, blob: previousCapture.detailBlob } });
             }
+            // Limit large per-file buffers on phones, including the weather evidence.
+            const files = Math.min(3, attachments.length);
+            const active = () => stillSelected() && accountScope() === author;
+            const complete = await runRoomTransfers(attachments.length, files, active, async (index, slot, keepReading) => {
+              const { target, key, asset, cached } = attachments[index];
+              const limit = Math.floor(roomReadLimit / files) + Number(slot < roomReadLimit % files);
+              target[key] = await loadAsset(board.id, asset, cached, limit, keepReading);
+            });
+            if (!complete) continue;
             if (accountScope() !== author) break;
             const saved = await queue(async () => {
               if (accountScope() !== author || !canImport()) return false;
@@ -16064,6 +16186,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         state.busy.delete("cloud");
         backgroundCloudTransfer = false;
         startupCloudRefresh = false;
+        if (openLinkFirst) cloudRefreshDue = true;
         scheduleStoredWinterBoardRefresh();
         scheduleCloudWork();
       }
