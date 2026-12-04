@@ -48,20 +48,21 @@ EXERCISE = r"""
     e.blur();
   };
   const savedKey = 'qa-reopen';
+  const readyMs = () => Math.round(performance.now());
   try {
     await mark('browser', {ua:navigator.userAgent, viewport:viewport(), mode:new URLSearchParams(location.search).get('mode')});
     if (new URLSearchParams(location.search).get('mode') === 'seojung') {
       await wait('summer five day screen', () => document.documentElement.dataset.season === 'seojung' &&
         $('.layout') && !$('.layout').inert && document.querySelectorAll('#dayGrid [data-day-card]').length === 5);
       const v = viewport(); check(v.doc <= v.width + 1, 'Summer horizontal overflow');
-      await mark('passed', {summerDays:5, viewport:v}); return;
+      await mark('passed', {summerDays:5, viewport:v, readyMs:readyMs()}); return;
     }
     await wait('winter three day screen', () => {__READY__});
     const v = viewport();
     check(v.width > 0 && v.doc <= v.width + 1, 'Winter horizontal overflow');
     const restored = JSON.parse(sessionStorage.getItem(savedKey));
     if (!restored) {
-      await mark('winter_ready', {winterDays:3, viewport:v});
+      await mark('winter_ready', {winterDays:3, viewport:v, readyMs:readyMs()});
       await click('#newBoardButton');
       const board = await wait('new board', () => new URLSearchParams(location.search).get('winterBoard'));
       await title('QA native');
