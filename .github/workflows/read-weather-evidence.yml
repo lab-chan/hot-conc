@@ -59,6 +59,7 @@ jobs:
                 window.forecastQA = [];
                 const text=CanvasRenderingContext2D.prototype.fillText;
                 CanvasRenderingContext2D.prototype.fillText=function(label,x,y,...rest){
+                  if(/조회일/.test(label) && /2026[.]12[.]04 13:20/.test(label)) window.forecastQA.push(['scheduledIssue',y]);
                   if(/7일 예보/.test(label)) window.forecastQA.push(['week',y]);
                   else if(/18시/.test(label) && /3시간/.test(label) && !/가정/.test(label)) window.forecastQA.push(['chart',y]);
                   return text.call(this,label,x,y,...rest);
@@ -105,9 +106,9 @@ jobs:
               const source=candidates.find(x=>x.pair===pair);
               const pages=doc.getPages();
               const a4=pages.length===3 && pages.every(p=>Math.abs(p.getSize().width-595.28)<1 && Math.abs(p.getSize().height-841.89)<1);
-              if(date==='2026-12-05' && (source?.slot!=='pm13-three-hour' || source.issuedAt!=='2026-12-04T04:20:00.000Z'))throw new Error('latest scheduled evidence');
-              if(!source || attachments.length!==2 || !a4 || facts.attemptedFieldWrite)throw new Error('PDF validation');
-              console.log('LIVE_EVIDENCE',JSON.stringify({date,areaCode:cs,bytesMatch:true,weeklyAndThrough18:true,a4Order,publicStatus:facts.readStatus,pdfPages:pages.length,a4,matchingPngs:attachments.length,slot:source.slot,issuedAt:source.issuedAt}));
+              const latestShown = date!=='2026-12-05' || (source?.slot==='pm13-three-hour' && source.issuedAt==='2026-12-04T04:20:00.000Z' && draws.some(x=>x[0]==='scheduledIssue') && /13:20/.test(doc.getSubject()||''));
+              if(!latestShown || !source || attachments.length!==2 || !a4 || facts.attemptedFieldWrite)throw new Error('PDF validation');
+              console.log('LIVE_EVIDENCE',JSON.stringify({date,areaCode:cs,bytesMatch:true,weeklyAndThrough18:true,a4Order,publicStatus:facts.readStatus,pdfPages:pages.length,a4,matchingPngs:attachments.length,scheduledIssueInPrint:latestShown,slot:source.slot,issuedAt:source.issuedAt}));
             }finally{await ctx.close();}
           }
           (async()=>{
