@@ -198,8 +198,9 @@ jobs:
               ][n][j];
               const avg=metric('예상 일평균기온'), low=metric(n===0?'확인 구간 최저':'타설 완료 후 24시간 최저'), decision=metric('한중 기온 판정');
               const lookup=texts.find(v=>v.includes('조회일'))||'';
-              const limited=n!==0 || (texts.some(t=>t.includes('익일 15시'))&&texts.some(t=>t.includes('익일 18시 예보 미확보')));
-              const issued=n!==0&&n!==1&&n!==3 || lookup.includes(n===0?'2026.12.01 17:30':n===1?'2026.12.02 05:50':'2026.12.04 13:20');
+              const limited=n!==0 || (texts.filter(t=>t==='(타설일 18시~익일 15시)').length===1
+                && texts.includes('12.03 15시까지') && !texts.some(t=>t.includes('익일 18시 예보 미확보')));
+              const issued=lookup.includes(['2026.12.01 17:30','2026.12.02 05:50','2026.12.03 07:20','2026.12.04 13:20'][n]);
               const boundary=texts.some(t=>t.includes('0℃ 경계값')&&t.includes('시방서 적용 여부 현장 확인'));
               console.log('RELEASE_FIELD',JSON.stringify({date,areaCode:cs,average:avg,minimum:low,decision,partialThrough15:n===0&&limited,zeroBoundary:boundary,lookup,pdfRasterMatch:true,frameWidthMm:177.25,topMm:35,gapToWeeklyMm:20,gapToHourlyMm:15,bottomMm:20,hourlyFillsFrame:true}));
               if(avg!==expected[0]+' ℃' || low!==expected[1]+' ℃' || decision!==expected[2] || !limited || !issued || boundary!==(n===1&&j===1)) throw Error('field metrics');
