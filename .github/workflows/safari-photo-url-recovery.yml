@@ -1,0 +1,87 @@
+name: Verify visible winter photos and temporary URL recovery in Safari
+on:
+  push:
+    branches: [qa/safari-photo-url-recovery]
+permissions:
+  contents: read
+jobs:
+  safari:
+    runs-on: macos-26
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare regular Safari and isolated immutable app releases
+        run: |
+          set -euo pipefail
+          v=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' /Applications/Safari.app/Contents/Info.plist)
+          echo "Safari $v"
+          [[ "$v" == 27.2 || "$v" == 27.2.* ]]
+          target=$(cat qa-safari-target.txt)
+          [[ "$target" =~ ^[0-9a-f]{40}$ ]]
+          echo "RELEASE=$target" >> "$GITHUB_ENV"
+          python3 -m venv "$RUNNER_TEMP/selenium"
+          "$RUNNER_TEMP/selenium/bin/pip" --disable-pip-version-check install 'selenium==4.38.0' 'pypdf[image]>=5,<7'
+          mkdir -p "$RUNNER_TEMP/records"
+          for ref in "$target" 2b3f71c01a4c30296dc6c2fb1745b7b9da88b2e0; do
+            git fetch -q --no-tags --depth=1 origin "$ref"
+            test "$(git rev-parse FETCH_HEAD)" = "$ref"
+            mkdir -p "$RUNNER_TEMP/$ref"
+            git archive "$ref" -- index.html app.js styles.css assets standards | tar -x -C "$RUNNER_TEMP/$ref"
+            test "$(git hash-object "$RUNNER_TEMP/$ref/app.js")" = "$(git rev-parse "$ref:app.js")"
+            test "$(git hash-object "$RUNNER_TEMP/$ref/index.html")" = "$(git rev-parse "$ref:index.html")"
+            echo 'window.CONCRETE_PHOTO_CONFIG = {}; window.HANJUNG_CONFIG = {};' > "$RUNNER_TEMP/$ref/config.js"
+          done
+      - name: Check the normal visible editor and PDF
+        run: |
+          "$RUNNER_TEMP/selenium/bin/python" qa/mobile_simulator_check.py --platform macos-safari --port 33041 --url-fault none --root "$RUNNER_TEMP/$RELEASE" --output "$RUNNER_TEMP/records/normal-a.json"
+      - name: Invalidate the first real photo URL and check automatic recovery
+        if: always()
+        run: |
+          "$RUNNER_TEMP/selenium/bin/python" qa/mobile_simulator_check.py --platform macos-safari --port 33042 --url-fault once --root "$RUNNER_TEMP/$RELEASE" --output "$RUNNER_TEMP/records/once.json"
+      - name: Invalidate each URL for the same Blob and check the terminal failure
+        if: always()
+        run: |
+          "$RUNNER_TEMP/selenium/bin/python" qa/mobile_simulator_check.py --platform macos-safari --port 33043 --url-fault always --root "$RUNNER_TEMP/$RELEASE" --output "$RUNNER_TEMP/records/always.json"
+      - name: Repeat the normal editor in a fresh origin
+        if: always()
+        run: |
+          "$RUNNER_TEMP/selenium/bin/python" qa/mobile_simulator_check.py --platform macos-safari --port 33044 --url-fault none --root "$RUNNER_TEMP/$RELEASE" --output "$RUNNER_TEMP/records/normal-b.json"
+      - name: Confirm the same injected error on the prior public r22
+        if: always()
+        run: |
+          set +e
+          "$RUNNER_TEMP/selenium/bin/python" qa/mobile_simulator_check.py --platform macos-safari --port 33045 --url-fault once --root "$RUNNER_TEMP/2b3f71c01a4c30296dc6c2fb1745b7b9da88b2e0" --output "$RUNNER_TEMP/records/r22.json"
+          status=$?
+          set -e
+          test "$status" -eq 1
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          record=json.loads((Path(os.environ['RUNNER_TEMP'])/'records'/'r22.json').read_text())
+          failed=next(s for s in record['stages'] if s['step']=='failed')
+          guard=failed['guard']
+          assert 'automatic day-1' in failed['message'] and guard['injected']==[1] and guard['count']==1
+          assert any(x['serial']==1 and x['day1'] for x in guard['assigned']),guard
+          print('R22_CONTROL failed as expected after one invalidated day-1 JPEG URL')
+          PY
+      - name: Compare stored originals and rasterized PDF page bytes
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          folder=Path(os.environ['RUNNER_TEMP'])/'records'
+          checks=[json.loads((folder/(k+'.json')).read_text()) for k in ('normal-a','once','normal-b')]
+          stage=lambda x,k:next(t for t in x['stages'] if t['step']==k)
+          assert all(c['status']=='passed' and stage(c,'reopened')['photoIdsAndBytes'] for c in checks)
+          assert len({tuple(stage(c,'pdf')['imageHashes']) for c in checks})==1,'PDF page image bytes differ'
+          assert len({tuple(stage(c,'reopened')['hashes']) for c in checks})==1,'Stored JPEG bytes differ'
+          print('SAFARI_PDF', json.dumps({'pageImageHashes':stage(checks[1],'pdf')['imageHashes'],'fileHashes':[stage(c,'pdf')['sha256'] for c in checks],'originalJpegs':stage(checks[1],'reopened')['hashes']}))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: safari-photo-recovery-records
+          path: ${{ runner.temp }}/records
