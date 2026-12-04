@@ -111,6 +111,7 @@ const PRINT_PREVIEW_JPEG_QUALITY = 0.86;
 const PRINT_PREVIEW_EDIT_DELAY_MS = 180;
 let printMmScale = PRINT_MM_SCALE_EXPORT;
 let printTextMeasureContext = null;
+let exportCanvasReadHint;
 const PRINT_PAGE_WIDTH_MM = 210;
 const PRINT_PAGE_HEIGHT_MM = 297;
 const PRINT_TABLE_WIDTH_MM = 152.02;
@@ -6757,20 +6758,28 @@ async function encodeWinterStoredRecord(store, record) {
   return copy;
 }
 
+function restoreWinterStoredBlob(stored) {
+  return typeof stored.name === "string" && typeof File === "function"
+    ? new File([stored.bytes], stored.name, { type: stored.type, lastModified: stored.lastModified })
+    : new Blob([stored.bytes], { type: stored.type });
+}
+
 function restoreWinterStoredRecord(store, record) {
-  if (record?.storageBlobFormat !== winterStoredBlobFormat || (store !== "boards" && store !== "captures")) return record;
-  const restored = mapWinterAttachmentRows(store, record, row => {
+  if (record?.storageBlobFormat !== winterStoredBlobFormat) return record;
+  const restoreRow = row => {
     for (const key of ["blob", "detailBlob"]) {
       const stored = row?.[key];
-      if (!isStoredWinterBlob(stored)) continue;
-      row[key] = typeof stored.name === "string" && typeof File === "function"
-        ? new File([stored.bytes], stored.name, { type: stored.type, lastModified: stored.lastModified })
-        : new Blob([stored.bytes], { type: stored.type });
+      if (isStoredWinterBlob(stored)) row[key] = restoreWinterStoredBlob(stored);
     }
-    return row;
-  });
-  delete restored.storageBlobFormat;
-  return restored;
+  };
+  // Keep record identity for edits and cloud imports that may already refer to it.
+  if (store === "boards") {
+    if (Array.isArray(record.photos)) record.photos.forEach(restoreRow);
+    if (record.pendingCapture) restoreRow(record.pendingCapture);
+  } else if (store === "captures") restoreRow(record);
+  else return record;
+  delete record.storageBlobFormat;
+  return record;
 }
 
 const winterBoardChangeKey = "hanjung-field-boards:committed-change";
@@ -8563,7 +8572,7 @@ function updateWorkspacePreviewPourDate(area) {
           const canvas = document.createElement("canvas");
           canvas.width = Math.round(printMm(PRINT_PAGE_WIDTH_MM));
           canvas.height = Math.ceil(printMm(5)) + 1;
-          const ctx = canvas.getContext("2d");
+          const ctx = getExportCanvasContext(canvas);
           ctx.fillStyle = "#fff";
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.translate(0, -top);
@@ -9035,6 +9044,7 @@ async function canvasToJpegDataUrl(canvas, quality) {
     try {
       dataUrl = await blobToDataUrl(await canvasToJpegBlob(canvas, quality));
     } catch (error) {
+      if (canvasReadDenied(error)) throw error;
       // 일부 모바일 브라우저에서 toBlob이 null을 주는 경우가 있어 동기 방식으로 한 번 더 시도합니다.
       console.warn("toBlob JPEG 변환 실패. toDataURL로 대체합니다.", error);
       dataUrl = canvas.toDataURL("image/jpeg", quality);
@@ -9078,7 +9088,7 @@ function drawPrintPage(
     canvas.width = Math.round(printMm(PRINT_PAGE_WIDTH_MM));
     canvas.height = Math.round(printMm(PRINT_PAGE_HEIGHT_MM));
 
-    const ctx = canvas.getContext("2d");
+    const ctx = getExportCanvasContext(canvas);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
 
@@ -9373,7 +9383,7 @@ function drawPrintMainTextCanvas(ctx, text, x, y, width, height) {
 
 function getPrintTextMeasureContext(fontPt, fontFamily = '"Batang", "HCR Batang", serif') {
   if (!printTextMeasureContext) {
-    printTextMeasureContext = document.createElement("canvas").getContext("2d");
+    printTextMeasureContext = getExportCanvasContext(document.createElement("canvas"));
   }
   printTextMeasureContext.font = `${printPtAtScale(fontPt, PRINT_MM_SCALE_EXPORT)}px ${fontFamily}`;
   printTextMeasureContext.textAlign = "left";
@@ -10548,14 +10558,103 @@ function loadPhotoImage(blob) {
   });
 }
 
+async function drawResizedPhoto(context, image, file, ratio) {
+  const canvas = context.canvas;
+  const jpeg = file.type === "image/jpeg" || (!file.type && /\.jpe?g$/i.test(file.name || ""));
+  if (ratio <= 0.5 && jpeg && !isHeicFile(file) && typeof ImageDecoder === "function") {
+    let decoder;
+    let frame;
+    try {
+      // JPEG decoders round to supported sizes. Leave room for a final downsample.
+      decoder = new ImageDecoder({
+        data: file.stream(), type: "image/jpeg",
+        desiredWidth: Math.ceil(canvas.width * 1.5), desiredHeight: Math.ceil(canvas.height * 1.5),
+      });
+      frame = (await decoder.decode()).image;
+      if (frame.displayWidth >= canvas.width && frame.displayHeight >= canvas.height &&
+          Math.abs(frame.displayHeight - frame.displayWidth * image.naturalHeight / image.naturalWidth) <= 2) {
+        context.drawImage(frame, 0, 0, canvas.width, canvas.height);
+        return;
+      }
+    } catch { /* Fall back when the decoder or the canvas cannot use this frame. */ }
+    finally {
+      frame?.close();
+      decoder?.close();
+    }
+  }
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+}
+
 async function resizePhotoToJpeg(file, maxWidth = IMAGE_MAX_WIDTH, maxHeight = IMAGE_MAX_HEIGHT) {
   const image = await loadAttachedPhotoImage(file, IMAGE_QUALITY);
   const ratio = Math.min(1, maxWidth / image.naturalWidth, maxHeight / image.naturalHeight);
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio));
   canvas.height = Math.max(1, Math.round(image.naturalHeight * ratio));
-  canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
-  return canvasToJpegBlob(canvas, IMAGE_QUALITY);
+  await drawResizedPhoto(getExportCanvasContext(canvas), image, file, ratio);
+  return encodePhotoJpeg(canvas, IMAGE_QUALITY);
+}
+
+function decodeBase64Bytes(base64) {
+  if (typeof Uint8Array.fromBase64 === "function") return Uint8Array.fromBase64(base64);
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < bytes.length; index++) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+function canvasReadDenied(error) {
+  return ["SecurityError", "NotAllowedError", "PermissionDeniedError"].includes(error?.name) ||
+    /permission denied|access denied|not permitted|not allowed|blocked by (?:a )?(?:permission|security|privacy)/i.test(error?.message || "");
+}
+
+function probeExportCanvas(readFrequently) {
+  try {
+    const sample = document.createElement("canvas");
+    sample.width = sample.height = 4;
+    const ctx = readFrequently ? sample.getContext("2d", { willReadFrequently: true }) : sample.getContext("2d");
+    if (!ctx) return "unavailable";
+    ctx.fillStyle = "#f40008";
+    ctx.fillRect(0, 0, 4, 4);
+    const pixel = ctx.getImageData(1, 1, 1, 1).data;
+    return pixel[0] === 244 && pixel[1] === 0 && pixel[2] === 8 && pixel[3] === 255 ? "ready" : "unverified";
+  } catch (error) {
+    return error?.name === "InvalidStateError" && !canvasReadDenied(error) ? "unavailable" : "unverified";
+  }
+}
+
+function getExportCanvasContext(canvas, options) {
+  if (exportCanvasReadHint === undefined) {
+    // Some Safari renderers cannot read back their default bitmap. Confirm the alternative on a clean canvas.
+    exportCanvasReadHint = probeExportCanvas(false) === "unavailable" && probeExportCanvas(true) === "ready";
+  }
+  const ctx = canvas.getContext("2d", exportCanvasReadHint ? { ...options, willReadFrequently: true } : options);
+  if (!ctx) throw new Error("이 브라우저에서 사진대지를 그릴 수 없습니다. 다른 브라우저에서 다시 시도해 주세요.");
+  return ctx;
+}
+
+async function encodePhotoJpeg(canvas, quality) {
+  try {
+    const blob = await canvasToJpegBlob(canvas, quality);
+    if (blob.type === "image/jpeg" && blob.size > 0) return blob;
+  } catch (error) {
+    if (canvasReadDenied(error)) throw new Error("브라우저가 사진 변환을 허용하지 않았습니다. 사이트 권한을 확인해 주세요.");
+  }
+
+  try {
+    const prefix = "data:image/jpeg;base64,";
+    const url = canvas.toDataURL("image/jpeg", quality);
+    if (url.startsWith(prefix)) {
+      const bytes = decodeBase64Bytes(url.slice(prefix.length));
+      if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff &&
+          bytes[bytes.length - 2] === 0xff && bytes[bytes.length - 1] === 0xd9) {
+        const jpeg = new Blob([bytes], { type: "image/jpeg" });
+        const image = await loadPhotoImage(jpeg);
+        if (image.naturalWidth === canvas.width && image.naturalHeight === canvas.height) return jpeg;
+      }
+    }
+  } catch { /* The browser can also deny or return an unreadable data URL. */ }
+  throw new Error("이 브라우저에서 사진을 변환할 수 없습니다. 다른 브라우저에서 사진을 다시 등록해 주세요.");
 }
 
 function canvasToJpegBlob(canvas, quality) {
@@ -10836,14 +10935,6 @@ if (document.documentElement.dataset.season === "hanjung") {
   document.getElementById("standardPanel").setAttribute("aria-label", "한중 콘크리트 시방서 요약");
   const failedOutputPhotos = new WeakMap();
   const verifiedForecastPngHashes = new WeakMap();
-
-  function decodeBase64Bytes(base64) {
-    if (typeof Uint8Array.fromBase64 === "function") return Uint8Array.fromBase64(base64);
-    const binary = atob(base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let index = 0; index < bytes.length; index++) bytes[index] = binary.charCodeAt(index);
-    return bytes;
-  }
 
   function curingHoldLabel(photo) {
     if (photo?.warmHold === true) return "기온 상승으로 양생 대기";
@@ -11244,7 +11335,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       const canvas = document.createElement("canvas");
       canvas.width = WIDTH;
       canvas.height = HEIGHT;
-      const ctx = canvas.getContext("2d");
+      const ctx = getExportCanvasContext(canvas);
       ctx.imageSmoothingQuality = "high";
       ctx.fillStyle = "#fff";
       ctx.fillRect(0, 0, WIDTH, HEIGHT);
@@ -11827,7 +11918,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       return new Promise((resolve, reject) => {
         const request = state.database.transaction(store).objectStore(store).getAll();
         request.onsuccess = () => {
-          try { resolve(request.result.map(record => restoreWinterStoredRecord(store, record))); }
+          try { resolve(request.result); }
           catch (error) { reject(error); }
         };
         request.onerror = () => reject(request.error);
@@ -11836,11 +11927,11 @@ if (document.documentElement.dataset.season === "hanjung") {
 
     let storeWinterBlobsAsBytes = false;
 
-    async function write(store, value, expectedRevision, attachment, photoBatch) {
+    async function write(store, value, expectedRevision, attachment, photoBatch, updateStoredTitle = false) {
       if (store !== "boards") return writeTransaction(store, value, expectedRevision, attachment, photoBatch);
       let blobError;
-      if (!storeWinterBlobsAsBytes) {
-        try { return await writeTransaction(store, value, expectedRevision, attachment, photoBatch); }
+      if (updateStoredTitle || !storeWinterBlobsAsBytes) {
+        try { return await writeTransaction(store, value, expectedRevision, attachment, photoBatch, { updateStoredTitle }); }
         catch (error) {
           if (error?.name !== "DataCloneError" && !/prepar(?:e|ing) blob\/file data to be stored/i.test(error?.message)) throw error;
           blobError = error;
@@ -11855,11 +11946,12 @@ if (document.documentElement.dataset.season === "hanjung") {
       const converted = savedBoard !== value || savedCapture !== capture;
       if (blobError && !converted) throw blobError;
       const savedAttachment = savedCapture && savedCapture !== capture ? { ...attachment, capture: savedCapture } : attachment;
-      await writeTransaction(store, savedBoard, expectedRevision, savedAttachment, photoBatch);
+      await writeTransaction(store, savedBoard, expectedRevision, savedAttachment, photoBatch, { requireExisting: updateStoredTitle });
       if (converted) storeWinterBlobsAsBytes = true;
     }
 
-    function writeTransaction(store, value, expectedRevision, attachment, photoBatch) {
+    function writeTransaction(store, value, expectedRevision, attachment, photoBatch,
+      { updateStoredTitle = false, requireExisting = updateStoredTitle } = {}) {
       return new Promise((resolve, reject) => {
         const transaction = state.database.transaction(attachment ? [store, "captures"] : store, "readwrite");
         const table = transaction.objectStore(store);
@@ -11886,14 +11978,14 @@ if (document.documentElement.dataset.season === "hanjung") {
           if (photoBatch.signal.aborted) return cancelBatch();
           photoBatch.signal.addEventListener("abort", cancelBatch, { once: true });
         }
-        const put = () => {
+        const put = (record = value) => {
           try {
             if (attachment && !attachment.reuse) {
               const captures = transaction.objectStore("captures");
               if (attachment.replace) captures.put(attachment.capture);
               else captures.add(attachment.capture);
             }
-            table.put(value);
+            table.put(record);
           } catch (error) {
             abort(error);
           }
@@ -11914,10 +12006,19 @@ if (document.documentElement.dataset.season === "hanjung") {
             cancelBatch();
             return;
           }
-          if ((before.result?.revision || 0) !== expectedRevision) {
+          if ((before.result?.revision || 0) !== expectedRevision || (requireExisting && !before.result)) {
             const conflict = new Error("다른 탭에서 이 대지를 변경했습니다. 내 변경본을 별도 대지로 저장할 수 있습니다.");
             conflict.name = "BoardRevisionConflict";
             abort(conflict);
+            return;
+          }
+          if (updateStoredTitle) {
+            // Keep the persisted attachment representation, including legacy and mixed records.
+            const record = before.result;
+            record.part = value.part;
+            record.changedAt = value.changedAt;
+            record.revision = value.revision;
+            put(record);
             return;
           }
           if (!attachment?.reuse) {
@@ -11953,7 +12054,7 @@ if (document.documentElement.dataset.season === "hanjung") {
 
     function current() {
       const board = state.boards.get(state.active);
-      return board && accessible(board) ? board : null;
+      return board && accessible(board) ? restoreWinterStoredRecord("boards", board) : null;
     }
 
     function workspace() {
@@ -11998,7 +12099,9 @@ if (document.documentElement.dataset.season === "hanjung") {
           }
           const revision = photoBatch?.revision ?? (state.versions.get(id) || 0);
           copy.revision = revision + 1;
-          await write("boards", copy, revision, confirmation, photoBatch);
+          // Earlier queued changes have finished. Failed drafts still need the full snapshot.
+          const updateStoredTitle = titleOnly && state.versions.has(id) && !state.failed.has(id);
+          await write("boards", copy, revision, confirmation, photoBatch, updateStoredTitle);
           if (confirmation) {
             board.lock = confirmation.lock;
             delete board.pendingCapture;
@@ -12063,7 +12166,9 @@ if (document.documentElement.dataset.season === "hanjung") {
     }
 
     function isCompletedPhotoSlot(photo) {
-      return hasUsablePhoto(photo) || (!hasPhotoAttachment(photo) && Boolean(curingHoldLabel(photo)));
+      // Catalog rows can count stored bytes before the board is opened.
+      return (isStoredWinterBlob(photo.blob) && photo.blob.bytes.byteLength > 0) ||
+        hasUsablePhoto(photo) || (!hasPhotoAttachment(photo) && Boolean(curingHoldLabel(photo)));
     }
 
     function rememberUnavailablePhoto(blob) {
@@ -12284,7 +12389,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       return new Promise((resolve, reject) => {
         const request = state.database.transaction(store).objectStore(store).get(id);
         request.onsuccess = () => {
-          try { resolve(restoreWinterStoredRecord(store, request.result)); }
+          try { resolve(request.result); }
           catch (error) { reject(error); }
         };
         request.onerror = () => reject(request.error);
@@ -12936,39 +13041,17 @@ if (document.documentElement.dataset.season === "hanjung") {
     async function imageFile(file, original) {
       const issue = winterPhotoFileIssue(file, original);
       if (issue) throw new Error(issue);
-      const isHeic = isHeicFile(file);
       const image = original ? await loadPhotoImage(file) : await loadAttachedPhotoImage(file, 0.7);
       if (original) return file;
       const ratio = Math.min(1, 1280 / image.naturalWidth, 853 / image.naturalHeight);
       const canvas = element("canvas");
       canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio));
       canvas.height = Math.max(1, Math.round(image.naturalHeight * ratio));
-      const context = canvas.getContext("2d", { alpha: false });
+      const context = getExportCanvasContext(canvas, { alpha: false });
       context.fillStyle = "#fff";
       context.fillRect(0, 0, canvas.width, canvas.height);
-      const jpeg = file.type === "image/jpeg" || (!file.type && /\.jpe?g$/i.test(file.name || ""));
-      let decoder;
-      let frame;
-      if (ratio <= 0.5 && jpeg && !isHeic && typeof ImageDecoder === "function") {
-        try {
-          // JPEG decoders round to supported sizes. Leave room for a final downsample.
-          decoder = new ImageDecoder({
-            data: file.stream(), type: "image/jpeg",
-            desiredWidth: Math.ceil(canvas.width * 1.5), desiredHeight: Math.ceil(canvas.height * 1.5),
-          });
-          frame = (await decoder.decode()).image;
-        } catch { /* The loaded image remains available for unsupported JPEGs. */ }
-      }
-      try {
-        const usableFrame = frame && frame.displayWidth >= canvas.width && frame.displayHeight >= canvas.height &&
-          Math.abs(frame.displayHeight - frame.displayWidth * image.naturalHeight / image.naturalWidth) <= 2;
-        context.drawImage(usableFrame ? frame : image, 0, 0, canvas.width, canvas.height);
-      } finally {
-        frame?.close();
-        decoder?.close();
-      }
-      return new Promise((resolve, reject) => canvas.toBlob(blob => blob
-        ? resolve(blob) : reject(new Error("사진을 변환하지 못했습니다.")), "image/jpeg", 0.7));
+      await drawResizedPhoto(context, image, file, ratio);
+      return encodePhotoJpeg(canvas, 0.7);
     }
 
     function availableForWinterPhotoBatch(photo) {
@@ -13576,7 +13659,7 @@ if (document.documentElement.dataset.season === "hanjung") {
 
     function lockedCapture(board) {
       const record = state.captures.get(board?.lock?.captureId);
-      return record && accessible(record) ? record : null;
+      return record && accessible(record) ? restoreWinterStoredRecord("captures", record) : null;
     }
 
     function forecastPlan(board) {
@@ -15306,8 +15389,12 @@ if (document.documentElement.dataset.season === "hanjung") {
       const parts = asset.path.split("/");
       if (parts.length !== 3 || parts[1] !== boardId) throw new Error("공유 첨부자료 경로가 대지와 일치하지 않습니다.");
       const path = parts.map(safeSegment).join("/");
-      if (cached?.blob && cached.asset?.path === asset.path && cached.asset?.sha256 === asset.sha256 &&
-          await digestHex(await readBlobAsArrayBuffer(cached.blob)) === asset.sha256) return cached.blob;
+      if (cached?.blob && cached.asset?.path === asset.path && cached.asset?.sha256 === asset.sha256) {
+        const stored = cached.blob;
+        const portable = isStoredWinterBlob(stored);
+        const bytes = portable ? stored.bytes : await readBlobAsArrayBuffer(stored);
+        if (await digestHex(bytes) === asset.sha256) return portable ? restoreWinterStoredBlob(stored) : stored;
+      }
       const response = await requiredResponse(await cloudRequest(`/storage/v1/object/authenticated/hanjung-assets/${path}`));
       const blob = await response.blob();
       if (await digestHex(await readBlobAsArrayBuffer(blob)) !== asset.sha256) throw new Error("공유 첨부자료의 원본이 일치하지 않습니다.");
