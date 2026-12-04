@@ -8,6 +8,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
+      - name: Read the target commit from the QA branch
+        run: |
+          set -euo pipefail
+          source_dir="$RUNNER_TEMP/release-source"
+          git init -q "$source_dir"
+          git -C "$source_dir" remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git -C "$source_dir" fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          release=$(git -C "$source_dir" show "$GITHUB_SHA:qa-release-target.txt")
+          [[ "$release" =~ ^[0-9a-f]{40}$ ]]
+          git -C "$source_dir" fetch -q --no-tags --depth=1 origin "$release"
+          test "$(git -C "$source_dir" rev-parse FETCH_HEAD)" = "$release"
+          echo "TARGET_RELEASE=$release" >> "$GITHUB_ENV"
+          app_hash=$(git -C "$source_dir" show "$release:app.js" | sha256sum)
+          echo "TARGET_APP_SHA256=${app_hash%% *}" >> "$GITHUB_ENV"
       - name: Prepare Chrome
         run: |
           echo "CHROME_EXE=$(command -v google-chrome)" >> "$GITHUB_ENV"
@@ -24,7 +38,7 @@ jobs:
           const { setTimeout: pause } = require('node:timers/promises');
           const home = 'https://lab-chan.github.io/hot-conc/';
           const db = 'https://fgktnhtcswxczbnrfbai.supabase.co';
-          const appHash = '0875ab0a289c58851e3efccfc3985108cc474433515e7b5d36d24bfaaf4f06a9';
+          const appHash = process.env.TARGET_APP_SHA256;
           const digest = value => createHash('sha256').update(value).digest('hex');
           async function verify(browser, date, area, ordinal, real=false) {
             const id = '12345678-1111-4111-8111-00000000000' + ordinal;
