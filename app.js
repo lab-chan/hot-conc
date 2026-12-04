@@ -11023,6 +11023,10 @@ if (document.documentElement.dataset.season === "hanjung") {
     return photo?.snow === true ? "강설·현장 대기" : "";
   }
 
+  function winterPhotoHoldDisplay(photo) {
+    return photo?.warmHold === true ? "기온 상승으로 인한\n양생 대기" : curingHoldLabel(photo);
+  }
+
   /* 한중 기상 계산 */
   (function (root) {
     "use strict";
@@ -11524,23 +11528,26 @@ if (document.documentElement.dataset.season === "hanjung") {
       return { canvas, ctx };
     }
 
-    function forecastMetrics({ status, average, minimum24, sampledThreeHour, windowScope }) {
+    function forecastMetrics({ status, average, minimum24 }) {
       const result = status === "applies" ? "적용" : status === "review" ? "제외" : "—";
       return [
-        ["한중 기온 판정", result],
+        ["한중 적용여부 판정", result],
         ["예상 일평균기온", forecastTemperatureText(average)],
-        [windowScope === "full" || (!sampledThreeHour && Number.isFinite(minimum24)) ? "타설 완료 후 24시간 최저" : "확인 구간 최저",
-          forecastTemperatureText(minimum24)],
+        ["타설 완료 후 24시간", forecastTemperatureText(minimum24)],
       ];
     }
 
     function renderForecastAssessment(ctx, assessment) {
       const metrics = forecastMetrics(assessment);
-      const windowLabel = assessment.windowScope === "through15" ? "(타설일 18시~익일 15시)" :
-        assessment.windowScope === "full" ? "(타설일 18시~익일 18시)" :
-          assessment.sampledThreeHour ? "(3시간 예보 일부 누락)" : "";
-      const subtitles = ["(보온·증기 양생 적용 여부)",
-        assessment.sampledThreeHour ? "(타설일 03~24시 · 4℃ 기준)" : "(4℃ 기준)", windowLabel];
+      const windowLabel = assessment.windowScope === "through15" ? "18시 ~ 익일 15시" :
+        assessment.windowScope === "full" ? "18시 ~ 익일 18시" :
+          assessment.sampledThreeHour ? "3시간 예보 일부 누락" : "";
+      const minimumCriterion = "(기준 : 최저기온 0℃ 이하 예상";
+      const subtitles = [
+        ["(보온ㆍ증기 양생 적용여부)"],
+        ["(기준 : 4℃ 이하)"],
+        windowLabel ? [minimumCriterion + ",", "관측 : " + windowLabel + ")"] : [minimumCriterion + ")"],
+      ];
       const metricWidth = forecastFrameWidth / metrics.length;
       drawForecastRule(ctx, 52, true);
       metrics.forEach(([label, value], index) => {
@@ -11556,20 +11563,13 @@ if (document.documentElement.dataset.season === "hanjung") {
           ctx.stroke();
         }
         ctx.fillStyle = "#2a2a2a";
-        setForecastFont(ctx, 10, 700);
+        setForecastFont(ctx, 12, 700);
         putForecastText(ctx, label, x, 55, metricWidth - 5);
-        if (subtitles[index]) {
-          ctx.fillStyle = "#626262";
-          setForecastFont(ctx, 8);
-          putForecastText(ctx, subtitles[index], x, 61, metricWidth - 5);
-        }
-        if (index === 2) {
-          ctx.fillStyle = "#626262";
-          setForecastFont(ctx, 8);
-          putForecastText(ctx, "(0℃ 이하 여부 확인)", x, 65, metricWidth - 5);
-        }
+        ctx.fillStyle = "#626262";
+        setForecastFont(ctx, 10);
+        subtitles[index].forEach((line, row) => putForecastText(ctx, line, x, 61 + row * 4.5, metricWidth - 5));
         ctx.fillStyle = index ? "#303030" : "#191919";
-        setForecastFont(ctx, index ? 14 : 18, 700);
+        setForecastFont(ctx, index ? 16 : 20, 700);
         putForecastText(ctx, value, x, 70, metricWidth - 5);
       });
       const notes = [];
@@ -11577,7 +11577,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (Number.isFinite(assessment.minimum48)) notes.push(`48시간 참고 최저 ${forecastTemperatureText(assessment.minimum48)}`);
       if (notes.length) {
         ctx.fillStyle = "#555";
-        setForecastFont(ctx, 8);
+        setForecastFont(ctx, 10);
         putForecastText(ctx, notes.join(" · "), forecastFrameLeft, 79);
       }
       drawForecastRule(ctx, forecastAssessmentBottom);
@@ -12979,7 +12979,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       const method = winterCuringMethods.get(board?.curingMethod) || "양생";
       const canDeletePhoto = state.daySlotAdmin && canManageWinterDaySlots();
       photos.forEach((photo, index) => {
-        const hold = curingHoldLabel(photo);
+        const hold = winterPhotoHoldDisplay(photo);
         const attached = hasPhotoAttachment(photo);
         const usable = hasUsablePhoto(photo);
         const canRemove = canRemoveWinterPhotoDay(board, index);
