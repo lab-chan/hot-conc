@@ -142,6 +142,7 @@ const STANDARD_DOCUMENTS = {
   },
   "winterStandard-kcs": createWinterStandardDocument("KCS 14 20 40 : 2024 한중 콘크리트", "kcs-14-20-40-2024", 16),
   "winterStandard-excs": createWinterStandardDocument("EXCS 14 20 40 : 2021 한중 콘크리트", "excs-14-20-40-2021", 9),
+  "winterStandard-site": createWinterStandardDocument("세종~천안 한중 콘크리트 관리방안", "hanjung-site-2025", 20, [14]),
 };
 const STANDARD_DOCUMENT_SEARCH_INDEX_URL = "./standards/search-index.js?v=20261204-2";
 
@@ -326,6 +327,7 @@ let printImageCache = {
   images: [],
 };
 const photoAvailability = new Map();
+const photoAvailabilityChangedAt = new Map();
 let photoAvailabilityRevision = 0;
 const unsavedStorageCleanupPaths = new Set();
 let displayedPrintBoardKey = "";
@@ -5845,7 +5847,7 @@ function recordPhotoAvailability(src, available) {
   const previous = photoAvailability.get(src);
   if (!src || previous === available) return false;
   photoAvailability.set(src, Boolean(available));
-  if ((previous === false) !== (available === false)) photoAvailabilityRevision += 1;
+  if ((previous === false) !== (available === false)) photoAvailabilityChangedAt.set(src, ++photoAvailabilityRevision);
   return true;
 }
 
@@ -5863,7 +5865,18 @@ function syncPhotoCardAvailability(card) {
 function refreshPhotoAvailabilityDisplay() {
   elements.dayGrid.querySelectorAll("[data-day-card]").forEach(syncPhotoCardAvailability);
   renderSummary();
-  scheduleBoardListRender();
+  const view = getCurrentSummerBoardListView();
+  if (!view || !hasCurrentSummerBoardListWeather(view) || view.winterStatus !== otherSeasonListStatus) {
+    scheduleBoardListRender();
+    return;
+  }
+  for (const board of view.visible) {
+    const row = renderedWorkspaceRows.get(`seojung:${board.shareCode}`);
+    if (!row?.photoSources || row.photoSources.some(src => photoAvailabilityChangedAt.get(src) > view.photoAvailabilityRevision)) {
+      renderBoardListItem(board);
+    }
+  }
+  view.photoAvailabilityRevision = photoAvailabilityRevision;
 }
 
 function getEmptyPhotoText(day, photoType = activePhotoType) {
@@ -6249,7 +6262,11 @@ function getCurrentSummerListRow(board, today, weatherChecking) {
       cached.entries === board.entries && cached.settings === board.settings && cached.date === board.pourDate &&
       cached.part === board.pourPart && cached.project === board.projectName &&
       cached.today === today && cached.admin === isAdminMode && cached.weather === weatherDailyByDate &&
-      cached.weatherChecking === weatherChecking && cached.availability === photoAvailabilityRevision) return row;
+      cached.weatherChecking === weatherChecking &&
+      (cached.availability === photoAvailabilityRevision || !row.photoSources.some(src => photoAvailabilityChangedAt.get(src) > cached.availability))) {
+    cached.availability = photoAvailabilityRevision;
+    return row;
+  }
   const updated = getSummerBoardListRow(board);
   if (board.shareCode !== state.shareCode) summerListRowSources.set(board, {
     row: updated, entries: board.entries, settings: board.settings, date: board.pourDate, part: board.pourPart,
@@ -6378,6 +6395,9 @@ function getSummerBoardListRow(board, { curingRecords = getBoardCuringRecords(bo
     showWeatherStatus: isAdminMode,
   });
   row.curingRecords = curingRecords;
+  // The same URL can be used by several boards or by both photo types.
+  row.photoSources = getEntryItems(board.entries).flatMap(({ entry }) =>
+    [getTypedPhoto(entry, PHOTO_TYPES.CURING).photoUrl, getTypedPhoto(entry, PHOTO_TYPES.TEMPERATURE).photoUrl].filter(Boolean));
   summerListRowSources.delete(board);
   return row;
 }
@@ -11519,8 +11539,8 @@ if (document.documentElement.dataset.season === "hanjung") {
       const windowLabel = assessment.windowScope === "through15" ? "(타설일 18시~익일 15시)" :
         assessment.windowScope === "full" ? "(타설일 18시~익일 18시)" :
           assessment.sampledThreeHour ? "(3시간 예보 일부 누락)" : "";
-      const subtitles = [assessment.sampledThreeHour ? "(현장 예보 기준)" : "(보온 증기 양생 적용 여부)",
-        assessment.sampledThreeHour ? "(03~24시 8회 · 4℃ 기준)" : "(4℃ 기준)", windowLabel];
+      const subtitles = ["(보온·증기 양생 적용 여부)",
+        assessment.sampledThreeHour ? "(타설일 03~24시 · 4℃ 기준)" : "(4℃ 기준)", windowLabel];
       const metricWidth = forecastFrameWidth / metrics.length;
       drawForecastRule(ctx, 52, true);
       metrics.forEach(([label, value], index) => {
@@ -11543,9 +11563,14 @@ if (document.documentElement.dataset.season === "hanjung") {
           setForecastFont(ctx, 8);
           putForecastText(ctx, subtitles[index], x, 61, metricWidth - 5);
         }
+        if (index === 2) {
+          ctx.fillStyle = "#626262";
+          setForecastFont(ctx, 8);
+          putForecastText(ctx, "(0℃ 이하 여부 확인)", x, 65, metricWidth - 5);
+        }
         ctx.fillStyle = index ? "#303030" : "#191919";
         setForecastFont(ctx, index ? 14 : 18, 700);
-        putForecastText(ctx, value, x, 68, metricWidth - 5);
+        putForecastText(ctx, value, x, 70, metricWidth - 5);
       });
       const notes = [];
       if (assessment.sampledThreeHour && assessment.note) notes.push(assessment.note);
@@ -13136,10 +13161,9 @@ if (document.documentElement.dataset.season === "hanjung") {
     function updateBoard(board, { photos = false, form = false, typing = false } = {}) {
       if (pendingWinterBatchWrite?.board === board) pendingWinterBatchWrite.controller.abort();
       board.changedAt = new Date().toISOString();
-      if (typing) {
-        winterBoardListRows.delete(board);
-        scheduleWinterList(board);
-      } else renderList();
+      winterBoardListRows.delete(board);
+      if (typing) scheduleWinterList(board);
+      else renderWinterListAfterEdit(board);
       if (state.active === board.id) {
         if (form) renderForm();
         if (photos) {

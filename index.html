@@ -61,10 +61,61 @@
         .then(season => {
           document.documentElement.dataset.season = season;
         });
+      let finishWorkspaceConfig;
+      const workspaceConfigReady = new Promise(resolve => { finishWorkspaceConfig = resolve; });
+      const workspaceStartupReady = Promise.all([workspaceSeasonReady, workspaceConfigReady]);
+      const workspaceSummerPageSize = 200;
+      let workspaceSummerStart = null;
+
+      function getCloudBoardListColumns(extended) {
+        return "id, share_code, project_name, pour_part, pour_date, created_at, updated_at, " +
+          (extended ? "settings, deleted_at, " : "") + "photo_entries(day_no, photo_url, photo_path, memo)";
+      }
+
+      function readWorkspaceSummerPage(client, extended, offset, signal) {
+        return client.from("photo_boards").select(getCloudBoardListColumns(extended), { count: "exact" })
+          .order("pour_date", { ascending: false }).order("created_at", { ascending: false })
+          .order("id", { ascending: false }).range(offset, offset + workspaceSummerPageSize - 1).abortSignal(signal);
+      }
+
+      function startupSummerClient(config, season) {
+        const start = workspaceSummerStart;
+        return start && start.season === season && start.url === config.supabaseUrl &&
+          start.key === config.supabaseAnonKey && start.bucket === config.bucket ? start.client : null;
+      }
+
+      workspaceStartupReady.then(() => {
+        const config = window.CONCRETE_PHOTO_CONFIG;
+        const season = document.documentElement.dataset.season;
+        if (!config?.supabaseUrl || !config.supabaseAnonKey || !config.bucket || document.hidden) return;
+        if (params.get("winterBoard") || params.get("board")) return;
+        const startRead = () => {
+          if (!window.supabase?.createClient) return;
+          try {
+            const options = season === "hanjung" ? { auth: {
+              persistSession: false, autoRefreshToken: false, detectSessionInUrl: false,
+            } } : undefined;
+            const client = window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey, options);
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 15000);
+            const first = Promise.resolve().then(() => readWorkspaceSummerPage(client, true, 0, controller.signal))
+              .catch(error => ({ data: null, error })).finally(() => clearTimeout(timer));
+            workspaceSummerStart = { client, first, season, url: config.supabaseUrl,
+              key: config.supabaseAnonKey, bucket: config.bucket, started: Date.now() };
+          } catch { /* The main application can retry its usual connection. */ }
+        };
+        if (window.supabase) return startRead();
+        const sdk = document.createElement("script");
+        sdk.src = "./assets/supabase-2.45.4/supabase.js";
+        sdk.onload = () => { sdk.dataset.loaded = "true"; startRead(); };
+        sdk.onerror = () => sdk.remove();
+        document.head.append(sdk);
+      });
     </script>
+    <script async src="./config.js?v=20261204-12" onload="finishWorkspaceConfig()" onerror="finishWorkspaceConfig()"></script>
     <style>html:not([data-season="hanjung"]) [data-season-only="hanjung"],html[data-season="hanjung"] [data-season-only="seojung"]{display:none!important}</style>
   <link rel="stylesheet" href="./styles.css?v=20261204-14">
-    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261204-17">
+    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261204-18">
   </head>
   <body>
     <div class="app curing-workspace">
@@ -197,7 +248,9 @@
               <li>(4) 균열관리 : 타설 후, 즉시 양생제 살포 시행</li>
             </ul>
             <div class="standard-actions">
-              <small>방침 원문은 PC 실행본에서 볼 수 있습니다.</small>
+              <button class="small-button standard-open-button" type="button" data-standard-doc="winterStandard-site" aria-label="도로공사 방침 전문 보기" aria-haspopup="dialog" aria-controls="standardDocViewer">
+                <span class="button-icon" aria-hidden="true">▣</span><span>기준 보기</span>
+              </button>
             </div>
           </div>
         </div>
@@ -446,18 +499,8 @@
     <aside id="adminModeStatus" role="status" aria-live="polite" hidden>관리자 모드 실행 중</aside>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-    <script src="./config.js?v=20261204-12"></script>
     <script>
-      workspaceSeasonReady.then(() => {
-        const shared = window.CONCRETE_PHOTO_CONFIG;
-        if (document.documentElement.dataset.season === "seojung" &&
-            shared?.supabaseUrl && shared.supabaseAnonKey && shared.bucket) {
-          const preload = document.createElement("link");
-          preload.rel = "preload";
-          preload.as = "script";
-          preload.href = "./assets/supabase-2.45.4/supabase.js";
-          document.head.append(preload);
-        }
+      workspaceStartupReady.then(() => {
         const appScript = document.createElement("script");
         appScript.src = document.getElementById("workspaceAppPreload").href;
         document.body.append(appScript);
