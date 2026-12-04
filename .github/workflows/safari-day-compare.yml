@@ -1,0 +1,72 @@
+name: Compare regular Safari day photo decoding
+on:
+  push:
+    branches: [qa/safari-day-photo-comparison]
+permissions:
+  contents: read
+jobs:
+  regular-safari:
+    runs-on: macos-26
+    timeout-minutes: 27
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare the same runner and immutable release sources
+        run: |
+          set -euo pipefail
+          version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' /Applications/Safari.app/Contents/Info.plist)
+          echo "Safari $version"
+          [[ "$version" == 27.2 || "$version" == 27.2.* ]]
+          python3 -m venv "$RUNNER_TEMP/selenium"
+          "$RUNNER_TEMP/selenium/bin/pip" --disable-pip-version-check install 'selenium==4.38.0' 'pypdf[image]>=5,<7'
+          git fetch -q --no-tags --depth=1 origin 2b3f71c01a4c30296dc6c2fb1745b7b9da88b2e0 5365bf688f985d11fd7724ea62199e11d344f7b5
+          for release in 2b3f71c01a4c30296dc6c2fb1745b7b9da88b2e0 5365bf688f985d11fd7724ea62199e11d344f7b5; do
+            mkdir -p "$RUNNER_TEMP/site-$release"
+            git archive "$release" -- index.html app.js styles.css assets standards | tar -x -C "$RUNNER_TEMP/site-$release"
+            test "$(git hash-object "$RUNNER_TEMP/site-$release/app.js")" = "$(git rev-parse "$release:app.js")"
+            test "$(git hash-object "$RUNNER_TEMP/site-$release/index.html")" = "$(git rev-parse "$release:index.html")"
+            echo 'window.CONCRETE_PHOTO_CONFIG = {}; window.HANJUNG_CONFIG = {};' > "$RUNNER_TEMP/site-$release/config.js"
+          done
+          mkdir -p "$RUNNER_TEMP/safari-comparison"
+      - name: Inspect r22-a in a regular Safari window
+        if: always()
+        run: |
+          "$RUNNER_TEMP/selenium/bin/python" qa/mobile_simulator_check.py --platform macos-safari --port 32741 --root "$RUNNER_TEMP/site-2b3f71c01a4c30296dc6c2fb1745b7b9da88b2e0" --output "$RUNNER_TEMP/safari-comparison/r22-a.json"
+      - name: Inspect r21-a in a regular Safari window
+        if: always()
+        continue-on-error: true
+        run: |
+          "$RUNNER_TEMP/selenium/bin/python" qa/mobile_simulator_check.py --platform macos-safari --port 32742 --root "$RUNNER_TEMP/site-5365bf688f985d11fd7724ea62199e11d344f7b5" --output "$RUNNER_TEMP/safari-comparison/r21-a.json"
+      - name: Inspect r22-b in a regular Safari window
+        if: always()
+        run: |
+          "$RUNNER_TEMP/selenium/bin/python" qa/mobile_simulator_check.py --platform macos-safari --port 32743 --root "$RUNNER_TEMP/site-2b3f71c01a4c30296dc6c2fb1745b7b9da88b2e0" --output "$RUNNER_TEMP/safari-comparison/r22-b.json"
+      - name: Inspect r21-b in a regular Safari window
+        if: always()
+        continue-on-error: true
+        run: |
+          "$RUNNER_TEMP/selenium/bin/python" qa/mobile_simulator_check.py --platform macos-safari --port 32744 --root "$RUNNER_TEMP/site-5365bf688f985d11fd7724ea62199e11d344f7b5" --output "$RUNNER_TEMP/safari-comparison/r21-b.json"
+      - name: Report each release independently
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          root=Path(os.environ["RUNNER_TEMP"])/"safari-comparison"
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as summary:
+              for run in ["r22-a","r21-a","r22-b","r21-b"]:
+                  file=root/(run+".json")
+                  record=json.loads(file.read_text()) if file.exists() else {}
+                  info={k:v for k,v in record.items() if k!="stages"}
+                  info["stages"]=[s["step"] for s in record.get("stages",[])]
+                  diag=[s for s in record.get("stages",[]) if s["step"] in {"day_image_diagnostic","failed","runner_error"}]
+                  print("SAFARI_COMPARE",run,json.dumps(info))
+                  for item in diag: print("SAFARI_DETAIL",run,json.dumps(item)[:4800])
+                  print(f"- {run} {info.get('status','missing')}",file=summary)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: regular-safari-reopen-results
+          path: ${{ runner.temp }}/safari-comparison

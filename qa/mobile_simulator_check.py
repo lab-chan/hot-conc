@@ -47,6 +47,56 @@ EXERCISE = r"""
     e.dispatchEvent(new Event('change', {bubbles:true}));
     e.blur();
   };
+  const diagnoseDay = async (day, restored) => {
+    const slot = $('#winter-photo-'+day);
+    const button = $('[data-summary-day="'+day+'"]');
+    const img = slot?.querySelector('.photo-preview img');
+    const rect = node => {
+      if (!node) return null;
+      const box=node.getBoundingClientRect(), style=getComputedStyle(node);
+      return {x:Math.round(box.x),y:Math.round(box.y),w:Math.round(box.width),h:Math.round(box.height),display:style.display,visibility:style.visibility};
+    };
+    const kind = src => !src ? 'none' : /^(blob|data|https?):/i.exec(src)?.[1] || 'relative';
+    const snap = () => ({slot:rect(slot),preview:rect(slot?.querySelector('.photo-preview')),img:rect(img),
+      srcKind:kind(img?.getAttribute('src')),currentSrcKind:kind(img?.currentSrc),connected:Boolean(img?.isConnected),
+      complete:img?.complete,naturalWidth:img?.naturalWidth,naturalHeight:img?.naturalHeight,loading:img?.loading,
+      width:innerWidth,height:innerHeight,scrollX,scrollY,visibility:document.visibilityState,focus:document.hasFocus(),
+      selected:button?.getAttribute('aria-pressed'),current:button?.getAttribute('aria-current'),buttonClass:button?.className,
+      summary:[...document.querySelectorAll('[data-summary-day]')].map(b=>({day:b.dataset.summaryDay,pressed:b.getAttribute('aria-pressed'),current:b.getAttribute('aria-current'),class:b.className})),
+      slotHidden:slot?.hidden,card:rect(slot?.closest('[data-day-card]')),sameBoard:new URLSearchParams(location.search).get('winterBoard')===restored.board});
+    const bounded = (promise, ms=2200) => {
+      let timer;const timeout=new Promise(resolve=>{timer=setTimeout(()=>resolve({timeout:true}),ms)});
+      return Promise.race([promise.catch(e=>({error:e.name})),timeout]).finally(()=>clearTimeout(timer));
+    };
+    const before=snap(), expected=JSON.parse(restored.photos), saved=await bounded(read(restored.board));
+    const fresh=await bounded(new Promise((resolve,reject)=>{
+      const q=indexedDB.open('hanjung-field-boards');
+      q.onerror=()=>reject(q.error);
+      q.onsuccess=()=>{
+        const db=q.result, row=db.transaction('boards').objectStore('boards').get(restored.board);
+        row.onerror=()=>{db.close();reject(row.error)};
+        row.onsuccess=()=>{db.close();const photo=row.result?.photos[day-1], b=photo?.blob;
+          resolve(b instanceof Blob ? b : b?.bytes ? new Blob([b.bytes],{type:b.type}) : null);};
+      };
+    }));
+    const decode=async src=>{
+      if(!src)return {available:false};
+      const candidate=new Image();candidate.src=src;
+      await candidate.decode();
+      return {width:candidate.naturalWidth,height:candidate.naturalHeight};
+    };
+    const objectUrl=fresh instanceof Blob ? URL.createObjectURL(fresh) : '';
+    let elementDecode, srcDecode, storedDecode;
+    try {
+      [elementDecode,srcDecode,storedDecode]=await Promise.all([
+        img ? bounded(img.decode().then(()=>({width:img.naturalWidth,height:img.naturalHeight}))) : {available:false},
+        bounded(decode(img?.getAttribute('src'))),bounded(decode(objectUrl))]);
+    } finally { if(objectUrl)URL.revokeObjectURL(objectUrl); }
+    const actual=saved?.photos||[];
+    await mark('day_image_diagnostic',{day,before,after:snap(),photoCount:actual.filter(Boolean).length,
+      saved:expected.map((e,i)=>e&&({index:i+1,matchedId:actual[i]?.id===e.id,matchedBytes:actual[i]?.size===e.size,
+        expectedBytes:e.size,actualBytes:actual[i]?.size,type:actual[i]?.type})),elementDecode,srcDecode,storedDecode});
+  };
   const savedKey = 'qa-reopen';
   const readyMs = () => Math.round(performance.now());
   const navigationTiming = () => {
@@ -104,10 +154,18 @@ EXERCISE = r"""
     const sizes = [];
     for (const [day, width] of [[1,38],[2,39]]) {
       await click('[data-summary-day="'+day+'"]');
-      const img = await wait('day '+day+' JPEG', () => {
-        const i = $('#winter-photo-'+day+' .photo-preview img');
-        return i?.naturalWidth && i;
-      });
+      let img;
+      try {
+        img = await wait('day '+day+' JPEG', () => {
+          const i = $('#winter-photo-'+day+' .photo-preview img');
+          return i?.naturalWidth && i;
+        });
+      } catch (error) {
+        try { await diagnoseDay(day, restored); } catch (diagnosticError) {
+          await mark('day_diagnostic_error',{day,error:String(diagnosticError)});
+        }
+        throw error;
+      }
       check(img.naturalWidth === width && img.naturalHeight === 24, 'Wrong reopened picture');
       sizes.push([img.naturalWidth,img.naturalHeight]);
     }
@@ -136,6 +194,7 @@ EXERCISE = r"""
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--platform", choices=["android", "ios", "macos-safari"], required=True)
     parser.add_argument("--device")
     parser.add_argument("--root", type=Path, required=True)
@@ -221,7 +280,7 @@ def main():
                 self.reply(str(exc).encode()[:450], "text/plain", 400)
                 finished.set()
 
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(root)))
+    srv = ThreadingHTTPServer(("127.0.0.1", args.port), partial(Handler, directory=str(root)))
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()
     port = str(srv.server_port)
