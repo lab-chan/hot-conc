@@ -86,7 +86,9 @@ jobs:
               const data = { summary: new Map(), details:new Map(), status:new Map(), writesBlocked:0, pageErrors:0 };
               let getTemplate;
               function op(url) { return new URL(url).pathname.replace('/rest/v1/rpc/hanjung_room_', ''); }
-              const readRpc = new Set(['summaries','list','get','asset_info','get_chunk']);
+              const progressRpc = 'summaries_with_progress';
+              const readRpc = new Set(['summaries',progressRpc,'list','get','asset_info','get_chunk']);
+              let detailReads=0;
               await context.routeWebSocket('**/*', socket => socket.close());
               await context.route('**/*', route => {
                 const req = route.request();
@@ -102,20 +104,21 @@ jobs:
               });
               const page = await context.newPage();
               page.on('pageerror', () => {data.pageErrors++;});
+              page.on('request',req=>{if(req.method()==='POST' && new URL(req.url()).origin===db && ['get','asset_info','get_chunk'].includes(op(req.url()))) detailReads++;});
               page.on('response', async r => {
                 try {
                   if (new URL(r.url()).origin !== db || r.request().method() !== 'POST') return;
                   const kind = op(r.url());
                   if (!readRpc.has(kind)) return;
                   data.status.set(kind,r.status());
-                  if (!r.ok() || (kind!=='summaries' && kind!=='get')) return;
+                  if (!r.ok() || (kind!==progressRpc && kind!=='get')) return;
                   if (kind==='get') {
                     const req = r.request();
                     const headers = await req.allHeaders();
                     getTemplate = {key:req.postDataJSON().p_key, apikey:headers.apikey, authorization:headers.authorization};
                   }
                   for (const row of await r.json()) {
-                    if(kind === 'summaries') data.summary.set(row.id,row);
+                    if(kind === progressRpc) data.summary.set(row.id,row);
                     else data.details.set(row.id,row.payload?.board);
                   }
                 } catch { }
@@ -132,8 +135,14 @@ jobs:
               }
               if(!equal) mark('list and source catalog differ');
               const listMs=Math.round(await page.evaluate(()=>performance.now()));
-              const startDetails = data.details.size;
+              const startDetails = detailReads;
               if (startDetails!==0) mark('list fetched board details');
+              const labels = await page.locator(listing).evaluateAll(items => items.map(item => [item.dataset.boardCode, item.querySelector('.board-primary-count .board-count')?.textContent?.trim()]));
+              const progressMatches = labels.every(([id,text]) => {
+                const row=data.summary.get(id);
+                return row && Number.isSafeInteger(row.total_count) && row.total_count>=3 && Number.isSafeInteger(row.completed_count) && row.completed_count>=0 && row.completed_count<=row.total_count && text===`${row.completed_count}/${row.total_count} 양생`;
+              });
+              if (!progressMatches) mark('unopened list progress mismatch');
               const width = await page.evaluate(()=>document.documentElement.scrollWidth - document.documentElement.clientWidth);
               if (width>0 || await page.locator('input[type=password]').count()) mark('initial mobile UI');
               const selected = ids[0];
@@ -147,7 +156,7 @@ jobs:
               if (selectedUi !== selected) mark('selected record in address');
               await page.goto(base + '?mode=hanjung', {waitUntil:'domcontentloaded'});
               await page.waitForFunction(count => document.querySelectorAll('[data-list-key^="hanjung:"] .board-open-button').length===count,ids.length);
-              if (data.status.get('get') !== 200 || data.status.get('summaries') !== 200 || data.pageErrors || data.writesBlocked) mark('unexpected request or browser error');
+              if (data.status.get('get') !== 200 || data.status.get(progressRpc) !== 200 || data.pageErrors || data.writesBlocked) mark('unexpected request or browser error');
               if (!getTemplate?.key || !getTemplate.apikey) mark('missing read-only detail request');
               let photoSlots=0, linkedPhotos=0;
               for (const id of ids) {
@@ -163,9 +172,9 @@ jobs:
                 linkedPhotos += board.photos.filter(photo=>photo?.asset).length;
               }
               console.log('PHOTO_INVENTORY ' + JSON.stringify({boards:ids.length,photoSlots,linkedPhotos}));
-              console.log('LIVE_READBACK ' + JSON.stringify({winterRows:ids.length, exactIdSet:true, firstListMs:listMs, barePublicURL:true, viewportWidth:390, overflowPx:width, detailOnSelect:true, returnToList:true, firstListDetailReads:startDetails, status:Object.fromEntries(data.status), blockedWrites:data.writesBlocked, pageErrors:data.pageErrors}));
+              console.log('LIVE_READBACK ' + JSON.stringify({winterRows:ids.length, exactIdSet:true, unopenedProgressRows:labels.length, firstListMs:listMs, barePublicURL:true, viewportWidth:390, overflowPx:width, detailOnSelect:true, returnToList:true, firstListDetailReads:startDetails, status:Object.fromEntries(data.status), blockedWrites:data.writesBlocked, pageErrors:data.pageErrors}));
             } finally { await browser.close(); }
           }
-          run().catch(err=>{ const safe = ['release gate','initial mobile UI','list and source catalog differ','list fetched board details','selected record missing','selected record in address','unexpected request or browser error']; console.log('READBACK_FAILED ' + (safe.includes(err.message) ? err.message : err.name));process.exitCode=1;});
+          run().catch(err=>{ const safe = ['release gate','initial mobile UI','list and source catalog differ','unopened list progress mismatch','list fetched board details','selected record missing','selected record in address','unexpected request or browser error']; console.log('READBACK_FAILED ' + (safe.includes(err.message) ? err.message : err.name));process.exitCode=1;});
           JS
           node live-readback.cjs
