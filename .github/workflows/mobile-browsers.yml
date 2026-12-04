@@ -49,7 +49,7 @@ jobs:
         if: failure() && matrix.browser == 'safari'
         run: |
           set -euo pipefail
-          reference=3305568e48b34403449c6fa4d27fd0adbcd0b370
+          reference=414f8d1569a382a2d5a652f03d02f9f61635a7c9
           git fetch -q --no-tags --depth=1 origin "$reference"
           for file in index.html app.js styles.css; do
             git show "$reference:$file" > "$RUNNER_TEMP/site/$file"

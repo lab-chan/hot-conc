@@ -61,10 +61,229 @@
         .then(season => {
           document.documentElement.dataset.season = season;
         });
+      let finishWorkspaceConfig;
+      const workspaceConfigReady = new Promise(resolve => { finishWorkspaceConfig = resolve; });
+      const workspaceStartupReady = Promise.all([workspaceSeasonReady, workspaceConfigReady]);
+      const workspaceSummerPageSize = 200;
+      let workspaceSummerStart = null;
+
+      const workspaceHandoffTtl = 15000;
+      let workspaceListPreview = null;
+      let workspacePreviewLocks = null;
+
+      function workspaceHandoffScope() {
+        const summer = window.CONCRETE_PHOTO_CONFIG, winter = window.HANJUNG_CONFIG;
+        if (!summer?.supabaseUrl || !summer.supabaseAnonKey || !summer.bucket || !winter?.supabaseUrl ||
+            !winter.supabasePublishableKey || !/^[a-f0-9]{64}$/.test(winter.publicRoomKey || "")) return "";
+        try {
+          const tokenName = "sb-" + new URL(summer.supabaseUrl).hostname.split(".")[0] + "-auth-token";
+          if (localStorage.getItem(tokenName)) return "";
+          return JSON.stringify([location.origin, location.pathname, summer.supabaseUrl, summer.supabaseAnonKey,
+            summer.bucket, winter.supabaseUrl, winter.supabasePublishableKey, winter.publicRoomKey]);
+        } catch { return ""; }
+      }
+
+      function releasePreviewControls() {
+        if (!workspacePreviewLocks) return;
+        for (const node of workspacePreviewLocks) node.inert = false;
+        workspacePreviewLocks = null;
+        document.querySelector("main.layout").inert = true;
+      }
+
+      function clearWorkspacePreview() {
+        const preview = workspaceListPreview;
+        if (!preview) return;
+        workspaceListPreview = null;
+        clearTimeout(preview.timer);
+        preview.cleanup?.();
+        for (const row of preview.rows) row.element.remove();
+        preview.notice.remove();
+        if (!preview.target.children.length && preview.skeleton) preview.target.append(preview.skeleton);
+        releasePreviewControls();
+      }
+
+      function openWorkspacePreview() {
+        try {
+          const storageKey = "concrete-photo-board-ui:next-list-view";
+          const view = JSON.parse(sessionStorage.getItem(storageKey));
+          const recent = view?.recent;
+          if (!recent) return;
+          delete view.recent;
+          sessionStorage.setItem(storageKey, JSON.stringify(view));
+          const age = Date.now() - recent.checked;
+          if (view.destination !== location.href || !(age >= 0 && age < workspaceHandoffTtl) || !navigator.onLine ||
+              !recent.scope || recent.scope !== workspaceHandoffScope() || !Array.isArray(recent.rows) ||
+              !recent.rows.length || recent.rows.length > 400) return;
+          const target = document.getElementById("boardList"), layout = target.closest("main.layout");
+          if (!layout?.inert || !("inert" in layout)) return;
+          const make = (tag, className, value) => {
+            const node = document.createElement(tag);
+            node.className = className;
+            if (value) node.textContent = value;
+            return node;
+          };
+          const rows = [], seen = new Set();
+          for (const entry of recent.rows) {
+            if (!Array.isArray(entry) || entry.length !== 6) return;
+            const [season, id, date, title, dateText, count] = entry;
+            if (!["seojung", "hanjung"].includes(season) || typeof id !== "string" || !id || id.length > 160 ||
+                typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+                [title,dateText,count].some(value => typeof value !== "string" || value.length > 400)) return;
+            const key = season + ":" + id;
+            if (seen.has(key)) return;
+            seen.add(key);
+            const url = new URL(location.href);
+            for (const param of ["board", "winterBoard", "newBoardRequest"]) url.searchParams.delete(param);
+            url.searchParams.set("mode", season);
+            url.searchParams.set(season === "hanjung" ? "winterBoard" : "board", id);
+            const element = make("div", "board-list-item"), link = make("a", "board-open-button");
+            element.dataset.listKey = key;
+            element.dataset.pourDate = date;
+            element.dataset.workspaceProvisional = "";
+            link.href = url.href;
+            link.dataset.workspaceBoard = id;
+            const counts = make("span", "board-counts"), primary = make("span", "board-primary-count");
+            primary.append(make("span", "board-season-tag", season === "hanjung" ? "한중" : "서중"));
+            if (count) primary.append(make("span", "board-count", count));
+            counts.append(primary);
+            link.append(make("span", "board-date", dateText), make("span", "board-part", title), counts);
+            element.append(link);
+            rows.push({ key, season, pourDate: date, href: url.href, element });
+          }
+          const notice = make("p", "empty-list", "직전 목록입니다. 공유본을 확인하고 있습니다.");
+          notice.setAttribute("role", "status");
+          notice.dataset.listKey = "handoff-check";
+          const skeleton = target.querySelector(".workspace-list-skeleton");
+          workspaceListPreview = { rows, target, notice, skeleton, scope: recent.scope, search: view.search || "",
+            year: params.get("listYear") || "", folder: params.get("listSeason") || "",
+            pending: new Set(["seojung","hanjung"]), timer: setTimeout(clearWorkspacePreview, workspaceHandoffTtl - age) };
+          // Only these read-through links work until the editor has completed its normal startup checks.
+          workspacePreviewLocks = [];
+          for (let child = target; child !== layout; child = child.parentElement) {
+            for (const node of child.parentElement.children) {
+              if (node !== child && !node.inert) { node.inert = true; workspacePreviewLocks.push(node); }
+            }
+          }
+          target.replaceChildren(...rows.map(row => row.element), notice);
+          layout.inert = false;
+          const expires = recent.checked + workspaceHandoffTtl;
+          const check = event => {
+            if (!workspaceListPreview || (Date.now() < expires && navigator.onLine && recent.scope === workspaceHandoffScope())) return;
+            if (event.type === "click" && event.target.closest?.("[data-workspace-provisional]")) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+            }
+            clearWorkspacePreview();
+          };
+          target.addEventListener("click", check, true);
+          document.addEventListener("visibilitychange", check);
+          window.addEventListener("pageshow", check);
+          workspaceListPreview.cleanup = () => {
+            target.removeEventListener("click", check, true);
+            document.removeEventListener("visibilitychange", check);
+            window.removeEventListener("pageshow", check);
+            window.removeEventListener("offline", clearWorkspacePreview);
+          };
+          window.addEventListener("offline", clearWorkspacePreview, { once: true });
+        } catch { clearWorkspacePreview(); }
+      }
+
+      function getCloudBoardListColumns(extended) {
+        return "id, share_code, project_name, pour_part, pour_date, created_at, updated_at, " +
+          (extended ? "settings, deleted_at, " : "") + "photo_entries(day_no, photo_url, photo_path, memo)";
+      }
+
+      async function readWorkspaceSummerPage(client, extended, offset) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 15000);
+        try {
+          if (client.publicCatalogUrl) {
+            const query = new URL(client.publicCatalogUrl.replace(/\/$/, "") + "/rest/v1/photo_boards");
+            query.searchParams.set("select", getCloudBoardListColumns(extended));
+            query.searchParams.set("order", "pour_date.desc,created_at.desc,id.desc");
+            query.searchParams.set("offset", offset);
+            query.searchParams.set("limit", workspaceSummerPageSize);
+            const response = await fetch(query, { credentials: "omit", redirect: "error", cache: "no-store",
+              headers: { apikey: client.key, Authorization: "Bearer " + client.key, Prefer: "count=exact" }, signal: controller.signal });
+            const data = await response.json();
+            if (!response.ok) return { data: null, error: data || new Error("서중 목록을 읽지 못했습니다.") };
+            if (!Array.isArray(data)) throw new Error("서중 목록을 읽지 못했습니다.");
+            const count = /\/(\d+)$/.exec(response.headers.get("content-range") || "");
+            return { data, count: count ? Number(count[1]) : null };
+          }
+          return await client.from("photo_boards").select(getCloudBoardListColumns(extended), { count: "exact" })
+            .order("pour_date", { ascending: false }).order("created_at", { ascending: false })
+            .order("id", { ascending: false }).range(offset, offset + workspaceSummerPageSize - 1).abortSignal(controller.signal);
+        } finally { clearTimeout(timer); }
+      }
+
+      function startupSummerClient(config, season) {
+        const start = workspaceSummerStart;
+        return start && start.season === season && start.url === config.supabaseUrl &&
+          start.key === config.supabaseAnonKey && start.bucket === config.bucket ? start.client : null;
+      }
+
+      function publicSummerCatalogClient(config) {
+        return window.supabase?.createClient ? window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey, {
+          auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+        }) : { publicCatalogUrl: config.supabaseUrl, key: config.supabaseAnonKey };
+      }
+
+      workspaceStartupReady.then(() => {
+        const config = window.CONCRETE_PHOTO_CONFIG;
+        const season = document.documentElement.dataset.season;
+        if (document.hidden) return;
+        if (params.get("winterBoard") || params.get("board")) {
+          if (season === "seojung" && config?.supabaseUrl && config.supabaseAnonKey && config.bucket && !window.supabase) {
+            const sdk = document.createElement("link");
+            sdk.rel = "preload";
+            sdk.as = "script";
+            sdk.href = "./assets/supabase-2.45.4/supabase.js";
+            document.head.append(sdk);
+          }
+          return;
+        }
+        const winter = window.HANJUNG_CONFIG;
+        if (winter?.supabaseUrl && winter.supabasePublishableKey && /^[a-f0-9]{64}$/.test(winter.publicRoomKey || "")) {
+          const url = winter.supabaseUrl.replace(/\/$/, "");
+          const key = winter.publicRoomKey;
+          const publishableKey = winter.supabasePublishableKey;
+          const limit = season === "hanjung" ? 100 : 50;
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 15000);
+          const result = fetch(url + "/rest/v1/rpc/hanjung_room_summaries_with_progress", {
+            method: "POST", credentials: "omit", redirect: "error", cache: "no-store", referrerPolicy: "no-referrer",
+            headers: { apikey: publishableKey, "Content-Type": "application/json" },
+            body: JSON.stringify({ p_key: key, p_after: "", p_limit: limit }), signal: controller.signal,
+          }).then(async response => {
+            if (response.ok) return { rows: await response.json() };
+            const data = await response.json().catch(() => null);
+            return { error: { code: data?.code, status: response.status } };
+          }).catch(error => ({ error })).finally(() => clearTimeout(timer));
+          window.workspaceStartupWinterPage = { url, key, publishableKey, limit, started: Date.now(), result };
+        }
+        if (!config?.supabaseUrl || !config.supabaseAnonKey || !config.bucket) return;
+        const startRead = () => {
+          try {
+            const client = season === "hanjung" ? publicSummerCatalogClient(config)
+              : window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey);
+            const first = readWorkspaceSummerPage(client, true, 0).catch(error => ({ data: null, error }));
+            workspaceSummerStart = { client, first, season, url: config.supabaseUrl,
+              key: config.supabaseAnonKey, bucket: config.bucket, started: Date.now() };
+          } catch { /* The main application can retry its usual connection. */ }
+        };
+        if (season === "hanjung" || window.supabase) return startRead();
+        const sdk = document.createElement("script");
+        sdk.src = "./assets/supabase-2.45.4/supabase.js";
+        sdk.onload = () => { sdk.dataset.loaded = "true"; startRead(); };
+        sdk.onerror = () => sdk.remove();
+        document.head.append(sdk);
+      });
     </script>
+    <script async src="./config.js?v=20261204-12" onload="finishWorkspaceConfig()" onerror="finishWorkspaceConfig()"></script>
     <style>html:not([data-season="hanjung"]) [data-season-only="hanjung"],html[data-season="hanjung"] [data-season-only="seojung"]{display:none!important}</style>
-  <link rel="stylesheet" href="./styles.css?v=20261204-14">
-    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261204-16">
+  <link rel="stylesheet" href="./styles.css?v=20261204-19">
+    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261204-20">
   </head>
   <body>
     <div class="app curing-workspace">
@@ -197,7 +416,9 @@
               <li>(4) 균열관리 : 타설 후, 즉시 양생제 살포 시행</li>
             </ul>
             <div class="standard-actions">
-              <small>방침 원문은 PC 실행본에서 볼 수 있습니다.</small>
+              <button class="small-button standard-open-button" type="button" data-standard-doc="winterStandard-site" aria-label="도로공사 방침 전문 보기" aria-haspopup="dialog" aria-controls="standardDocViewer">
+                <span class="button-icon" aria-hidden="true">▣</span><span>기준 보기</span>
+              </button>
             </div>
           </div>
         </div>
@@ -446,18 +667,9 @@
     <aside id="adminModeStatus" role="status" aria-live="polite" hidden>관리자 모드 실행 중</aside>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-    <script src="./config.js?v=20261204-12"></script>
     <script>
-      workspaceSeasonReady.then(() => {
-        const shared = window.CONCRETE_PHOTO_CONFIG;
-        if (document.documentElement.dataset.season === "seojung" &&
-            shared?.supabaseUrl && shared.supabaseAnonKey && shared.bucket) {
-          const preload = document.createElement("link");
-          preload.rel = "preload";
-          preload.as = "script";
-          preload.href = "./assets/supabase-2.45.4/supabase.js";
-          document.head.append(preload);
-        }
+      workspaceStartupReady.then(() => {
+        openWorkspacePreview();
         const appScript = document.createElement("script");
         appScript.src = document.getElementById("workspaceAppPreload").href;
         document.body.append(appScript);

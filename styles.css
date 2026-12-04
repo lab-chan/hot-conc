@@ -3259,7 +3259,7 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
     border-radius: 0 0 13px 13px;
     overflow: hidden;
   }
-  .workspace-filters { background: var(--surface); border-inline-end: 1px solid var(--workspace-border); padding: 5px 4px; min-width: 0; min-height: 0; }
+  .workspace-filters { background: var(--surface); border-inline-end: 1px solid var(--workspace-border); padding-block: 5px; padding-inline: 4px 2px; min-width: 0; min-height: 0; }
   .workspace-years .workspace-folder {
     display: flex;
     align-items: center;
@@ -3281,7 +3281,7 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   .workspace-folder[aria-expanded="true"] { color: var(--ink); background: #edf2f8; }
   .workspace-years .workspace-folder[aria-pressed="true"] { color: var(--ink); background: var(--workspace-selected); border-color: #cbdcf4; box-shadow: inset 3px 0 var(--workspace-blue); }
   .workspace-years .workspace-folder:hover { color: var(--ink); background: var(--workspace-selected); }
-  .workspace-years { display: grid; align-content: start; gap: 2px; height: 100%; overflow-y: auto; scrollbar-width: thin; scrollbar-gutter: stable; }
+  .workspace-years { display: grid; align-content: start; gap: 2px; height: 100%; overflow-y: auto; scrollbar-width: thin; }
   .workspace-folder-children { margin-inline-start: 10px; padding-inline-start: 4px; border-inline-start: 1px solid var(--workspace-border); }
 
   .curing-workspace .board-list {
@@ -3499,12 +3499,14 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   .day-workspace .section-title-row h2 { margin: 0; }
   .day-workspace .day-section-actions .small-button { min-height: 32px; border-radius: var(--board-control-radius); font-size: 13px; }
   .day-workspace .curing-method-options span { min-height: 32px; padding-inline: 7px; }
+  #add-photo-day { border-color: #cbdcf1; background: var(--workspace-selected); }
+  #add-photo-day:not(:disabled):hover { border-color: var(--workspace-blue); }
   .day-workspace .summary-row { margin: 0 0 5px; }
   .day-workspace .summary-list {
     display: grid;
     grid-template-columns: none;
     grid-auto-flow: column;
-    grid-auto-columns: max(60px, calc((100% - 20px) / 5));
+    grid-auto-columns: max(var(--thumbnail-min-width, 60px), calc((100% - 20px) / 5));
     justify-content: start;
     align-items: start;
     gap: 5px;
@@ -3560,6 +3562,8 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   .day-workspace .day-thumbnail:focus-visible { outline: 2px solid #1b395f; outline-offset: -3px; }
   .day-thumbnail-media { display: grid; place-items: center; width: 100%; aspect-ratio: 4 / 3; max-height: 89px; background: #e7edf2; overflow: hidden; }
   .day-thumbnail-status { padding-inline: 3px; color: #405266; font-size: 11px; font-weight: 750; line-height: 1.25; white-space: pre-line; word-break: keep-all; overflow-wrap: anywhere; }
+  html[data-season="hanjung"] .day-workspace { --thumbnail-min-width: 98px; }
+  html[data-season="hanjung"] .day-workspace .empty-photo.rain-hold span { white-space: pre-line; }
   .day-thumbnail-status:empty { display: none; }
   .day-thumbnail-img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: cover; }
   .day-thumbnail-meta { display: grid; justify-items: center; align-content: center; gap: 2px; padding: 3px; }
@@ -3716,7 +3720,7 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   .curing-workspace .topbar { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: none; padding: 9px 9px 6px; gap: 6px; }
   .curing-workspace .topbar-actions :is(.primary-button, .icon-button) { min-height: 36px; padding-inline: 7px; }
   .curing-workspace :is(.control-panel, .day-section) { padding: 10px; }
-  .day-workspace .summary-list { grid-auto-columns: max(59px, calc((100% - 20px) / 5)); }
+  .day-workspace .summary-list { grid-auto-columns: max(var(--thumbnail-min-width, 59px), calc((100% - 20px) / 5)); }
   .day-workspace .day-thumbnail-media { max-height: 70px; }
 }
 
@@ -3724,6 +3728,15 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   .curing-workspace .topbar h1 { font-size: 17px; white-space: normal; }
   .curing-workspace .topbar-actions :is(.primary-button, .icon-button) { gap: 3px; padding-inline: 5px; font-size: 12px; }
   .day-thumbnail-status { padding-inline: 2px; font-size: 10px; line-height: 1.05; }
+  html[data-season="hanjung"] .day-workspace { --thumbnail-min-width: 88px; }
+}
+
+@media screen and (max-width: 680px), screen and (pointer: coarse) {
+  html[data-season="hanjung"] .day-workspace .day-section-actions { flex-wrap: wrap; }
+  .day-workspace .curing-method-options { gap: 5px; }
+  .day-workspace :is(.curing-method-options label, #add-photo-day) { flex: none; width: 61px; font-size: 13px; }
+  .day-workspace .curing-method-options span { width: 100%; justify-content: center; padding-inline: 0; white-space: nowrap; }
+  .day-workspace #add-photo-day { padding-inline: 0; }
 }
 
 @media screen and (pointer: coarse) {
@@ -3838,6 +3851,24 @@ dialog:not([open]) { display: none; }
   #add-photo-day {
     min-width: 44px;
     min-height: 44px;
+  }
+  .day-workspace .curing-method-options label { min-height: 44px; }
+  .day-workspace #add-photo-day {
+    position: relative;
+    isolation: isolate;
+    border-color: transparent;
+    background: transparent;
+  }
+  /* Draw the 32px face inside the full 44px touch target. */
+  .day-workspace #add-photo-day::before {
+    content: "";
+    position: absolute;
+    inset: 5px -1px;
+    z-index: -1;
+    border: 1px solid #cbdcf1;
+    border-radius: inherit;
+    background: var(--workspace-selected);
+    pointer-events: none;
   }
   .standard-doc-tool, .standard-doc-close { width: 44px; height: 44px; }
   .standard-doc-toolbar {
