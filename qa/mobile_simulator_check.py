@@ -9,7 +9,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from native_browser_check import ARM_PICKER, ARM_PDF, DB_READ, READY, LocalFiles, validate_pdf
+from native_browser_check import CANVAS_PROBE, ARM_PICKER, ARM_PDF, DB_READ, READY, LocalFiles, validate_pdf
 
 
 EXERCISE = r"""
@@ -125,7 +125,9 @@ EXERCISE = r"""
     await mark('pdf_checked');
     location.assign('/?mode=seojung');
   } catch (error) {
-    await mark('failed', {message:String(error), photoTrace:document.documentElement.dataset.nativeQaPhotos || '',
+    let canvas;
+    if (navigator.userAgent.includes('Macintosh')) canvas = await (__CANVAS_PROBE__);
+    await mark('failed', {message:String(error), canvas, photoTrace:document.documentElement.dataset.nativeQaPhotos || '',
       reviewError:$('[data-winter-photo-error]')?.textContent || '', status:$('#status')?.textContent || ''});
   }
 })();
@@ -146,6 +148,7 @@ def main():
     if set(config.rstrip(";").split(";")) != {"window.CONCRETE_PHOTO_CONFIG={}", "window.HANJUNG_CONFIG={}"}:
         raise ValueError("Expected an isolated fixture")
     script = EXERCISE.replace("__ARM_PICKER__", ARM_PICKER).replace("__ARM_PDF__", ARM_PDF)
+    script = script.replace("__CANVAS_PROBE__", CANVAS_PROBE)
     script = script.replace("__DB_READ__", DB_READ).replace("__READY__", READY).encode()
     html = (root / "index.html").read_bytes()
     if html.count(b"</body>") != 1:

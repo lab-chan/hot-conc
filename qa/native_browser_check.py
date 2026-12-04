@@ -123,6 +123,115 @@ open.onsuccess = () => {
 };
 """
 
+CANVAS_PROBE = r"""
+(async () => {
+  const result = { webdriver: navigator.webdriver === true, secureContext: isSecureContext, tests: {} };
+  const fixture = 'iVBORw0KGgoAAAANSUhEUgAAACYAAAAYCAIAAAAZLxgkAAAAPUlEQVR4nO3NMQEAMBDCQMr0/rVWQBUw5pdyApJzNdrl5Z+6xJhLJ11CTIWzLiGmwlmXEFPhrEuIqbA+Xz6qAQEsVtS4LgAAAABJRU5ErkJggg==';
+  let denied = false;
+  const errorName = e => e?.name || 'Error';
+  async function step(name, fn) {
+    if (denied) return;
+    try {
+      result.tests[name] = await fn();
+    } catch (e) {
+      const en = errorName(e);
+      result.tests[name] = { error: en, message: String(e?.message || '').slice(0, 120) };
+      if (['SecurityError', 'NotAllowedError', 'PermissionDeniedError'].includes(en) ||
+          /permission denied|access denied|not permitted|not allowed|blocked by (?:a )?(?:permission|security|privacy)/i.test(String(e?.message || ''))) {
+        denied = true;
+        result.deniedAt = name;
+      }
+    }
+  }
+  function bounded(promise, ms = 3000) {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Observation timed out')), ms);
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  }
+  function inspect(prefix, bytes, size, type) {
+    const png = [137,80,78,71,13,10,26,10].every((b,i) => bytes[i] === b);
+    const jpeg = bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
+    return { size, type, signature: png ? 'png' : jpeg ? 'jpeg' : 'other', prefix };
+  }
+  async function inspectBlob(blob) {
+    if (!blob) return { empty: true };
+    const bytes = new Uint8Array(await bounded(blob.slice(0, 8).arrayBuffer()));
+    return inspect('blob', bytes, blob.size, blob.type);
+  }
+  function inspectURL(value) {
+    const comma = value.indexOf(',');
+    const header = comma < 0 ? value : value.slice(0, comma);
+    const body = comma < 0 ? '' : value.slice(comma + 1);
+    if (!body || !/;base64$/i.test(header)) return { header: header.slice(0, 40), size: 0 };
+    const first = Uint8Array.from(atob(body.slice(0, 12)), c => c.charCodeAt(0));
+    const pad = (body.match(/=+$/) || [''])[0].length;
+    return inspect('data-url', first, body.length / 4 * 3 - pad, header.slice(5,-7));
+  }
+  function paint(ctx) {
+    ctx.fillStyle = '#f40008';
+    ctx.fillRect(0, 0, 4, 4);
+  }
+  async function inspectPixel(label, ctx) {
+    await step(label, () => {
+      const rgba = Array.from(ctx.getImageData(1, 1, 1, 1).data);
+      return { rgba, isSolidRed: rgba.join(',') === '244,0,8,255' };
+    });
+  }
+  for (const hint of [false, true]) {
+    if (denied) break;
+    const key = hint ? 'readFrequently' : 'default';
+    const c = document.createElement('canvas');
+    c.width = c.height = 4;
+    let ctx;
+    await step(key + '.context', () => {
+      ctx = hint ? c.getContext('2d', {willReadFrequently: true}) : c.getContext('2d');
+      if (ctx) paint(ctx);
+      return { present: !!ctx, reportedHint: ctx?.getContextAttributes?.().willReadFrequently ?? null };
+    });
+    if (!ctx) continue;
+    await inspectPixel(key + '.solidPixel', ctx);
+    for (const mime of ['image/png', 'image/jpeg']) {
+      await step(key + '.' + mime + '.toBlob', async () => typeof c.toBlob === 'function'
+        ? inspectBlob(await bounded(new Promise(resolve => c.toBlob(resolve, mime, 0.7))))
+        : { available: false });
+      await step(key + '.' + mime + '.toDataURL', () => typeof c.toDataURL === 'function'
+        ? inspectURL(c.toDataURL(mime, 0.7)) : { available: false });
+    }
+  }
+  await step('fixture.image', async () => {
+    const bytes = Uint8Array.from(atob(fixture), ch => ch.charCodeAt(0));
+    const url = URL.createObjectURL(new File([bytes], 'qa-red.png', {type:'image/png'}));
+    try {
+      const img = new Image();
+      await bounded(new Promise((resolve, reject) => {
+        img.onload = resolve; img.onerror = () => reject(new Error('Fixture image failed to load')); img.src = url;
+      }));
+      return { width: img.naturalWidth, height: img.naturalHeight, fileBytes: bytes.length };
+    } finally { URL.revokeObjectURL(url); }
+  });
+  if (!denied && typeof OffscreenCanvas !== 'undefined') {
+    let c, ctx;
+    await step('offscreen.context', () => {
+      c = new OffscreenCanvas(4,4); ctx = c.getContext('2d');
+      if (ctx) paint(ctx);
+      return { present: !!ctx, convertToBlob: typeof c.convertToBlob === 'function' };
+    });
+    if (ctx && !denied) {
+      await inspectPixel('offscreen.solidPixel', ctx);
+      if (typeof c.convertToBlob === 'function') {
+        for (const type of ['image/png','image/jpeg']) {
+          await step('offscreen.' + type, async () => inspectBlob(await bounded(c.convertToBlob({type,quality:0.7}))));
+        }
+      }
+    }
+  }
+  result.offscreenAvailable = typeof OffscreenCanvas !== 'undefined';
+  return result;
+})()
+"""
+
 # DOM attributes bridge Safari's WebDriver and application JavaScript worlds.
 ARM_PICKER = """
 const root = document.documentElement;
@@ -324,16 +433,8 @@ def exercise(driver, origin, stage, browser):
             snapshot = {}
             try:
                 snapshot.update(js(PHOTO_STATUS))
-                snapshot["canvas"] = driver.execute_async_script("""
-                  const done=arguments[0], c=document.createElement('canvas');
-                  c.width=4; c.height=4;
-                  try {
-                    const ctx=c.getContext('2d'); ctx.fillStyle='#f40008'; ctx.fillRect(0,0,4,4);
-                    const urlLength=c.toDataURL('image/png').length;
-                    const timer=setTimeout(()=>done({urlLength,timeout:true}),2000);
-                    c.toBlob(b=>{clearTimeout(timer);done({urlLength,bytes:b?.size||0,type:b?.type||''})},'image/jpeg');
-                  } catch(e) {done({name:e.name,message:e.message.slice(0,200)})}
-                """)
+                snapshot["canvas"] = driver.execute_async_script(
+                    "const done=arguments[0];\n"+CANVAS_PROBE+"\n.then(done,e=>done({error:String(e)}))")
             except Exception:
                 snapshot["uiProbeUnavailable"] = True
             try:
