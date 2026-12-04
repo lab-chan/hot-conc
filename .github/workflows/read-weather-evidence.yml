@@ -12,12 +12,14 @@ jobs:
         run: |
           echo "CHROME_EXE=$(command -v google-chrome)" >> "$GITHUB_ENV"
           cd "$RUNNER_TEMP"
-          npm install --ignore-scripts --no-audit --no-fund playwright-core@1.62.1
+          npm install --ignore-scripts --no-audit --no-fund playwright-core@1.62.1 pdf-lib@1.17.1
       - name: Read the live weather API in the deployed app with an isolated sample sheet
         run: |
           cd "$RUNNER_TEMP"
           cat > weather.cjs <<'JS'
           const { chromium } = require('playwright-core');
+          const { PDFDocument, PDFRawStream, PDFName } = require('pdf-lib');
+          const { readFile } = require('node:fs/promises');
           const { createHash } = require('node:crypto');
           const { setTimeout: pause } = require('node:timers/promises');
           const home = 'https://lab-chan.github.io/hot-conc/';
@@ -31,6 +33,7 @@ jobs:
               changedAt:date+'T09:00:00+09:00',photos:[{id:'fixture-photo',warmHold:true}] };
             const fixture = {id,revision:1,mutation_id:'11111111-1111-4111-8111-111111111111',payload:{schema:1,board}};
             const ctx = await browser.newContext({ viewport:{width:390,height:844},isMobile:true,hasTouch:true,timezoneId:'Asia/Seoul',serviceWorkers:'block' });
+            const candidates = [];
             const facts = {metadata:0,records:0,readStatus:0,goodImages:false,sameBytes:false,weekly:false,through18:false,attemptedFieldWrite:0};
             try {
               await ctx.routeWebSocket('**/*',s=>s.close());
@@ -78,6 +81,7 @@ jobs:
                     facts.goodImages=digest(image)===record.imageSha256 && digest(week)===record.weekly.imageSha256;
                     facts.weekly=record.weekly.startDate===date && (Date.parse(record.weekly.endDate)-Date.parse(date))===6*86400000;
                     facts.through18=record.throughHour===18;
+                    if(facts.goodImages && facts.sameBytes && facts.weekly && facts.through18) candidates.push({pair:[record.imageSha256, record.weekly.imageSha256].sort().join(','),slot:u.searchParams.get('slot')?.slice(3),issuedAt:record.issuedAt});
                   }
                 }catch{}
               });
@@ -92,7 +96,17 @@ jobs:
                 console.log('EVIDENCE_DIAG',JSON.stringify({date,cs,...facts,weekLabels:draws.filter(x=>x[0]==='week').length,chartLabels:draws.filter(x=>x[0]==='chart').length}));
                 throw new Error('evidence validation');
               }
-              console.log('LIVE_EVIDENCE',JSON.stringify({date,areaCode:cs,bytesMatch:true,weeklyAndThrough18:true,a4Order,publicStatus:facts.readStatus}));
+              const downloadEvent=page.waitForEvent('download',{timeout:35000});
+              await page.locator('#printButton').click();
+              const download=await downloadEvent;
+              const doc=await PDFDocument.load(await readFile(await download.path()));
+              const attachments=doc.context.enumerateIndirectObjects().map(([,obj])=>obj).filter(obj=> obj instanceof PDFRawStream && obj.dict.get(PDFName.of('Type')) === PDFName.of('EmbeddedFile'));
+              const pair=attachments.map(x=>digest(x.getContents())).sort().join(',');
+              const source=candidates.find(x=>x.pair===pair);
+              const pages=doc.getPages();
+              const a4=pages.length===3 && pages.every(p=>Math.abs(p.getSize().width-595.28)<1 && Math.abs(p.getSize().height-841.89)<1);
+              if(!source || attachments.length!==2 || !a4 || facts.attemptedFieldWrite)throw new Error('PDF validation');
+              console.log('LIVE_EVIDENCE',JSON.stringify({date,areaCode:cs,bytesMatch:true,weeklyAndThrough18:true,a4Order,publicStatus:facts.readStatus,pdfPages:pages.length,a4,matchingPngs:attachments.length,slot:source.slot,issuedAt:source.issuedAt}));
             }finally{await ctx.close();}
           }
           (async()=>{
@@ -101,6 +115,6 @@ jobs:
             const browser=await chromium.launch({executablePath:process.env.CHROME_EXE,headless:true,args:['--no-sandbox']});
             try {let n=0;for(const date of ['2026-12-04','2026-12-05']) for(const suffix of ['장군면','연서면'])await verify(browser,date,'세종특별자치시 '+suffix,++n);}
             finally{await browser.close();}
-          })().catch(e=>{console.error('LIVE_EVIDENCE_FAILED', e.name, /^evidence validation$|^release$/.test(e.message)? e.message:'');process.exitCode=1;});
+          })().catch(e=>{console.error('LIVE_EVIDENCE_FAILED', e.name, /^evidence validation$|^PDF validation$|^release$/.test(e.message)? e.message:'');process.exitCode=1;});
           JS
           node weather.cjs
