@@ -10,8 +10,8 @@ jobs:
     steps:
       - name: Verify release bytes and read the complete public summer catalog
         env:
-          TARGET_RELEASE: '0110baa1ff84c8dbab94998cc69826dfbd94e1f2'
-          EXPECTED_CORE: '{"app.js":"83f3cc62e29a1214829e987b4a059798f44690f2","config.js":"e0dddbaab2ff66c4f5ee8aaee5bf2a9feb065bea","index.html":"a2ded0ad2a375a14ae82e0fb9a7ca9e4dab64114","styles.css":"8a6f355cb454d61401ec3841967fc62f762fb5e7"}'
+          TARGET_RELEASE: '5365bf688f985d11fd7724ea62199e11d344f7b5'
+          EXPECTED_CORE: '{"app.js":"ba594b74f7b875b0993da687494ef2f0083606a5","config.js":"e0dddbaab2ff66c4f5ee8aaee5bf2a9feb065bea","index.html":"1c964566e2cc937058577d553f3352efe9eecd32","styles.css":"8a6f355cb454d61401ec3841967fc62f762fb5e7"}'
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
