@@ -1,5 +1,6 @@
 name: Browser checks for the mobile release
 on:
+  workflow_dispatch:
   push:
     branches: [qa/mobile-browsers-20261204]
     paths:
