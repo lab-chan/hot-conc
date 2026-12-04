@@ -1,0 +1,171 @@
+name: Read the published mobile app
+on:
+  push:
+    branches: [qa/published-release-readback]
+permissions: {}
+jobs:
+  read-public-app:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - name: Read the target commit from the QA branch
+        run: |
+          set -euo pipefail
+          source_dir="$RUNNER_TEMP/release-source"
+          git init -q "$source_dir"
+          git -C "$source_dir" remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git -C "$source_dir" fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          release=$(git -C "$source_dir" show "$GITHUB_SHA:qa-release-target.txt")
+          [[ "$release" =~ ^[0-9a-f]{40}$ ]]
+          git -C "$source_dir" fetch -q --no-tags --depth=1 origin "$release"
+          test "$(git -C "$source_dir" rev-parse FETCH_HEAD)" = "$release"
+          echo "TARGET_RELEASE=$release" >> "$GITHUB_ENV"
+          echo "SOURCE_DIR=$source_dir" >> "$GITHUB_ENV"
+      - name: Prepare the installed Chrome browser
+        run: |
+          echo "CHROME_EXE=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          cd "$RUNNER_TEMP"
+          npm install --ignore-scripts --no-audit --no-fund playwright-core@1.62.1
+      - name: Verify the deployed release, mobile catalog and selected board
+        run: |
+          cd "$RUNNER_TEMP"
+          cat > live-readback.cjs <<'JS'
+          'use strict';
+          const { chromium } = require('playwright-core');
+          const { createHash } = require('node:crypto');
+          const { setTimeout: pause } = require('node:timers/promises');
+          const origin = 'https://lab-chan.github.io';
+          const base = origin + '/hot-conc/';
+          const db = 'https://fgktnhtcswxczbnrfbai.supabase.co';
+          const listing = '[data-list-key^="hanjung:"] .board-open-button';
+          const { execFileSync } = require('node:child_process');
+          const git = (...args) => execFileSync('git', ['-C', process.env.SOURCE_DIR, ...args], {maxBuffer:32 * 1024 * 1024});
+          const target = process.env.TARGET_RELEASE;
+          const digest = (alg, bytes) => createHash(alg).update(bytes).digest('hex');
+          async function verifyPublicFiles() {
+            const tree = git('rev-parse', target + '^{tree}').toString().trim();
+            const records = git('ls-tree','-r','-z',target).toString('utf8').split('\0').filter(Boolean);
+            if (!records.length) throw new Error('empty public tree');
+            const files = records.map(record => {
+              const match = /^100644 blob ([0-9a-f]{40})\t([\s\S]+)$/.exec(record);
+              if (!match) throw new Error('unexpected tree entry');
+              const [, blob, name] = match;
+              return { name, blob, sha256:digest('sha256',git('cat-file','blob',blob)) };
+            });
+            const pending = new Set(files);
+            for (let attempt=0; attempt<30 && pending.size; attempt++) {
+              const batch = [...pending];
+              for (let start=0; start<batch.length; start+=6) {
+                await Promise.all(batch.slice(start,start+6).map(async file => {
+                  const encodedPath = file.name.split('/').map(encodeURIComponent).join('/');
+                  const url = new URL(encodedPath, base);
+                  url.searchParams.set('release-check', target + '-' + attempt);
+                  try {
+                    const response = await fetch(url,{redirect:'error',signal:AbortSignal.timeout(10000)});
+                    if (response.status!==200) return;
+                    const bytes = Buffer.from(await response.arrayBuffer());
+                    const blob = createHash('sha1').update('blob ' + bytes.length + '\0').update(bytes).digest('hex');
+                    if (blob===file.blob && digest('sha256',bytes)===file.sha256) pending.delete(file);
+                  } catch {}
+                }));
+              }
+              if (pending.size && attempt<29) await pause(5000);
+            }
+            if (pending.size) {
+              console.error('PUBLIC_FILE_MISMATCH ' + JSON.stringify([...pending].map(f=>f.name)));
+              throw new Error('release gate');
+            }
+            console.log('PUBLIC_FILES ' + JSON.stringify({commit:target,tree,files:files.length,http200:files.length,gitBlobsVerified:files.length,sha256Verified:files.length}));
+          }
+          const mark = message => { throw new Error(message); };
+          async function run() {
+            await verifyPublicFiles();
+            const browser = await chromium.launch({executablePath: process.env.CHROME_EXE, headless:true, args:['--no-sandbox']});
+            try {
+              const context = await browser.newContext({ viewport: {width:390,height:844}, isMobile:true, hasTouch:true, timezoneId:'Asia/Seoul', serviceWorkers:'block' });
+              const data = { summary: new Map(), details:new Map(), status:new Map(), writesBlocked:0, pageErrors:0 };
+              let getTemplate;
+              function op(url) { return new URL(url).pathname.replace('/rest/v1/rpc/hanjung_room_', ''); }
+              const readRpc = new Set(['summaries','list','get','asset_info','get_chunk']);
+              await context.routeWebSocket('**/*', socket => socket.close());
+              await context.route('**/*', route => {
+                const req = route.request();
+                const u = new URL(req.url()); const method = req.method();
+                if (u.origin === origin && u.pathname.startsWith('/hot-conc/') && ['GET','HEAD','OPTIONS'].includes(method)) return route.continue();
+                if (u.origin === db && (
+                  method === 'OPTIONS' ||
+                  (method === 'POST' && readRpc.has(op(req.url()))) ||
+                  (method === 'GET' && /^\/rest\/v1\/(?:photo_boards|photo_entries|hanjung_weather_evidence)$/.test(u.pathname))
+                )) return route.continue();
+                if (!['GET','HEAD','OPTIONS'].includes(method)) data.writesBlocked++;
+                return route.abort();
+              });
+              const page = await context.newPage();
+              page.on('pageerror', () => {data.pageErrors++;});
+              page.on('response', async r => {
+                try {
+                  if (new URL(r.url()).origin !== db || r.request().method() !== 'POST') return;
+                  const kind = op(r.url());
+                  if (!readRpc.has(kind)) return;
+                  data.status.set(kind,r.status());
+                  if (!r.ok() || (kind!=='summaries' && kind!=='get')) return;
+                  if (kind==='get') {
+                    const req = r.request();
+                    const headers = await req.allHeaders();
+                    getTemplate = {key:req.postDataJSON().p_key, apikey:headers.apikey, authorization:headers.authorization};
+                  }
+                  for (const row of await r.json()) {
+                    if(kind === 'summaries') data.summary.set(row.id,row);
+                    else data.details.set(row.id,row.payload?.board);
+                  }
+                } catch { }
+              });
+              await page.goto(base, {waitUntil:'domcontentloaded'});
+              await page.waitForFunction(() => document.getElementById('boardList')?.querySelector('[data-list-key^="hanjung:"] .board-open-button'),{},{timeout:30000});
+              const getIds = () => page.locator(listing).evaluateAll(items => items.map(x => x.dataset.boardCode));
+              const expected = () => [...data.summary.keys()];
+              let ids=[]; let equal=false;
+              for (let i=0; i<40 && !equal; i++) {
+                ids=await getIds(); const jsIds=expected();
+                equal = jsIds.length > 0 && ids.length === jsIds.length && new Set(ids).size === ids.length && jsIds.every(id=>ids.includes(id));
+                if(!equal) await pause(100);
+              }
+              if(!equal) mark('list and source catalog differ');
+              const listMs=Math.round(await page.evaluate(()=>performance.now()));
+              const startDetails = data.details.size;
+              if (startDetails!==0) mark('list fetched board details');
+              const width = await page.evaluate(()=>document.documentElement.scrollWidth - document.documentElement.clientWidth);
+              if (width>0 || await page.locator('input[type=password]').count()) mark('initial mobile UI');
+              const selected = ids[0];
+              const listButton = page.locator('[data-list-key="hanjung:'+selected+'"] .board-open-button');
+              await listButton.click();
+              for(let i=0; i<120 && !data.details.has(selected); i++) await pause(150);
+              const detail = data.details.get(selected);
+              if(!detail || detail.id!==selected) mark('selected record missing');
+              await page.waitForFunction(text=>document.getElementById('pourPartInput')?.value===text, detail.part || '', {timeout:15000});
+              let selectedUi = await page.evaluate(()=> new URL(location.href).searchParams.get('winterBoard') || '');
+              if (selectedUi !== selected) mark('selected record in address');
+              await page.goto(base + '?mode=hanjung', {waitUntil:'domcontentloaded'});
+              await page.waitForFunction(count => document.querySelectorAll('[data-list-key^="hanjung:"] .board-open-button').length===count,ids.length);
+              if (data.status.get('get') !== 200 || data.status.get('summaries') !== 200 || data.pageErrors || data.writesBlocked) mark('unexpected request or browser error');
+              if (!getTemplate?.key || !getTemplate.apikey) mark('missing read-only detail request');
+              let photoSlots=0, linkedPhotos=0;
+              for (const id of ids) {
+                const res = await context.request.post(db + '/rest/v1/rpc/hanjung_room_get',{
+                  headers: {apikey:getTemplate.apikey, ...(getTemplate.authorization ? {Authorization:getTemplate.authorization} : {})},
+                  data: {p_key:getTemplate.key,p_id:id},timeout:10000
+                });
+                if (res.status()!==200) mark('photo inventory response');
+                const records = await res.json();
+                const board=records[0]?.payload?.board;
+                if(records.length!==1 || board?.id!==id || !Array.isArray(board.photos)) mark('photo inventory board');
+                photoSlots += board.photos.length;
+                linkedPhotos += board.photos.filter(photo=>photo?.asset).length;
+              }
+              console.log('PHOTO_INVENTORY ' + JSON.stringify({boards:ids.length,photoSlots,linkedPhotos}));
+              console.log('LIVE_READBACK ' + JSON.stringify({winterRows:ids.length, exactIdSet:true, firstListMs:listMs, barePublicURL:true, viewportWidth:390, overflowPx:width, detailOnSelect:true, returnToList:true, firstListDetailReads:startDetails, status:Object.fromEntries(data.status), blockedWrites:data.writesBlocked, pageErrors:data.pageErrors}));
+            } finally { await browser.close(); }
+          }
+          run().catch(err=>{ const safe = ['release gate','initial mobile UI','list and source catalog differ','list fetched board details','selected record missing','selected record in address','unexpected request or browser error']; console.log('READBACK_FAILED ' + (safe.includes(err.message) ? err.message : err.name));process.exitCode=1;});
+          JS
+          node live-readback.cjs
