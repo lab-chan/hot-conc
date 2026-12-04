@@ -6535,13 +6535,28 @@ async function winterRoomRpc(room, operation, parameters = {}) {
       : conflict ? "다른 기기에서 공유본을 변경했습니다. 이 기기의 변경본을 보관했습니다."
       : denied ? "이 기기의 현장 공유 주소를 확인하세요." : "현장 공유 서버에 연결하지 못했습니다. (" + response.status + ")";
     const terminal = full || conflict || (response.status >= 400 && response.status < 500 && ![408, 429].includes(response.status));
-    throw Object.assign(new Error(message), { status: response.status, terminal, name: terminal ? "CloudBoardConflict" : "Error" });
+    throw Object.assign(new Error(message), { status: response.status, code: body?.code, terminal, name: terminal ? "CloudBoardConflict" : "Error" });
   }
   return response.json();
 }
 
 function getInactiveWinterBoardAccess() {
   return getWinterSharedRoom();
+}
+
+async function readWinterRoomSummaryPage(room, parameters) {
+  try {
+    return await winterRoomRpc(room, "summaries_with_progress", parameters);
+  } catch (error) {
+    if (error.status !== 404 || error.code !== "PGRST202") throw error;
+    return winterRoomRpc(room, "summaries", parameters);
+  }
+}
+
+function readWinterSummaryCounts({ completed_count: completed, total_count: total }) {
+  if (Number.isSafeInteger(total) && total >= HANJUNG_DEFAULT_DAY_COUNT &&
+      Number.isSafeInteger(completed) && completed >= 0 && completed <= total) return { completed, total };
+  return { completed: null, total: null };
 }
 
 async function readInactiveWinterBoardSummaries(sharedRows) {
@@ -6600,7 +6615,7 @@ async function readSharedInactiveWinterBoardSummaries(access) {
   const limit = 50;
   let after = "";
   while (true) {
-    const rows = await winterRoomRpc(access, "summaries", { p_after: after, p_limit: limit });
+    const rows = await readWinterRoomSummaryPage(access, { p_after: after, p_limit: limit });
     if (!Array.isArray(rows) || rows.length > limit) throw new Error("한중 목록을 읽지 못했습니다.");
     if (!rows.length) return summaries;
     const next = rows[rows.length - 1]?.id;
@@ -6619,8 +6634,7 @@ async function readSharedInactiveWinterBoardSummaries(access) {
         title,
         searchText: normalizeSearchText([title, row.site_name, row.site_area, row.concrete_spec].join(" ")),
         method: winterCuringMethods.get(row.curing_method),
-        completed: null,
-        total: null,
+        ...readWinterSummaryCounts(row),
         source: "shared",
       });
     }
@@ -12430,7 +12444,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         title: getPourPartInlineText(board.part, "작성 중인 대지"),
         details: [board.site?.name, method].filter(Boolean).join(" · "),
         method,
-        completed: photos ? photos.filter(isCompletedPhotoSlot).length : null, total: photos?.length ?? null,
+        completed: photos ? photos.filter(isCompletedPhotoSlot).length : board.completed, total: photos?.length ?? board.total,
         badges: board.recoveredFrom ? [["is-pending", "복구본"]] : [],
       });
       winterBoardListRows.set(board, row);
@@ -15933,7 +15947,9 @@ if (document.documentElement.dataset.season === "hanjung") {
     async function visitSharedCatalog(operation, visitPage) {
       let after = "";
       for (;;) {
-        const page = await winterRoomRpc(cloud, operation, { p_after: after, p_limit: 100 });
+        const parameters = { p_after: after, p_limit: 100 };
+        const page = operation === "summaries" ? await readWinterRoomSummaryPage(cloud, parameters)
+          : await winterRoomRpc(cloud, operation, parameters);
         visitPage(page);
         if (page.length < 100) return;
         const next = safeSegment(page[page.length - 1].id);
@@ -15966,6 +15982,7 @@ if (document.documentElement.dataset.season === "hanjung") {
             id: row.id, summaryOnly: true, remoteRevision: row.revision, pourDate: row.pour_date || "",
             part: row.part || "", site: { name: row.site_name || "", area: row.site_area || "" },
             concreteSpec: row.concrete_spec || "", curingMethod: row.curing_method || "", photos: [],
+            ...readWinterSummaryCounts(row),
           });
         }
         if (changed) scheduleWinterList();
