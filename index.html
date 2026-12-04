@@ -63,8 +63,8 @@
         });
     </script>
     <style>html:not([data-season="hanjung"]) [data-season-only="hanjung"],html[data-season="hanjung"] [data-season-only="seojung"]{display:none!important}</style>
-  <link rel="stylesheet" href="./styles.css?v=20261204-7">
-    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261204-13">
+  <link rel="stylesheet" href="./styles.css?v=20261204-14">
+    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261204-15">
   </head>
   <body>
     <div class="app curing-workspace">
@@ -297,6 +297,7 @@
           </div>
           <div class="board-notices">
             <p id="syncStatus" role="status"></p>
+            <p id="winter-cloud-error" role="status" data-season-only="hanjung" data-error="true"></p>
             <button id="winter-retry-save" class="small-button" type="button" data-season-only="hanjung" hidden>저장 다시 시도</button>
           </div>
           <div id="boardOverview" class="workspace-overview-content" aria-label="대지 요약" hidden>
@@ -352,11 +353,6 @@
               <time id="winter-season-start" datetime="2026-11-30">2026.11.30.(월)</time> ~ <time id="winter-season-end" datetime="2027-02-14">2027.02.14.(일)</time>
             </button>
           </p>
-          <section id="cloud-panel" class="cloud-panel" aria-labelledby="cloud-heading" hidden>
-            <h2 id="cloud-heading">공유 저장소</h2>
-            <p id="cloud-status" role="status"></p>
-            <div class="form-actions"><button id="cloud-save" type="button" class="small-button" hidden>공유 저장</button><button id="cloud-reload" type="button" class="small-button" hidden>공유 목록 새로고침</button></div>
-          </section>
         </section>
         </div>
       </main>
