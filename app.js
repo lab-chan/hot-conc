@@ -280,6 +280,8 @@ let boardSettingsSaveCount = 0;
 const pendingBoardSettingsContexts = new Set();
 let deletedBoardCleanupPromise = null;
 const deletedBoardCleanupRetryAt = new Map();
+const pendingDeletedBoardCodes = new Map();
+const activeDeletedBoardCleanups = new Map();
 let lastSyncedMeta = { projectName: "", pourPart: "", pourDate: "", updatedAt: "" };
 const localBoardBaseValues = new Map();
 const unresolvedLocalBoardWrites = new Set();
@@ -1516,9 +1518,11 @@ function canUseCloud() {
 async function setupCloudMode(enableWorkspace) {
   const linkedCode = state.shareCode;
   const startupBoardToken = boardLoadToken;
+  let startupDetail;
   try {
     await ensureSupabaseClient();
     const prepared = hasStartupSummerCatalog && startupSummerClient(config, "seojung");
+    if (prepared) startupDetail = workspaceSummerStart.detail;
     dbClient = prepared || window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey);
   } catch (error) {
     console.error(error);
@@ -1558,7 +1562,7 @@ async function setupCloudMode(enableWorkspace) {
     const cachedSyncedMeta = { ...lastSyncedMeta };
     linkedRead = beginCurrentCloudRead(linkedCode, boardLoadToken);
     try {
-      const usedDraft = await loadCloudBoard({ preserveCurrentOnUnavailable: true, updateListSummary: false });
+      const usedDraft = await loadCloudBoard({ preserveCurrentOnUnavailable: true, updateListSummary: false, startupDetail });
       if (!isCurrentCloudRead(linkedRead)) {
         await listReady;
         return;
@@ -1904,6 +1908,20 @@ async function readSharedBoardQuery(query) {
   }
 }
 
+async function takeStartupSummerDetail(early, code) {
+  if (early?.code !== code || early.client !== dbClient || Date.now() - early.started >= SHARED_BOARD_READ_TIMEOUT_MS) return null;
+  try {
+    const reply = await early.result;
+    if (!reply) return null;
+    const identity = await dbClient.auth.getSession();
+    const age = Date.now() - early.started;
+    if (identity.error || age < 0 || age >= SHARED_BOARD_READ_TIMEOUT_MS ||
+        (identity.data.session?.access_token || config.supabaseAnonKey) !== reply.token ||
+        (reply.read.data && reply.read.data.share_code !== code)) return null;
+    return reply.read;
+  } catch { return null; }
+}
+
 async function loadCloudBoard(options = {}) {
   const requestedShareCode = state.shareCode;
   const initialVersion = state.updatedAt;
@@ -1925,7 +1943,8 @@ async function loadCloudBoard(options = {}) {
 
   let board = null;
   if (!(createIfMissing && options.freshShareCode)) {
-    const result = await readSharedBoardQuery(dbClient.from("photo_boards").select("*, photo_entries(*)")
+    const early = options.startupDetail && await takeStartupSummerDetail(options.startupDetail, requestedShareCode);
+    const result = early || await readSharedBoardQuery(dbClient.from("photo_boards").select("*, photo_entries(*)")
       .eq("share_code", requestedShareCode).maybeSingle());
     if (!isCurrentLoad()) return null;
     if (result.error) throw result.error;
@@ -2259,20 +2278,19 @@ async function fetchCloudBoardListRows(includeExtendedColumns, client = dbClient
 function scheduleDeletedBoardCleanup(boards) {
   if (!dbClient || deletedBoardCleanupPromise || !boards?.length) return;
   const now = Date.now();
-  const targets = boards
-    .filter((board) => now >= Number(deletedBoardCleanupRetryAt.get(board.id) || 0))
-    .map((board) => ({
-      boardId: board.id,
-      shareCode: board.share_code || "",
-      entries: board.photo_entries || [],
-    }));
+  const targets = [];
+  for (const board of boards) {
+    if (!board.id || now < (deletedBoardCleanupRetryAt.get(board.id) || 0)) continue;
+    const shareCode = pendingDeletedBoardCode(board.id);
+    if (shareCode && shareCode === board.share_code) targets.push({ boardId: board.id, shareCode });
+  }
   if (!targets.length) return;
 
   deletedBoardCleanupPromise = (async () => {
     for (const target of targets) {
       try {
-        const result = await deleteCloudBoardTarget(target);
-        if (!result.deleted || result.cleanupPending || result.status === "unknown") {
+        const result = await finishDeletedBoardCleanup(target, true);
+        if (result.cleanupPending || result.status === "unknown") {
           throw new Error("Deleted board cleanup remains pending.");
         }
         deletedBoardCleanupRetryAt.delete(target.boardId);
@@ -2284,6 +2302,29 @@ function scheduleDeletedBoardCleanup(boards) {
   })().finally(() => {
     deletedBoardCleanupPromise = null;
   });
+}
+
+function deletedBoardCleanupKey(id) {
+  return "concrete-photo-board-ui:pending-board-cleanup:" +
+    JSON.stringify([String(config.supabaseUrl || "").replace(/\/$/, ""), config.bucket, id]);
+}
+
+function pendingDeletedBoardCode(id) {
+  const key = deletedBoardCleanupKey(id);
+  if (pendingDeletedBoardCodes.has(key)) return pendingDeletedBoardCodes.get(key);
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
+function setDeletedBoardCleanupPending(target, pending) {
+  const key = deletedBoardCleanupKey(target.boardId);
+  try {
+    if (pending) localStorage.setItem(key, target.shareCode);
+    else localStorage.removeItem(key);
+    pendingDeletedBoardCodes.delete(key);
+  } catch (error) {
+    pendingDeletedBoardCodes.set(key, pending ? target.shareCode : null);
+    console.warn("Could not persist this device's board cleanup", error);
+  }
 }
 
 function loadLocalBoardList() {
@@ -10522,12 +10563,36 @@ async function deleteCloudBoardTarget(target) {
 
   const markStatus = await markCloudBoardDeletedAtomically(target.boardId);
   if (markStatus === "unknown") {
+    setDeletedBoardCleanupPending(target, true);
     return { deleted: false, cleanupPending: false, status: "unknown" };
   }
   if (markStatus === "missing") {
+    setDeletedBoardCleanupPending(target, false);
     return { deleted: true, cleanupPending: false, status: "deleted" };
   }
 
+  setDeletedBoardCleanupPending(target, true);
+  return finishDeletedBoardCleanup(target, false);
+}
+
+function finishDeletedBoardCleanup(target, verify) {
+  const key = deletedBoardCleanupKey(target.boardId);
+  const current = activeDeletedBoardCleanups.get(key);
+  if (current) return current;
+  const job = cleanMarkedCloudBoard(target, verify).finally(() => activeDeletedBoardCleanups.delete(key));
+  activeDeletedBoardCleanups.set(key, job);
+  return job;
+}
+
+async function cleanMarkedCloudBoard(target, verify) {
+  if (verify) {
+    // A catalog snapshot can be stale. Only the device that requested this deletion may resume it.
+    const board = await fetchCloudBoardDeleteRecord(target.boardId);
+    if (!board || board.share_code !== target.shareCode || !isDeletedBoardRecord(board)) {
+      setDeletedBoardCleanupPending(target, false);
+      return { deleted: !board, cleanupPending: false, status: board ? "active" : "deleted" };
+    }
+  }
   let latestEntries = null;
   try {
     latestEntries = await loadCloudBoardEntriesForDeletion(target.boardId);
@@ -10571,6 +10636,7 @@ async function deleteCloudBoardTarget(target) {
   try {
     const remaining = await fetchCloudBoardDeleteRecord(target.boardId);
     const deleted = !remaining || isDeletedBoardRecord(remaining);
+    if (!remaining || !deleted) setDeletedBoardCleanupPending(target, false);
     return {
       deleted,
       cleanupPending: storageCleanupPending || Boolean(remaining),
@@ -11842,17 +11908,20 @@ if (document.documentElement.dataset.season === "hanjung") {
           ctx.stroke();
         }
         ctx.fillStyle = "#2a2a2a";
-        setForecastFont(ctx, 12, 700);
+        setForecastFont(ctx, 12, 500);
         putForecastText(ctx, label, x, 55, metricWidth - 5);
         ctx.fillStyle = "#626262";
-        setForecastFont(ctx, 10);
+        setForecastFont(ctx, 9);
         subtitles[index].forEach((line, row) => putForecastText(ctx, line, x, 61 + row * 4.5, metricWidth - 5));
         ctx.fillStyle = index ? "#303030" : "#191919";
         setForecastFont(ctx, index ? 16 : 20, 700);
         putForecastText(ctx, value, x, 70, metricWidth - 5);
       });
       const notes = [];
-      if (assessment.sampledThreeHour && assessment.note) notes.push(assessment.note);
+      const { minimum24 } = assessment;
+      if (assessment.sampledThreeHour && Number.isFinite(minimum24) && minimum24 !== 0 && Math.abs(minimum24) < 0.05) {
+        notes.push(`최저 원값 ${minimum24}℃`);
+      }
       if (Number.isFinite(assessment.minimum48)) notes.push(`48시간 참고 최저 ${forecastTemperatureText(assessment.minimum48)}`);
       if (notes.length) {
         ctx.fillStyle = "#555";
@@ -12185,7 +12254,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         minimumBasis && (assessment.sampledThreeHour ? minimumBasis : `타설일 00시 기준 24·48시간 최저 · ${minimumBasis}`),
         startAt && endAt && `${startAt} ~ ${endAt}`,
         assessment.freezeNotice,
-        note,
+        note.split(" · ").filter(part => !part.includes("현장 확인")).join(" · "),
       ].filter(Boolean).join("\n") : "";
       return Object.freeze({
         snapshot, evidenceLabels: Object.freeze(evidenceLabels), pages: Object.freeze(pages), filename: name, pageCount: pages.length,
@@ -15260,7 +15329,6 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (standalone && !forecastAssessment) {
         reasons.push("기온 판정용 예보 원문을 확인해 주세요.");
       }
-      if (forecast.selectionNote && !forecastAssessment) reasons.push(forecast.selectionNote);
       if (standalone && forecast.images[1]?.section !== "weekly") {
         reasons.push("7일 예보 화면 원본을 확인해 주세요.");
       } else if (!originalForecast && !standalone) {
@@ -16437,6 +16505,21 @@ if (document.documentElement.dataset.season === "hanjung") {
       return { board: storedDraft, capture: storedCapture, pendingId };
     }
 
+    async function readLinkedWinterDetail(room, id) {
+      const start = window.workspaceLinkedWinterRead;
+      if (start && (start.id !== id || start.key !== room.key || !start.matches())) start.close();
+      if (start?.id === id && start.key === room.key && start.matches() && !start.taken) {
+        start.taken = true;
+        const result = await start.result;
+        if (result && start.matches()) {
+          if (result.error) throw result.error.status ? winterRoomResponseError(result.error.status, result.error.code) : result.error;
+          return result.rows;
+        }
+      }
+      if (room.key !== window.HANJUNG_CONFIG?.publicRoomKey) throw new Error("현장 공유 주소가 바뀌었습니다.");
+      return winterRoomRpc(room, "get", { p_id: id });
+    }
+
     async function refreshCloudBoards(onSelectedReady, background = false) {
       if (!cloud || state.busy.has("cloud")) return;
       const author = accountScope();
@@ -16455,7 +16538,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         const imported = new Set();
         let displayedDuringRefresh = null;
         for (const id of ids) {
-          const detail = winterRoomRpc(cloud, "get", { p_id: id });
+          const detail = openLinkFirst ? readLinkedWinterDetail(cloud, id) : winterRoomRpc(cloud, "get", { p_id: id });
           if (openLinkFirst) {
             // The full list can arrive while the named board's photos download.
             // The next refresh consumes this same read, including a catalog error.
@@ -16603,6 +16686,10 @@ if (document.documentElement.dataset.season === "hanjung") {
         state.busy.delete("cloud");
         backgroundCloudTransfer = false;
         startupCloudRefresh = false;
+        if (typeof onSelectedReady === "function" && window.workspaceLinkedWinterRead) {
+          window.workspaceLinkedWinterRead.close();
+          delete window.workspaceLinkedWinterRead;
+        }
         if (openLinkFirst) cloudRefreshDue = true;
         scheduleStoredWinterBoardRefresh();
         scheduleCloudWork();
