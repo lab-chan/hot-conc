@@ -123,7 +123,11 @@ jobs:
               nodes = list(tree.iter("node"))
               chrome = [n for n in nodes if n.get("package") == "com.android.chrome"]
               last_labels = [(n.get("text") or n.get("content-desc") or "")[:80] for n in chrome if n.get("clickable") == "true"]
-              if any(n.get("resource-id", "").split("/")[-1] in {"url_bar", "location_bar", "tab_switcher_button"} for n in chrome):
+              address_present = any(
+                  n.get("resource-id", "").split("/")[-1] in {"url_bar", "location_bar", "tab_switcher_button", "search_box_text"} or
+                  any((n.get(k) or "").strip().lower() in {"search or type url", "search or type web address"} for k in ("text", "content-desc"))
+                  for n in chrome)
+              if address_present:
                   break
               checked = next((n for n in chrome if n.get("class") == "android.widget.CheckBox" and n.get("checked") == "true"), None)
               if checked is not None:
