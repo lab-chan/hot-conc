@@ -4025,7 +4025,7 @@ async function handlePhotoSelection(photoType, startDay, files) {
     const doneText = completed > 0
       ? `${typeConfig.label} 사진 ${completed}장을 등록했습니다.`
       : `${typeConfig.label} 사진을 등록하지 못했습니다.`;
-    showToast(`${doneText}${overflowText}${invalidText}${failedText}`);
+    if (overflowCount || invalidCount || failed) showToast(`${doneText}${overflowText}${invalidText}${failedText}`);
   } catch (error) {
     console.error(error);
     await loadBoardList();
@@ -5388,7 +5388,6 @@ async function addDaySlot() {
   if (state.shareCode === shareCode && boardLoadToken === loadToken && activePhotoType === PHOTO_TYPES.CURING) {
     summerDayWorkspace.select(nextDay, true);
   }
-  showToast(`${getPhotoSlotLabel(nextDay, PHOTO_TYPES.CURING)}을(를) 추가했습니다.`);
 }
 
 async function addPhotoSlot(photoType = activePhotoType) {
@@ -9968,7 +9967,6 @@ async function createNewBoard() {
     renderAll();
     if (warnings.length) setSyncStatus(warnings.join("\n"));
     else if (dbClient) setSyncStatus("");
-    showToast(`${formatListDate(state.pourDate)} 새 사진대지를 만들었습니다.`);
   } finally {
     isCreatingBoard = false;
     elements.newBoardButton.removeAttribute("aria-busy");
@@ -11444,7 +11442,7 @@ if (document.documentElement.dataset.season === "hanjung") {
     const weeklyFrameTop = weeklyTitleTop + 7;
     const weeklyFrameHeight = 51.25;
     const hourlyTitleTop = weeklyFrameTop + weeklyFrameHeight + 15;
-    const forecastContentBottom = 297 - 30;
+    const forecastContentBottom = 297 - 20;
     const forecastTemperature = new Intl.NumberFormat("ko-KR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
     const forecastTemperatureText = value => value === null ? "—" : `${forecastTemperature.format(value)} ℃`;
 
@@ -11536,7 +11534,6 @@ if (document.documentElement.dataset.season === "hanjung") {
         putForecastText(ctx, value, x, 68, metricWidth - 5);
       });
       const notes = [];
-      if (assessment.windowScope === "through15") notes.push("익일 18시 예보 미확보");
       if (assessment.sampledThreeHour && assessment.note) notes.push(assessment.note);
       if (Number.isFinite(assessment.minimum48)) notes.push(`48시간 참고 최저 ${forecastTemperatureText(assessment.minimum48)}`);
       if (notes.length) {
@@ -11570,7 +11567,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       }
     }
 
-    function drawForecastFrame(ctx, image, top, height, crop) {
+    function drawForecastFrame(ctx, image, top, height, crop, fill = false) {
       const scale = PRINT_MM_SCALE_EXPORT;
       const left = forecastFrameLeft;
       const width = forecastFrameWidth;
@@ -11580,7 +11577,8 @@ if (document.documentElement.dataset.season === "hanjung") {
         throw new Error("예보 원본의 표시 범위를 확인할 수 없습니다.");
       }
       const ratio = Math.min(width / cropWidth, height / cropHeight);
-      const drawWidth = cropWidth * ratio, drawHeight = cropHeight * ratio;
+      const drawWidth = fill ? width : cropWidth * ratio;
+      const drawHeight = fill ? height : cropHeight * ratio;
       ctx.drawImage(image, x, y, cropWidth, cropHeight, (left + (width - drawWidth) / 2) * scale,
         (top + height - drawHeight) * scale, drawWidth * scale, drawHeight * scale);
     }
@@ -11613,7 +11611,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         const lastDate = addDate(pourDate, 1).slice(5).replace("-", ".");
         drawForecastCaption(ctx, "시간별 예보", titleTop, `${lastDate} 18시까지`);
         const top = titleTop + 7;
-        drawForecastFrame(ctx, image, top, forecastContentBottom - top, range.crop);
+        drawForecastFrame(ctx, image, top, forecastContentBottom - top, range.crop, true);
         return [await canvasToJpegDataUrl(canvas, PRINT_EXPORT_JPEG_QUALITY)];
       }
       if (!isValidDateKey(pourDate) || range.rangeEnd !== addDate(pourDate, 6) || sections.some(({ src }) => !src)) {
@@ -11630,10 +11628,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       const rangeIssue = separateIssue ? `예보 ${global.HanjungWeather.labelTime(range.issuedAt)} 발표` : "";
       drawForecastCaption(ctx, "7일 예보", weeklyTitleTop, rangeIssue);
       drawForecastFrame(ctx, rangeImage, weeklyFrameTop, weeklyFrameHeight, range.crop);
-      if (day.hourlyDirectMissing) {
-        drawForecastCaption(ctx, "시간별 예보", hourlyTitleTop, "시간별 예보 직접 캡처 미확보");
-        return [await canvasToJpegDataUrl(canvas, PRINT_EXPORT_JPEG_QUALITY)];
-      }
+      if (day.hourlyDirectMissing) return [await canvasToJpegDataUrl(canvas, PRINT_EXPORT_JPEG_QUALITY)];
       const nextDate = addDate(pourDate, 1).slice(5).replace("-", ".");
       const targetDate = pourDate.slice(5).replace("-", ".");
       let dateRange = `${targetDate} 24시까지`;
@@ -11652,7 +11647,7 @@ if (document.documentElement.dataset.season === "hanjung") {
           forecastFrameLeft + 33, hourlyTitleTop, 69);
       }
       const top = hourlyTitleTop + 7;
-      drawForecastFrame(ctx, hourlyImage, top, forecastContentBottom - top, hourly.crop);
+      drawForecastFrame(ctx, hourlyImage, top, forecastContentBottom - top, hourly.crop, true);
       return [await canvasToJpegDataUrl(canvas, PRINT_EXPORT_JPEG_QUALITY)];
     }
 
@@ -11830,7 +11825,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         hourly?.section === "hourly48" && !hourly.crop ? "48시간 예보" :
         hourly?.section === "hourly48" ? "시간별 예보 · 다음 날 18시까지" :
         hourly?.section === "hourly-window" ? `시간별 예보 · 타설일 ${hourly.startHour}시~다음 날 18시` :
-        hourly?.section === "hourly-prefix" ? "기상청 3시간 예보 · 다음 날 15시까지" : "48시간 연속 원본 미확보";
+        hourly?.section === "hourly-prefix" ? "기상청 3시간 예보 · 다음 날 15시까지" : "";
       const evidenceLabels = source?.section === "three-hour" ? [
         [evidence[1]?.label, source.label, ...(assessment.sampledThreeHour ? forecastMetrics(assessment).map(([label, value]) => `${label} ${value}`) : []),
           forecastLookupLabel(source.issuedAt)].filter(Boolean).join(" · "),
@@ -11910,10 +11905,8 @@ if (document.documentElement.dataset.season === "hanjung") {
       dialog.dataset.weatherPrintChoice = "";
       dialog.className = "confirm-dialog";
       dialog.setAttribute("aria-labelledby", "weather-print-choice-title");
-      dialog.setAttribute("aria-describedby", "weather-print-choice-help");
       dialog.innerHTML = `<form method="dialog">
         <h2 id="weather-print-choice-title" class="confirm-title">기상증빙 출력</h2>
-        <p id="weather-print-choice-help" class="confirm-message">원본 PNG와 출처가 필요하면 PDF를 저장하세요. 인쇄 창에서 저장한 PDF에는 인쇄 화면만 담깁니다.</p>
         <div class="confirm-actions">
           <button type="submit" value="save" class="primary-button" data-weather-output="save" autofocus>원본 포함 PDF 저장</button>
           <button type="submit" value="print" class="small-button" data-weather-output="print">종이 인쇄</button>
@@ -13388,7 +13381,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         if (current()?.id === id || (!board && !current() && target.selection === winterSelectionVersion)) {
           setActive(id, !board);
         } else renderList();
-        report(`사진 ${items.length}장을 저장했습니다.`);
+        report("");
         return true;
       } catch (error) {
         if (error?.name === "BoardRevisionConflict") {
@@ -13426,7 +13419,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         delete photo.asset;
         photo.blob = blob;
         photo.takenAt = new Date().toISOString();
-        if (await updateBoard(board, { photos: true })) report("사진을 저장했습니다.");
+        if (await updateBoard(board, { photos: true })) report("");
       } catch (error) {
         report(error.message, true);
       } finally {
@@ -13448,7 +13441,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         if (current() || selection !== winterSelectionVersion) throw new Error("대지가 바뀌었습니다. 사진을 다시 선택해 주세요.");
         const photos = freshSlots();
         Object.assign(photos[index], { blob, takenAt: new Date().toISOString() });
-        if (await startBoard(photos)) report("사진을 저장했습니다.");
+        if (await startBoard(photos)) report("");
       } catch (error) {
         report(error.message, true);
       } finally {
@@ -14868,13 +14861,13 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (standalone && !forecastAssessment) {
         reasons.push("기온 판정용 예보 원문을 확인해 주세요.");
       }
-      if (forecast.selectionNote) reasons.push(forecast.selectionNote);
+      if (forecast.selectionNote && !forecastAssessment) reasons.push(forecast.selectionNote);
       if (standalone && forecast.images[1]?.section !== "weekly") {
         reasons.push("7일 예보 화면 원본을 확인해 주세요.");
       } else if (!originalForecast && !standalone) {
         reasons.push(forecast.error || "기상청 7일 예보와 타설일 24시간 예보의 화면 원본이 모두 필요합니다.");
-      } else if (originalForecast && !forecast.images.some(image => image.section === "hourly48")) {
-        reasons.push("48시간 연속 원본 미확보");
+      } else if (originalForecast && !forecast.images.some(image => ["hourly48", "hourly-prefix", "hourly-window"].includes(image.section))) {
+        reasons.push("익일 시간별 예보 원본 없음");
       }
       if ((originalForecast && !forecastAssessment) || forecastAssessment?.status === "insufficient") {
         reasons.push("판정용 예보 부족");
@@ -15274,7 +15267,7 @@ if (document.documentElement.dataset.season === "hanjung") {
           url.searchParams.delete("board");
           url.searchParams.set("winterBoard", id);
           history.replaceState(null, "", url);
-          report("선택한 공유 대지와 사진을 불러오는 중입니다.");
+          report("");
           prioritizeSharedSelection = true;
           nextCloudRead = 0;
           skippedCloudRevisions.delete(id);
