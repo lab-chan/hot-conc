@@ -223,17 +223,133 @@
           start.key === config.supabaseAnonKey && start.bucket === config.bucket ? start.client : null;
       }
 
+      function beginSummerLinkRead(client, code, key) {
+        if (!code || !client.auth?.getSession || !navigator.onLine || document.hidden || params.has("newBoardRequest") ||
+            params.getAll("board").length !== 1 || params.getAll("mode").length > 1) return null;
+        try {
+          if (localStorage.getItem("concrete-photo-board-ui:hidden-board-codes")) return null;
+        } catch { return null; }
+        const result = (async () => {
+          const identity = await client.auth.getSession();
+          if (identity.error) return null;
+          const token = identity.data.session?.access_token || key;
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 15000);
+          try {
+            const read = await client.from("photo_boards").select("*, photo_entries(*)")
+              .eq("share_code", code).maybeSingle().setHeader("Authorization", "Bearer " + token).abortSignal(controller.signal);
+            return { token, read };
+          } finally { clearTimeout(timer); }
+        })().catch(() => null);
+        return { code, client, started: Date.now(), result };
+      }
+
       function publicSummerCatalogClient(config) {
         return window.supabase?.createClient ? window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey, {
           auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
         }) : { publicCatalogUrl: config.supabaseUrl, key: config.supabaseAnonKey };
       }
 
+      // Only the key is read. Local photos and a possible offline draft stay untouched.
+      function missingLinkedWinterBoard(id) {
+        return new Promise(resolve => {
+          const timer = setTimeout(() => resolve(false), 850);
+          const finish = missing => { clearTimeout(timer); resolve(missing); };
+          try {
+            const open = indexedDB.open("hanjung-field-boards");
+            let absent = false;
+            open.onupgradeneeded = () => { absent = true; open.transaction.abort(); };
+            open.onerror = () => finish(absent);
+            open.onblocked = () => finish(false);
+            open.onsuccess = () => {
+              const db = open.result;
+              try {
+                const query = db.transaction("boards").objectStore("boards").count(id);
+                query.onsuccess = () => finish(query.result === 0);
+                query.onerror = () => finish(false);
+              } catch { finish(false); }
+              finally { db.close(); }
+            };
+          } catch { finish(false); }
+        });
+      }
+
+      function startLinkedWinterRead() {
+        const field = window.HANJUNG_CONFIG, href = location.href;
+        const ids = [...params.getAll("winterBoard"), ...params.getAll("board")];
+        const id = ids[0];
+        if (!navigator.onLine || ids.length !== 1 || params.getAll("mode").length > 1 ||
+            (params.has("mode") && params.get("mode") !== "hanjung") || params.has("newBoardRequest") ||
+            !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id) ||
+            !field?.supabaseUrl || !field.supabasePublishableKey || !/^[a-f0-9]{64}$/.test(field.publicRoomKey || "")) return;
+        try {
+          const endpoint = new URL(field.supabaseUrl);
+          if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash ||
+              (endpoint.protocol !== "https:" && !(endpoint.protocol === "http:" && ["127.0.0.1","localhost","[::1]"].includes(endpoint.hostname)))) return;
+          const next = JSON.parse(sessionStorage.getItem("concrete-photo-board-ui:next-list-view"));
+          if (next?.destination === href) return;
+        } catch { return; }
+        const url = field.supabaseUrl.replace(/\/$/, ""), key = field.publicRoomKey, apiKey = field.supabasePublishableKey;
+        const began = Date.now();
+        const selected = () => Date.now() >= began && Date.now() - began < 15000 && !document.hidden && location.href === href && window.HANJUNG_CONFIG?.publicRoomKey === key &&
+          window.HANJUNG_CONFIG?.supabaseUrl?.replace(/\/$/, "") === url && window.HANJUNG_CONFIG?.supabasePublishableKey === apiKey;
+        let closed = false, expiry;
+        const close = () => {
+          closed = true;
+          clearTimeout(expiry);
+          document.removeEventListener("visibilitychange", dismiss);
+          window.removeEventListener("pagehide", close);
+          const label = document.getElementById("workspaceLinkedBoardStatus");
+          if (label) { label.hidden = true; label.textContent = ""; }
+          const line = document.getElementById("workspaceLinkedBoardLine");
+          if (line) line.textContent = "";
+        };
+        const dismiss = () => { if (!selected()) close(); };
+        document.addEventListener("visibilitychange", dismiss);
+        window.addEventListener("pagehide", close, { once: true });
+        const result = missingLinkedWinterBoard(id).then(async missing => {
+          if (!missing || !selected() || closed) return null;
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 15000);
+          try {
+            const response = await fetch(url + "/rest/v1/rpc/hanjung_room_get", { method: "POST", credentials: "omit",
+              redirect: "error", cache: "no-store", referrerPolicy: "no-referrer", signal: controller.signal,
+              headers: { apikey: apiKey, "Content-Type": "application/json" }, body: JSON.stringify({ p_key: key, p_id: id }) });
+            if (!response.ok) { const body = await response.json().catch(() => null); return { error: { status: response.status, code: body?.code } }; }
+            const rows = await response.json();
+            if (!Array.isArray(rows) || rows.length > 1) throw new Error("연결한 대지를 확인하지 못했습니다.");
+            const row = rows[0], board = row?.payload?.board;
+            if (row?.id === id && Number.isSafeInteger(row.revision) && row.revision > 0 && row.payload?.schema === 1 &&
+                board?.id === id && Array.isArray(board.photos) && typeof board.part === "string" && /^\d{4}-\d{2}-\d{2}$/.test(board.pourDate)) {
+              const show = () => {
+                const label = document.getElementById("workspaceLinkedBoardStatus");
+                const line = document.getElementById("workspaceLinkedBoardLine");
+                if (!label || !line || closed || !selected()) return;
+                label.textContent = "공유 대지 확인 · " + board.pourDate + " · " + (board.part.trim().slice(0, 180) || "작성 중인 대지");
+                line.textContent = label.textContent;
+                label.hidden = false;
+              };
+              void missingLinkedWinterBoard(id).then(stillMissing => {
+                if (!stillMissing || closed || !selected()) return;
+                if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", show, { once: true });
+                else show();
+              });
+            }
+            return { rows };
+          } catch (error) { return { error }; }
+          finally { clearTimeout(timeout); }
+        });
+        expiry = setTimeout(close, 15000);
+        window.workspaceLinkedWinterRead = { id, key, href, result, close, matches: () => !closed && selected() };
+      }
+
       workspaceStartupReady.then(() => {
         const config = window.CONCRETE_PHOTO_CONFIG;
         const season = document.documentElement.dataset.season;
         if (document.hidden) return;
-        if (params.get("winterBoard") || params.get("board")) {
+        const linkedSummer = season === "seojung" && !params.get("winterBoard") && params.get("board");
+        if (!linkedSummer && (params.get("winterBoard") || params.get("board"))) {
+          if (season === "hanjung") startLinkedWinterRead();
           if (season === "seojung" && config?.supabaseUrl && config.supabaseAnonKey && config.bucket && !window.supabase) {
             const sdk = document.createElement("link");
             sdk.rel = "preload";
@@ -244,7 +360,7 @@
           return;
         }
         const winter = window.HANJUNG_CONFIG;
-        if (winter?.supabaseUrl && winter.supabasePublishableKey && /^[a-f0-9]{64}$/.test(winter.publicRoomKey || "")) {
+        if (!linkedSummer && winter?.supabaseUrl && winter.supabasePublishableKey && /^[a-f0-9]{64}$/.test(winter.publicRoomKey || "")) {
           const url = winter.supabaseUrl.replace(/\/$/, "");
           const key = winter.publicRoomKey;
           const publishableKey = winter.supabasePublishableKey;
@@ -267,9 +383,11 @@
           try {
             const client = season === "hanjung" ? publicSummerCatalogClient(config)
               : window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey);
-            const first = readWorkspaceSummerPage(client, true, 0).catch(error => ({ data: null, error }));
+            const first = linkedSummer ? null
+              : readWorkspaceSummerPage(client, true, 0).catch(error => ({ data: null, error }));
             workspaceSummerStart = { client, first, season, url: config.supabaseUrl,
-              key: config.supabaseAnonKey, bucket: config.bucket, started: Date.now() };
+              key: config.supabaseAnonKey, bucket: config.bucket, started: Date.now(),
+              detail: linkedSummer && beginSummerLinkRead(client, linkedSummer, config.supabaseAnonKey) };
           } catch { /* The main application can retry its usual connection. */ }
         };
         if (season === "hanjung" || window.supabase) return startRead();
@@ -282,8 +400,8 @@
     </script>
     <script async src="./config.js?v=20261204-12" onload="finishWorkspaceConfig()" onerror="finishWorkspaceConfig()"></script>
     <style>html:not([data-season="hanjung"]) [data-season-only="hanjung"],html[data-season="hanjung"] [data-season-only="seojung"]{display:none!important}</style>
-  <link rel="stylesheet" href="./styles.css?v=20261204-19">
-    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261204-21">
+  <link rel="stylesheet" href="./styles.css?v=20261204-22">
+    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261204-22">
   </head>
   <body>
     <div class="app curing-workspace">
@@ -426,6 +544,7 @@
 
 
       <p id="winterStorageError" class="inline-notice" role="alert" data-season-only="hanjung" hidden></p>
+      <p id="workspaceLinkedBoardStatus" class="workspace-sr-only" role="status" hidden></p>
       <main class="layout" inert>
         <section id="boardListSection" class="board-list-section" aria-label="사진대지 목록">
           <div class="panel-heading">
@@ -454,7 +573,7 @@
             <div id="boardList" class="board-list" aria-busy="true">
               <div class="workspace-list-skeleton" data-list-key="loading" role="status">
                 <span class="workspace-sr-only">사진대지 목록을 확인하는 중입니다.</span>
-                <i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i>
+                <i id="workspaceLinkedBoardLine" aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i>
               </div>
             </div>
           </div>
