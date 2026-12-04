@@ -10590,7 +10590,37 @@ async function resizePhotoToJpeg(file, maxWidth = IMAGE_MAX_WIDTH, maxHeight = I
   canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio));
   canvas.height = Math.max(1, Math.round(image.naturalHeight * ratio));
   await drawResizedPhoto(canvas.getContext("2d"), image, file, ratio);
-  return canvasToJpegBlob(canvas, IMAGE_QUALITY);
+  return encodePhotoJpeg(canvas, IMAGE_QUALITY);
+}
+
+function decodeBase64Bytes(base64) {
+  if (typeof Uint8Array.fromBase64 === "function") return Uint8Array.fromBase64(base64);
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < bytes.length; index++) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+async function encodePhotoJpeg(canvas, quality) {
+  try {
+    const blob = await canvasToJpegBlob(canvas, quality);
+    if (blob.type === "image/jpeg" && blob.size > 0) return blob;
+  } catch { /* Some browsers only support JPEG export through a data URL. */ }
+
+  try {
+    const prefix = "data:image/jpeg;base64,";
+    const url = canvas.toDataURL("image/jpeg", quality);
+    if (url.startsWith(prefix)) {
+      const bytes = decodeBase64Bytes(url.slice(prefix.length));
+      if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff &&
+          bytes[bytes.length - 2] === 0xff && bytes[bytes.length - 1] === 0xd9) {
+        const jpeg = new Blob([bytes], { type: "image/jpeg" });
+        const image = await loadPhotoImage(jpeg);
+        if (image.naturalWidth === canvas.width && image.naturalHeight === canvas.height) return jpeg;
+      }
+    }
+  } catch { /* The browser can also deny or return an unreadable data URL. */ }
+  throw new Error("이 브라우저에서 사진을 변환할 수 없습니다. 다른 브라우저에서 사진을 다시 등록해 주세요.");
 }
 
 function canvasToJpegBlob(canvas, quality) {
@@ -10871,14 +10901,6 @@ if (document.documentElement.dataset.season === "hanjung") {
   document.getElementById("standardPanel").setAttribute("aria-label", "한중 콘크리트 시방서 요약");
   const failedOutputPhotos = new WeakMap();
   const verifiedForecastPngHashes = new WeakMap();
-
-  function decodeBase64Bytes(base64) {
-    if (typeof Uint8Array.fromBase64 === "function") return Uint8Array.fromBase64(base64);
-    const binary = atob(base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let index = 0; index < bytes.length; index++) bytes[index] = binary.charCodeAt(index);
-    return bytes;
-  }
 
   function curingHoldLabel(photo) {
     if (photo?.warmHold === true) return "기온 상승으로 양생 대기";
@@ -12995,8 +13017,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       context.fillStyle = "#fff";
       context.fillRect(0, 0, canvas.width, canvas.height);
       await drawResizedPhoto(context, image, file, ratio);
-      return new Promise((resolve, reject) => canvas.toBlob(blob => blob
-        ? resolve(blob) : reject(new Error("사진을 변환하지 못했습니다.")), "image/jpeg", 0.7));
+      return encodePhotoJpeg(canvas, 0.7);
     }
 
     function availableForWinterPhotoBatch(photo) {
