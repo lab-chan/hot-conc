@@ -6649,7 +6649,7 @@ function readCachedInactiveWinterBoardSummaries(scope, ids) {
             const photos = Array.isArray(board.photos) ? board.photos : [];
             const total = getWinterPhotoDayCount(photos);
             const completed = photos.slice(0, total).filter((photo) =>
-              (photo?.blob instanceof Blob && photo.blob.size > 0) ||
+              winterBlobBytes(photo?.blob) > 0 ||
               (!photo?.blob && !photo?.asset && (photo?.warmHold === true || photo?.snow === true))
             ).length;
             const pourDate = typeof board.pourDate === "string" ? board.pourDate : "";
@@ -6694,12 +6694,83 @@ function readCachedInactiveWinterBoardSummaries(scope, ids) {
   });
 }
 
+const winterStoredBlobFormat = "hanjung-blob-v1";
+
+function isStoredWinterBlob(value) {
+  return value?.format === winterStoredBlobFormat && value.bytes instanceof ArrayBuffer;
+}
+
+function winterBlobBytes(value) {
+  if (value instanceof Blob) return value.size;
+  return isStoredWinterBlob(value) ? value.bytes.byteLength : 0;
+}
+
 function capturePhotoBytes(capture) {
-  return (capture?.blob?.size || 0) + (capture?.detailBlob?.size || 0);
+  return winterBlobBytes(capture?.blob) + winterBlobBytes(capture?.detailBlob);
 }
 
 function winterBoardPhotoBytes(board) {
-  return capturePhotoBytes(board.pendingCapture) + (board.photos || []).reduce((sum, photo) => sum + (photo?.blob?.size || 0), 0);
+  return capturePhotoBytes(board.pendingCapture) + (board.photos || []).reduce((sum, photo) => sum + winterBlobBytes(photo?.blob), 0);
+}
+
+function readBlobAsArrayBuffer(blob) {
+  if (typeof blob.arrayBuffer === "function") return blob.arrayBuffer();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
+function mapWinterAttachmentRows(store, record, mapRow) {
+  if (store === "captures") return mapRow(record);
+  const board = { ...record };
+  if (Array.isArray(record.photos)) board.photos = record.photos.map(mapRow);
+  if (record.pendingCapture) board.pendingCapture = mapRow(record.pendingCapture);
+  return board;
+}
+
+async function encodeWinterStoredRecord(store, record) {
+  const pending = [];
+  const copy = mapWinterAttachmentRows(store, record, row => {
+    if (!row) return row;
+    let result = row;
+    for (const key of ["blob", "detailBlob"]) {
+      const blob = row[key];
+      if (!(blob instanceof Blob)) continue;
+      if (result === row) result = { ...row };
+      pending.push(readBlobAsArrayBuffer(blob).then(bytes => {
+        const stored = { format: winterStoredBlobFormat, bytes, type: blob.type };
+        if (typeof File === "function" && blob instanceof File) {
+          stored.name = blob.name;
+          stored.lastModified = blob.lastModified;
+        }
+        result[key] = stored;
+      }));
+    }
+    return result;
+  });
+  if (!pending.length) return record;
+  await Promise.all(pending);
+  copy.storageBlobFormat = winterStoredBlobFormat;
+  return copy;
+}
+
+function restoreWinterStoredRecord(store, record) {
+  if (record?.storageBlobFormat !== winterStoredBlobFormat || (store !== "boards" && store !== "captures")) return record;
+  const restored = mapWinterAttachmentRows(store, record, row => {
+    for (const key of ["blob", "detailBlob"]) {
+      const stored = row?.[key];
+      if (!isStoredWinterBlob(stored)) continue;
+      row[key] = typeof stored.name === "string" && typeof File === "function"
+        ? new File([stored.bytes], stored.name, { type: stored.type, lastModified: stored.lastModified })
+        : new Blob([stored.bytes], { type: stored.type });
+    }
+    return row;
+  });
+  delete restored.storageBlobFormat;
+  return restored;
 }
 
 const winterBoardChangeKey = "hanjung-field-boards:committed-change";
@@ -11755,16 +11826,46 @@ if (document.documentElement.dataset.season === "hanjung") {
     function readAll(store) {
       return new Promise((resolve, reject) => {
         const request = state.database.transaction(store).objectStore(store).getAll();
-        request.onsuccess = () => resolve(request.result);
+        request.onsuccess = () => {
+          try { resolve(request.result.map(record => restoreWinterStoredRecord(store, record))); }
+          catch (error) { reject(error); }
+        };
         request.onerror = () => reject(request.error);
       });
     }
 
-    function write(store, value, expectedRevision, attachment, photoBatch) {
+    let storeWinterBlobsAsBytes = false;
+
+    async function write(store, value, expectedRevision, attachment, photoBatch) {
+      if (store !== "boards") return writeTransaction(store, value, expectedRevision, attachment, photoBatch);
+      let blobError;
+      if (!storeWinterBlobsAsBytes) {
+        try { return await writeTransaction(store, value, expectedRevision, attachment, photoBatch); }
+        catch (error) {
+          if (error?.name !== "DataCloneError" && !/prepar(?:e|ing) blob\/file data to be stored/i.test(error?.message)) throw error;
+          blobError = error;
+        }
+      }
+      // Blob reads must finish outside the transaction. The fresh transaction rechecks the revision and batch.
+      const capture = attachment && !attachment.reuse ? attachment.capture : null;
+      const [savedBoard, savedCapture] = await Promise.all([
+        encodeWinterStoredRecord("boards", value),
+        capture && encodeWinterStoredRecord("captures", capture),
+      ]);
+      const converted = savedBoard !== value || savedCapture !== capture;
+      if (blobError && !converted) throw blobError;
+      const savedAttachment = savedCapture && savedCapture !== capture ? { ...attachment, capture: savedCapture } : attachment;
+      await writeTransaction(store, savedBoard, expectedRevision, savedAttachment, photoBatch);
+      if (converted) storeWinterBlobsAsBytes = true;
+    }
+
+    function writeTransaction(store, value, expectedRevision, attachment, photoBatch) {
       return new Promise((resolve, reject) => {
         const transaction = state.database.transaction(attachment ? [store, "captures"] : store, "readwrite");
         const table = transaction.objectStore(store);
         let failure;
+        // Some engines report the Blob preparation error on the request and a generic abort on the transaction.
+        transaction.onerror = event => { if (!failure) failure = event.target.error; };
         transaction.oncomplete = () => {
           photoBatch?.signal.removeEventListener("abort", cancelBatch);
           resolve();
@@ -12182,7 +12283,10 @@ if (document.documentElement.dataset.season === "hanjung") {
     function readStoredRecord(store, id) {
       return new Promise((resolve, reject) => {
         const request = state.database.transaction(store).objectStore(store).get(id);
-        request.onsuccess = () => resolve(request.result);
+        request.onsuccess = () => {
+          try { resolve(restoreWinterStoredRecord(store, request.result)); }
+          catch (error) { reject(error); }
+        };
         request.onerror = () => reject(request.error);
       });
     }
@@ -15171,7 +15275,7 @@ if (document.documentElement.dataset.season === "hanjung") {
     }
 
     async function uploadAsset(board, blob, kind) {
-      const hash = await digestHex(await blob.arrayBuffer());
+      const hash = await digestHex(await readBlobAsArrayBuffer(blob));
       const mixed = await digestHex(new TextEncoder().encode(`${board.id}:${kind}:${hash}`));
       const id = `${mixed.slice(0, 8)}-${mixed.slice(8, 12)}-4${mixed.slice(13, 16)}-8${mixed.slice(17, 20)}-${mixed.slice(20, 32)}`;
       const path = [safeSegment(state.session.user.id), safeSegment(board.id), id].join("/");
@@ -15203,10 +15307,10 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (parts.length !== 3 || parts[1] !== boardId) throw new Error("공유 첨부자료 경로가 대지와 일치하지 않습니다.");
       const path = parts.map(safeSegment).join("/");
       if (cached?.blob && cached.asset?.path === asset.path && cached.asset?.sha256 === asset.sha256 &&
-          await digestHex(await cached.blob.arrayBuffer()) === asset.sha256) return cached.blob;
+          await digestHex(await readBlobAsArrayBuffer(cached.blob)) === asset.sha256) return cached.blob;
       const response = await requiredResponse(await cloudRequest(`/storage/v1/object/authenticated/hanjung-assets/${path}`));
       const blob = await response.blob();
-      if (await digestHex(await blob.arrayBuffer()) !== asset.sha256) throw new Error("공유 첨부자료의 원본이 일치하지 않습니다.");
+      if (await digestHex(await readBlobAsArrayBuffer(blob)) !== asset.sha256) throw new Error("공유 첨부자료의 원본이 일치하지 않습니다.");
       return blob;
     }
 
