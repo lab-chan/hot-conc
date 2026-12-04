@@ -10,8 +10,8 @@ jobs:
     steps:
       - name: Verify release bytes and read the complete public summer catalog
         env:
-          TARGET_RELEASE: '5365bf688f985d11fd7724ea62199e11d344f7b5'
-          EXPECTED_CORE: '{"app.js":"ba594b74f7b875b0993da687494ef2f0083606a5","config.js":"e0dddbaab2ff66c4f5ee8aaee5bf2a9feb065bea","index.html":"1c964566e2cc937058577d553f3352efe9eecd32","styles.css":"8a6f355cb454d61401ec3841967fc62f762fb5e7"}'
+          TARGET_RELEASE: '2b3f71c01a4c30296dc6c2fb1745b7b9da88b2e0'
+          EXPECTED_CORE: '{"app.js":"2bbba9ff96ba25a56f41ef94bbbeefb7e18dc82f","config.js":"e0dddbaab2ff66c4f5ee8aaee5bf2a9feb065bea","index.html":"5d0ddc825dffa9bdbea65c55f8198f717309a69d","styles.css":"0ce21c1c1e6fe9c390e9cc93bb5fa6043afca581"}'
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
@@ -31,10 +31,11 @@ jobs:
             const until=async (f,msg)=>{for(let i=0;i<180;i++){if(await f())return;await pause(100)}throw Error(msg)};
             const browser=await chromium.launch({executablePath:process.env.CHROME_EXE,args:['--no-sandbox']});
             try {
-              const ctx=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block',timezoneId:'Asia/Seoul'});
               let blockedWrites=0,forwardedWrites=0,jsErrors=0,chosen=null,detail=null,listTiming;
               const stages=[],kinds=new Map(),core=new Map(),pages=new Map(); let seenTotal=null;
               const readRpcs=new Set(['hanjung_room_summaries_with_progress','hanjung_room_summaries','hanjung_room_list','hanjung_room_get','hanjung_room_asset_info','hanjung_room_get_chunk']);
+              async function freshReadContext(){
+              const ctx=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block',timezoneId:'Asia/Seoul'});
               await ctx.routeWebSocket('**/*',socket=>socket.close());
               await ctx.route('**/*',async route=>{
                 const req=route.request(), u=new URL(req.url()), m=req.method();
@@ -47,14 +48,19 @@ jobs:
                 if(!['GET','HEAD','OPTIONS'].includes(m)){blockedWrites++;const label=m+' '+(u.origin===db?u.pathname.split('/').slice(0,5).join('/'):'other');kinds.set(label,(kinds.get(label)||0)+1);}
                 await route.abort();
               });
+              await ctx.addInitScript(()=>{window.summerQaBeforeApp={local:localStorage.length,session:sessionStorage.length};});
+              return ctx;
+              }
+              const ctx=await freshReadContext();
               const page=await ctx.newPage();
               const tasks=[];const issues=[];
+              function observe(page, onDetail, loadedCore){
               page.on('pageerror',()=>{jsErrors++});
               page.on('response',response=>{
                 const p=(async()=>{
                   const req=response.request(),u=new URL(response.url());
                   if(u.origin==='https://lab-chan.github.io'&&['/hot-conc/','/hot-conc/app.js','/hot-conc/config.js','/hot-conc/styles.css'].includes(u.pathname)&&response.ok()){
-                    const file=u.pathname.split('/').at(-1)||'index.html';const b=await response.body();assert.equal(git(b),expectedCore[file],'published bytes differ for '+file);core.set(file,true);return;
+                    const file=u.pathname.split('/').at(-1)||'index.html';const b=await response.body();assert.equal(git(b),expectedCore[file],'published bytes differ for '+file);loadedCore.set(file,true);return;
                   }
                   if(u.origin!==db)return;
                   if(!['GET','HEAD','OPTIONS'].includes(req.method())&&!(req.method()==='POST'&&u.pathname.startsWith('/rest/v1/rpc/')&&readRpcs.has(u.pathname.slice('/rest/v1/rpc/'.length))))forwardedWrites++;
@@ -67,13 +73,16 @@ jobs:
                     if(seenTotal!==null)assert.equal(seenTotal,Number(match[3]),'changing inventory');seenTotal=Number(match[3]);pages.set(start,rows);
                   }else if(chosen && s.get('share_code')==='eq.'+chosen && (s.get('select')||'').includes('photo_entries')){
                     const payload=await response.json();const rows=Array.isArray(payload)?payload:[payload];
-                    if(rows.length===1&&rows[0]?.share_code===chosen)detail=rows[0];
+                    if(rows.length===1&&rows[0]?.share_code===chosen)onDetail(rows[0]);
                   }
                 })().catch(e=>issues.push(e.message));tasks.push(p);
               });
+              }
+              observe(page, row=>{detail=row;}, core);
               const t=await page.goto(home,{waitUntil:'commit'});assert.equal(t?.status(),200);
               const first=page.locator(buttons).first();await first.click({trial:true,timeout:35000});
               listTiming=Math.round(await page.evaluate(()=>performance.now()));stages.push('first-actionable');
+              assert.deepEqual(await page.evaluate(()=>window.summerQaBeforeApp),{local:0,session:0},'fresh profile before app startup');
               const getCodes=()=>page.locator(boardRow).evaluateAll(els=>els.map(e=>e.dataset.listKey.slice('seojung:'.length)));
               const rawRows=()=>{if(seenTotal===null)return null;let offset=0;const rows=[];for (const [start,list] of [...pages].sort((a,b)=>a[0]-b[0])){if(start!==offset)return null;rows.push(...list);offset+=list.length}return offset===seenTotal?rows:null};
               await until(()=>issues.length||rawRows()!==null,'no full catalog response');if(issues.length)throw Error(issues[0]);
@@ -86,15 +95,35 @@ jobs:
               await until(async()=>JSON.stringify((await getCodes()).sort())===JSON.stringify(codes),'full public inventory differs');stages.push('all-public-board-ids');
               chosen=codes[0];const selected=page.locator(boardRow).filter({has:page.locator('[data-board-code="'+chosen+'"]')});
               await selected.locator('.board-open-button').click();await until(()=>issues.length||detail,'no selected detail response');if(issues.length)throw Error(issues[0]);
-              const fields={site:(String(detail.project_name??'').trim()||settings.fallback),part:String(detail.pour_part??'').replace(/\r\n?/g,'\n'),date:detail.pour_date};
-              if(!/\S/u.test(fields.part))fields.part='';
+              const expectedFields=row=>{const raw=String(row.pour_part??'').replace(/\r\n?/g,'\n');return {site:(String(row.project_name??'').trim()||settings.fallback),part:/\S/u.test(raw)?raw:'',date:row.pour_date};};
+              const fields=expectedFields(detail);
               await page.waitForFunction(v=>document.querySelector('#projectNameInput')?.value===v.site&&document.querySelector('#pourPartInput')?.value===v.part&&document.querySelector('#pourDateInput')?.value===v.date,fields,{timeout:15000});
               assert.equal(await selected.locator('.board-open-button').getAttribute('aria-current'),'true');stages.push('selected-detail');
               const width=await page.evaluate(()=>Math.max(0,document.documentElement.scrollWidth-document.documentElement.clientWidth));assert.equal(width,0);
               await page.goto(home,{waitUntil:'domcontentloaded'});await until(async()=>JSON.stringify((await getCodes()).sort())===JSON.stringify(codes),'return to full list');
               await page.locator(buttons).first().click({trial:true});assert.equal(await page.evaluate(()=>Math.max(0,document.documentElement.scrollWidth-document.documentElement.clientWidth)),0);
-              stages.push('return-to-catalog');await Promise.all(tasks);assert.deepEqual(issues,[]);assert.equal(core.size,4,'actual loaded core files');assert.equal(forwardedWrites,0);assert.equal(jsErrors,0);
-              console.log('SUMMER_READBACK '+JSON.stringify({release,sourceRows:raw.length,deletedRows:raw.filter(deleted).length,missingKeyOrDate:raw.filter(b=>!b.share_code||!b.pour_date).length,publicSummerRows:codes.length,pages:pages.size,exactIdSet:true,firstActionableMs:listTiming,viewport:390,projectMatch:true,partMatch:true,dateMatch:true,selectedIdDigest:hash('sha256',chosen).slice(0,12),overflowPx:0,jsErrors,forwardedWrites,blockedWriteAttempts:blockedWrites,blockedKinds:Object.fromEntries(kinds),releaseCore:core.size,stages}));
+              stages.push('return-to-catalog');
+              await page.waitForFunction(()=>typeof deletedBoardCleanupPromise==='undefined'||!deletedBoardCleanupPromise,null,{timeout:20000});
+              await page.waitForTimeout(5500);
+              await page.waitForFunction(()=>typeof deletedBoardCleanupPromise==='undefined'||!deletedBoardCleanupPromise,null,{timeout:20000});
+              await Promise.all(tasks);assert.deepEqual(issues,[]);assert.equal(core.size,4,'actual loaded core files');
+              await ctx.close();
+              const directCtx=await freshReadContext(),directPage=await directCtx.newPage(), directCore=new Map();
+              let directRow=null;observe(directPage,row=>{directRow=row;},directCore);
+              const directUrl=new URL(home);directUrl.searchParams.set('board',chosen);
+              const directResp=await directPage.goto(directUrl.href,{waitUntil:'commit'});assert.equal(directResp?.status(),200);
+              assert.deepEqual(await directPage.evaluate(()=>window.summerQaBeforeApp),{local:0,session:0},'direct link opened in an empty profile');
+              await until(()=>issues.length||directRow,'fresh direct-link detail not received');if(issues.length)throw Error(issues[0]);
+              const fromDirect=expectedFields(directRow);
+              await directPage.waitForFunction(v=>state.shareCode===v.code&&state.boardId===v.boardId&&document.querySelector('#projectNameInput')?.value===v.site&&document.querySelector('#pourPartInput')?.value===v.part&&document.querySelector('#pourDateInput')?.value===v.date,{...fromDirect,code:chosen,boardId:directRow.id},{timeout:18000});
+              assert.equal(await directPage.evaluate(()=>Math.max(0,document.documentElement.scrollWidth-document.documentElement.clientWidth)),0);
+              await directPage.waitForTimeout(5500);await directPage.waitForFunction(()=>typeof deletedBoardCleanupPromise==='undefined'||!deletedBoardCleanupPromise,null,{timeout:20000});
+              await Promise.all(tasks);assert.deepEqual(issues,[]);assert.equal(directCore.size,4,'direct link actual loaded core files');
+              stages.push('fresh-direct-link-detail');
+          assert.equal(forwardedWrites,0);assert.equal(jsErrors,0);
+              if(blockedWrites) console.log('BLOCKED_WRITE_ATTEMPTS',JSON.stringify({count:blockedWrites,kinds:Object.fromEntries(kinds)}));
+              assert.equal(blockedWrites,0,'fresh-profile write attempt');
+              console.log('SUMMER_READBACK '+JSON.stringify({release,sourceRows:raw.length,deletedRows:raw.filter(deleted).length,missingKeyOrDate:raw.filter(b=>!b.share_code||!b.pour_date).length,publicSummerRows:codes.length,pages:pages.size,exactIdSet:true,firstActionableMs:listTiming,viewport:390,projectMatch:true,partMatch:true,dateMatch:true,directFreshProfile:true,directDetailVerified:true,directFieldsMatch:true,selectedIdDigest:hash('sha256',chosen).slice(0,12),overflowPx:0,jsErrors,forwardedWrites,freshProfile:true,finalObservationMs:5500,blockedWriteAttempts:blockedWrites,blockedKinds:Object.fromEntries(kinds),releaseCore:core.size,stages}));
             }finally{await browser.close()}
           }
           main().catch(e=>{console.error('SUMMER_FAILED',e.name, e.message.replace(/https?:\/\/[^ ]+/g,'URL').slice(0,250));process.exitCode=1});
