@@ -11,6 +11,7 @@ import shutil
 import sys
 import threading
 import time
+import traceback
 from contextlib import contextmanager
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -106,6 +107,12 @@ READY = """return document.documentElement.dataset.season === 'hanjung' &&
 VIEWPORT = """return {width: innerWidth, height: innerHeight, scale: devicePixelRatio,
   visibleWidth: visualViewport?.width || innerWidth,
   pageWidth: document.documentElement.scrollWidth}"""
+EDITOR_SNAPSHOT = """return {ready: document.readyState, season: document.documentElement.dataset.season,
+  boardInAddress: new URL(location.href).searchParams.has("winterBoard"),
+  title: document.querySelector("#pourPartInput")?.value, inert: !!document.querySelector(".layout")?.inert,
+  selectedDay: document.querySelector("[data-summary-day][aria-pressed=true]")?.dataset.summaryDay,
+  slots: [...document.querySelectorAll("#dayGrid [data-day-card]")].map(e => [e.id, e.querySelector("img")?.naturalWidth ?? 0]),
+  status: document.querySelector("#status")?.textContent};"""
 DB_READ = """
 const [id, done] = arguments;
 const open = indexedDB.open('hanjung-field-boards');
@@ -476,9 +483,9 @@ def exercise(driver, origin, stage, browser):
 
     def reopen():
         driver.refresh()
-        wait.until(lambda _: js(READY))
+        wait.until(lambda _: js(READY), "Winter editor did not become ready after refresh")
         require(parse_qs(urlsplit(driver.current_url).query).get("winterBoard") == [board], "Changed board after refresh")
-        wait.until(lambda _: js("return document.querySelector('#pourPartInput').value") == revised_title)
+        wait.until(lambda _: js("return document.querySelector('#pourPartInput').value") == revised_title, "Edited title missing after refresh")
         after = driver.execute_async_script(DB_READ, board)
         require(after and after["part"] == revised_title and after["photos"] == saved["photos"],
                 "Edited title or photo metadata changed after refresh")
@@ -487,7 +494,7 @@ def exercise(driver, origin, stage, browser):
             click(f'[data-summary-day="{day}"]')
             selector = f"#winter-photo-{day} .photo-preview img"
             size = wait.until(lambda _: (s := js("const i=document.querySelector(arguments[0]);"
-                "return i?.naturalWidth ? [i.naturalWidth,i.naturalHeight] : null", selector)) and s)
+                "return i?.naturalWidth ? [i.naturalWidth,i.naturalHeight] : null", selector)) and s, f"Day {day} image did not decode after refresh")
             require(size == [width, 24], "Decoded photo order or dimensions changed")
             sizes.append(size)
         return {"photos": sizes, "sameSession": True}
@@ -546,6 +553,12 @@ def main():
                 record["details"] = data
             return data
         except Exception as error:
+            traceback.print_exc()
+            if driver is not None and name in {"new_board", "reopen_saved_board"}:
+                try:
+                    print("Editor snapshot:", driver.execute_script(EDITOR_SNAPSHOT), flush=True)
+                except Exception as snapshot_error:
+                    print("Editor snapshot unavailable:", type(snapshot_error).__name__, flush=True)
             record.update(status="failed", error=type(error).__name__,
                           message=str(error).split("Stacktrace:")[0].strip()[:600])
             raise

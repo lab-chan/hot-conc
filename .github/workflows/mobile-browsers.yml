@@ -45,6 +45,16 @@ jobs:
         run: |
           /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' /Applications/Safari.app/Contents/Info.plist
           "$RUNNER_TEMP/selenium/bin/python" qa/mobile_simulator_check.py --platform macos-safari --root "$RUNNER_TEMP/site" --output "$RUNNER_TEMP/regular-safari.json"
+      - name: Compare the previous release on the same Safari runner after a failure
+        if: failure() && matrix.browser == 'safari'
+        run: |
+          set -euo pipefail
+          reference=3305568e48b34403449c6fa4d27fd0adbcd0b370
+          git fetch -q --no-tags --depth=1 origin "$reference"
+          for file in index.html app.js styles.css; do
+            git show "$reference:$file" > "$RUNNER_TEMP/site/$file"
+          done
+          "$RUNNER_TEMP/selenium/bin/python" "$GITHUB_WORKSPACE/qa/native_browser_check.py" --browser safari --root "$RUNNER_TEMP/site" --output "$RUNNER_TEMP/reference.json"
       - name: Show browser results
         if: always()
         run: test ! -f "$RUNNER_TEMP/result.json" || cat "$RUNNER_TEMP/result.json"
