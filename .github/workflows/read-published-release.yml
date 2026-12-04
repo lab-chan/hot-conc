@@ -82,7 +82,8 @@ jobs:
             await verifyPublicFiles();
             const browser = await chromium.launch({executablePath: process.env.CHROME_EXE, headless:true, args:['--no-sandbox']});
             try {
-              const context = await browser.newContext({ viewport: {width:390,height:844}, isMobile:true, hasTouch:true, timezoneId:'Asia/Seoul', serviceWorkers:'block' });
+              const options = {viewport:{width:390,height:844}, isMobile:true, hasTouch:true, timezoneId:'Asia/Seoul', serviceWorkers:'block'};
+              const context = await browser.newContext(options);
               const data = { summary: new Map(), details:new Map(), status:new Map(), writesBlocked:0, pageErrors:0 };
               let getTemplate;
               function op(url) { return new URL(url).pathname.replace('/rest/v1/rpc/hanjung_room_', ''); }
@@ -90,7 +91,7 @@ jobs:
               const readRpc = new Set(['summaries',progressRpc,'list','get','asset_info','get_chunk']);
               let detailReads=0;
               await context.routeWebSocket('**/*', socket => socket.close());
-              await context.route('**/*', route => {
+              const allowRead = route => {
                 const req = route.request();
                 const u = new URL(req.url()); const method = req.method();
                 if (u.origin === origin && u.pathname.startsWith('/hot-conc/') && ['GET','HEAD','OPTIONS'].includes(method)) return route.continue();
@@ -101,7 +102,8 @@ jobs:
                 )) return route.continue();
                 if (!['GET','HEAD','OPTIONS'].includes(method)) data.writesBlocked++;
                 return route.abort();
-              });
+              };
+              await context.route('**/*',allowRead);
               const page = await context.newPage();
               page.on('pageerror', () => {data.pageErrors++;});
               page.on('request',req=>{if(req.method()==='POST' && new URL(req.url()).origin===db && ['get','asset_info','get_chunk'].includes(op(req.url()))) detailReads++;});
@@ -145,7 +147,7 @@ jobs:
               if (!progressMatches) mark('unopened list progress mismatch');
               const width = await page.evaluate(()=>document.documentElement.scrollWidth - document.documentElement.clientWidth);
               if (width>0 || await page.locator('input[type=password]').count()) mark('initial mobile UI');
-              const selected = ids[0];
+              const selected = ids.find(id=>String(data.summary.get(id)?.part||'').trim()) || ids[0];
               const listButton = page.locator('[data-list-key="hanjung:'+selected+'"] .board-open-button');
               await listButton.click();
               for(let i=0; i<120 && !data.details.has(selected); i++) await pause(150);
@@ -171,6 +173,33 @@ jobs:
                 photoSlots += board.photos.length;
                 linkedPhotos += board.photos.filter(photo=>photo?.asset).length;
               }
+              const empty = await browser.newContext(options);
+              try {
+                await empty.routeWebSocket('**/*',socket=>socket.close());
+                await empty.route('**/*',allowRead);
+                const inbound=await empty.newPage();
+                inbound.on('pageerror',()=>data.pageErrors++);
+                const requested=[];
+                inbound.on('request',req=>{
+                  if(req.method()==='POST' && new URL(req.url()).origin===db && op(req.url())==='get') requested.push(req.postDataJSON().p_id);
+                });
+                const reply=inbound.waitForResponse(resp=>resp.request().method()==='POST' && new URL(resp.url()).origin===db && op(resp.url())==='get' && resp.request().postDataJSON()?.p_id===selected);
+                const url=new URL(base); url.searchParams.set('mode','hanjung'); url.searchParams.set('winterBoard',selected);
+                await inbound.goto(url.href,{waitUntil:'domcontentloaded'});
+                const resp=await reply;
+                const rows=resp.ok()?await resp.json():[];
+                const server=rows[0]?.payload?.board;
+                if(rows.length!==1 || server?.id!==selected || !requested.length || requested.some(id=>id!==selected)) mark('direct link wrong board');
+                await inbound.waitForFunction(expected=>{
+                  const input=document.querySelector('#pourPartInput');
+                  return new URL(location.href).searchParams.get('winterBoard')===expected.id && document.documentElement.dataset.season==='hanjung'
+                    && input?.value===(expected.part||'') && !input.disabled && !document.querySelector('main.layout')?.inert;
+                },{id:server.id,part:server.part},{timeout:30000});
+                const directMs=Math.round(await inbound.evaluate(()=>performance.now()));
+                const directRows=await inbound.locator(listing).count();
+                if(data.writesBlocked || data.pageErrors) mark('unexpected request or browser error');
+                console.log('DIRECT_WINTER '+JSON.stringify({newProfile:true,sameId:true,matchesServerDetail:true,editorReadyMs:directMs,rowsAtEditorReady:directRows,wrongBoardRequests:0,writes:0,pageErrors:0}));
+              } finally {await empty.close();}
               console.log('PHOTO_INVENTORY ' + JSON.stringify({boards:ids.length,photoSlots,linkedPhotos}));
               console.log('LIVE_READBACK ' + JSON.stringify({winterRows:ids.length, exactIdSet:true, unopenedProgressRows:labels.length, firstListMs:listMs, barePublicURL:true, viewportWidth:390, overflowPx:width, detailOnSelect:true, returnToList:true, firstListDetailReads:startDetails, status:Object.fromEntries(data.status), blockedWrites:data.writesBlocked, pageErrors:data.pageErrors}));
             } finally { await browser.close(); }
