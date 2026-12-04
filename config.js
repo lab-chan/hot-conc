@@ -4,14 +4,17 @@ window.CONCRETE_PHOTO_CONFIG = {
   bucket: "curing-photos",
 };
 
-// 한중 시험 환경 검증이 끝난 뒤 연결 정보를 설정합니다. 비어 있으면 기기에 저장합니다.
+// 공개 앱 방문자가 함께 사용하는 한중 사진대지입니다.
 window.HANJUNG_CONFIG = Object.freeze({
-  supabaseUrl: "",
-  supabasePublishableKey: "",
+  supabaseUrl: window.CONCRETE_PHOTO_CONFIG.supabaseUrl,
+  supabasePublishableKey: window.CONCRETE_PHOTO_CONFIG.supabaseAnonKey,
+  publicRoomKey: "6d7bacf6070cdeb03dca1a54d29fbb7b30fef01e0ccb086cd22ab598f2023e7d",
   weatherCaptureAreas: [
     "세종특별자치시 장군면",
     "세종특별자치시 연서면",
   ],
+  weatherUrl: "",
+  forecastEvidenceDatabase: true,
   forecastEvidenceFrom: "",
   forecastEvidenceArchiveUrl: "",
   forecastEvidenceLocalOnHosted: false,
