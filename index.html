@@ -400,8 +400,8 @@
     </script>
     <script async src="./config.js?v=20261204-12" onload="finishWorkspaceConfig()" onerror="finishWorkspaceConfig()"></script>
     <style>html:not([data-season="hanjung"]) [data-season-only="hanjung"],html[data-season="hanjung"] [data-season-only="seojung"]{display:none!important}</style>
-  <link rel="stylesheet" href="./styles.css?v=20261204-22">
-    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261204-22">
+  <link rel="stylesheet" href="./styles.css?v=20261204-24">
+    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261204-24">
   </head>
   <body>
     <div class="app curing-workspace">
@@ -652,7 +652,7 @@
         <section class="day-section day-workspace" aria-label="일차별 사진 등록">
           <div class="section-title-row">
             <div>
-              <h2 id="photoSectionTitle">양생 사진</h2>
+              <h2 id="photoSectionTitle">양생 사진 <span id="winterPhotoProgress" data-season-only="hanjung" aria-live="polite" hidden></span></h2>
             </div>
             <div class="day-section-actions">
               <div id="winter-curing-method" class="curing-method-options" data-season-only="hanjung" role="group" aria-label="양생방법">

@@ -3090,6 +3090,9 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   html[data-season="hanjung"] #boardResultFilter .period-range input[type="date"] { padding-inline: 3px; font-size: 13px; }
 }
 
+#winterPhotoProgress { white-space: nowrap; font-size: .85em; font-variant-numeric: tabular-nums; }
+@media print { #winterPhotoProgress { display: none !important; } }
+
 .workspace-sr-only {
   position: absolute;
   width: 1px;

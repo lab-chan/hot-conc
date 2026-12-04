@@ -8070,7 +8070,7 @@ function matchesBoardSearch(query, date, ...fields) {
     query.date.every((part, index) => !part || part === parts[index]);
 }
 
-function createDayWorkspace(summary, grid, clearPaste) {
+function createDayWorkspace(summary, grid, clearPaste, checkSelectedPhoto) {
   let scope;
   let activeDay;
   let revealActive = false;
@@ -8121,6 +8121,7 @@ function createDayWorkspace(summary, grid, clearPaste) {
       revealButton(activeButton);
       revealActive = false;
     }
+    if (activeButton && checkSelectedPhoto) checkSelectedPhoto(activeDay);
   }
 
   function select(day, focus = false) {
@@ -11884,22 +11885,20 @@ if (document.documentElement.dataset.season === "hanjung") {
 
     function renderForecastAssessment(ctx, assessment) {
       const metrics = forecastMetrics(assessment);
-      const windowLabel = assessment.windowScope === "through15" ? "18시 ~ 익일 15시" :
-        assessment.windowScope === "full" ? "18시 ~ 익일 18시" :
-          assessment.sampledThreeHour ? "3시간 예보 일부 누락" : "";
-      const minimumCriterion = "(기준 : 최저기온 0℃ 이하 예상";
+      const windowLabel = assessment.windowScope === "through15" ? ", 18시~익일 15시" :
+        assessment.windowScope === "full" ? ", 18시~익일 18시" : "";
       const subtitles = [
-        ["(보온ㆍ증기 양생 적용여부)"],
-        ["(기준 : 4℃ 이하)"],
-        windowLabel ? [minimumCriterion + ",", "관측 : " + windowLabel + ")"] : [minimumCriterion + ")"],
+        "(보온ㆍ증기 양생 적용여부)",
+        "(기준 : 4℃ 이하)",
+        `(최저기온 0℃ 이하${windowLabel})`,
       ];
       const metricWidth = forecastFrameWidth / metrics.length;
+      const scale = PRINT_MM_SCALE_EXPORT;
       drawForecastRule(ctx, 52, true);
       metrics.forEach(([label, value], index) => {
         const left = forecastFrameLeft + index * metricWidth;
         const x = index ? left + 3 : left;
         if (index) {
-          const scale = PRINT_MM_SCALE_EXPORT;
           ctx.strokeStyle = "#dadada";
           ctx.lineWidth = 0.2 * scale;
           ctx.beginPath();
@@ -11908,11 +11907,11 @@ if (document.documentElement.dataset.season === "hanjung") {
           ctx.stroke();
         }
         ctx.fillStyle = "#2a2a2a";
-        setForecastFont(ctx, 12, 500);
+        setForecastFont(ctx, 12, 700);
         putForecastText(ctx, label, x, 55, metricWidth - 5);
         ctx.fillStyle = "#626262";
         setForecastFont(ctx, 9);
-        subtitles[index].forEach((line, row) => putForecastText(ctx, line, x, 61 + row * 4.5, metricWidth - 5));
+        ctx.fillText(subtitles[index], x * scale, 61 * scale, (metricWidth - 5) * scale);
         ctx.fillStyle = index ? "#303030" : "#191919";
         setForecastFont(ctx, index ? 16 : 20, 700);
         putForecastText(ctx, value, x, 70, metricWidth - 5);
@@ -12418,7 +12417,8 @@ if (document.documentElement.dataset.season === "hanjung") {
     const winterStoredBoardSizes = new Map();
     const cloudDraftConflicts = new Map();
     let requestedDraftRecovery = null;
-    const winterDayWorkspace = createDayWorkspace(byId("summaryList"), byId("journal-slots"), clearPhotoPasteSlot);
+    const winterDayWorkspace = createDayWorkspace(byId("summaryList"), byId("journal-slots"), clearPhotoPasteSlot,
+      day => renderedWinterSlots[day - 1]?.checkPhotoUrl?.());
 
     function element(tag, text, className) {
       const node = document.createElement(tag);
@@ -12800,19 +12800,35 @@ if (document.documentElement.dataset.season === "hanjung") {
     }
 
     function renderWinterBoardOverview(board) {
-      if (!board) {
-        const linked = sharedWinterCatalog.get(winterBoardParameter());
-        if (linked?.total != null) {
-          renderSelectedBoardOverview("한중", linked, { completed: linked.completed, total: linked.total });
-          return;
-        }
-      }
+      const linkedId = !board && winterBoardParameter();
+      const settings = window.HANJUNG_CONFIG;
+      const linked = linkedId && !cloudCatalogError && cloud?.key === settings?.publicRoomKey &&
+        config.supabaseUrl === settings?.supabaseUrl && config.supabasePublishableKey === settings?.supabasePublishableKey &&
+        sharedWinterCatalog.get(linkedId);
+      const selected = board || (linked?.total != null ? linked : null);
       const slots = board ? visiblePhotoSlots(board) : [];
-      renderSelectedBoardOverview("한중", board, {
-        completed: slots.filter(isCompletedPhotoSlot).length,
-        total: slots.length,
-        dayRange: board ? describeWinterDayRange(slots) : "",
+      const completed = board ? slots.filter(isCompletedPhotoSlot).length : linked?.completed;
+      const total = board ? slots.length : linked?.total;
+      const count = byId("winterPhotoProgress");
+      if (count) {
+        const text = selected ? `${completed}/${total}` : "";
+        if (count.textContent !== text) count.textContent = text;
+        count.hidden = !selected;
+      }
+      byId("boardOverviewToggle").disabled = !selected;
+      byId("print-record").disabled = byId("native-print-record").disabled = Boolean(linkedId);
+      renderSelectedBoardOverview("한중", selected, {
+        completed, total, dayRange: board ? describeWinterDayRange(slots) : "",
       });
+    }
+
+    function revealWinterPhotoProgress() {
+      const count = byId("winterPhotoProgress");
+      if (!count || count.hidden) return;
+      const rect = count.getBoundingClientRect();
+      if (rect.top < 0 || rect.bottom > window.innerHeight) {
+        count.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
     }
 
     const winterBoardSearchTerms = new WeakMap();
@@ -12973,7 +12989,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       }
       renderHeaderSiteName(field(form, "project").value);
       for (const item of form.elements) {
-        item.disabled = !board;
+        if (item.id !== "boardOverviewToggle") item.disabled = !board;
         if (item.name === "curingMethod") item.checked = board?.curingMethod === item.value;
       }
       applyWinterPourDateUi(board);
@@ -13191,14 +13207,17 @@ if (document.documentElement.dataset.season === "hanjung") {
     const retainedWinterPhotoSlotLimit = 8;
     const retainedWinterPhotoByteLimit = 8 * 1024 * 1024;
 
+    function* winterPhotoViewSlots() {
+      yield* renderedWinterSlots;
+      for (const view of retainedWinterPhotoViews.values()) yield* view.slots;
+    }
+
     function releaseUnusedWinterPhotoUrls() {
       const used = new Set();
-      for (const slots of [renderedWinterSlots, ...Array.from(retainedWinterPhotoViews.values(), view => view.slots)]) {
-        for (const slot of slots) if (slot.previewUrl) used.add(slot.blob);
-      }
-      for (const [blob, url] of state.photoUrls) {
+      for (const slot of winterPhotoViewSlots()) if (slot.previewUrl) used.add(slot.blob);
+      for (const [blob, source] of state.photoUrls) {
         if (used.has(blob)) continue;
-        URL.revokeObjectURL(url);
+        URL.revokeObjectURL(source.url);
         state.photoUrls.delete(blob);
       }
     }
@@ -13432,7 +13451,7 @@ if (document.documentElement.dataset.season === "hanjung") {
           label: day, date: dateText, weatherButtons: warmHelp.outerHTML,
         }));
         const slot = { photo, blob: photo.blob, appearance, pourDate, card, thumbnail: thumbnailSlot,
-          hold, warmHold: photo.warmHold === true, attached, usable,
+          hold, warmHold: photo.warmHold === true, attached, usable, syncPhotoStatus,
           resetHelp: bindWarmHoldHelp(card.querySelector(".warm-hold-help")),
           updateHold(text, pressed) {
             slot.hold = text;
@@ -13450,34 +13469,57 @@ if (document.documentElement.dataset.season === "hanjung") {
         const preview = element("div", "", "photo-preview");
         if (usable) {
           const blob = photo.blob;
-          if (!state.photoUrls.has(blob)) state.photoUrls.set(blob, URL.createObjectURL(blob));
-          const image = element("img");
-          image.alt = `${day} ${method} 사진`;
-          image.loading = "lazy";
-          image.decoding = "async";
-          const markPhotoUnavailable = () => {
-            if (!card.isConnected) {
-              slot.retryImage = true;
-              return;
-            }
-            if (current() !== board || board.photos[index] !== photo || photo.blob !== blob) return;
-            rememberUnavailablePhoto(blob);
-            syncPhotoStatus();
-          };
-          const url = slot.previewUrl = state.photoUrls.get(blob);
-          image.addEventListener("error", markPhotoUnavailable, { once: true });
-          image.src = url;
-          const thumbnail = element("img", "", "day-thumbnail-img");
-          thumbnail.alt = "";
-          thumbnail.loading = "lazy";
-          thumbnail.decoding = "async";
-          thumbnail.addEventListener("error", markPhotoUnavailable, { once: true });
-          thumbnail.src = url;
-          media.append(thumbnail);
+          const photoId = photo.id;
+          if (!state.photoUrls.has(blob)) state.photoUrls.set(blob, { url: URL.createObjectURL(blob), renewed: false });
+          const source = state.photoUrls.get(blob);
           const open = photoControl("", index, "preview", "photo-preview-button");
           open.title = `${day} 사진 크게 보기`;
-          open.append(image);
           preview.append(open);
+          slot.bindPhotoUrl = url => {
+            slot.previewUrl = url;
+            const failed = () => {
+              if (source.url !== url || slot.previewUrl !== url || state.photoUrls.get(blob) !== source) return;
+              if (!card.isConnected) {
+                slot.retryImage = true;
+                return;
+              }
+              if (current() !== board || renderedWinterSlots[index] !== slot || board.photos[index] !== photo ||
+                  photo.id !== photoId || photo.blob !== blob || !hasUsablePhoto(photo)) return;
+              if (!source.renewed) {
+                source.renewed = true;
+                try { source.url = URL.createObjectURL(blob); } catch { /* Use the normal unavailable message below. */ }
+                if (source.url !== url) {
+                  // Both images and any retained day sharing this Blob must switch before revocation.
+                  for (const view of winterPhotoViewSlots()) {
+                    if (view.blob === blob && view.previewUrl === url) view.bindPhotoUrl(source.url);
+                  }
+                  URL.revokeObjectURL(url);
+                  return;
+                }
+              }
+              rememberUnavailablePhoto(blob);
+              for (const view of winterPhotoViewSlots()) {
+                if (view.previewUrl === url && view.photo.blob === blob) view.syncPhotoStatus();
+              }
+            };
+            const image = element("img");
+            const thumbnail = element("img", "", "day-thumbnail-img");
+            image.alt = `${day} ${method} 사진`;
+            thumbnail.alt = "";
+            for (const node of [image, thumbnail]) {
+              node.loading = "lazy";
+              node.decoding = "async";
+              node.addEventListener("error", failed, { once: true });
+              node.src = url;
+            }
+            open.replaceChildren(image);
+            media.querySelector("img")?.remove();
+            media.append(thumbnail);
+            slot.checkPhotoUrl = () => {
+              if (image.complete && image.currentSrc === url && !image.naturalWidth) failed();
+            };
+          };
+          slot.bindPhotoUrl(source.url);
         } else if (!attached) {
           const empty = photoControl("", index, "paste", hold ? "empty-photo rain-hold" : "empty-photo");
           empty.title = usePicker ? PHOTO_PICK_SLOT_TITLE : `${PHOTO_PASTE_SLOT_TITLE} · 사진 파일을 여기에 끌어 놓기`;
@@ -15729,6 +15771,7 @@ if (document.documentElement.dataset.season === "hanjung") {
           history.replaceState(null, "", url);
           if (state.active) setActive(null, false, { listSelection: true });
           else renderWinterBoardOverview(null);
+          revealWinterPhotoProgress();
           report("");
           prioritizeSharedSelection = true;
           nextCloudRead = 0;
@@ -15737,6 +15780,7 @@ if (document.documentElement.dataset.season === "hanjung") {
           return;
         }
         setActive(id, true, { listSelection: true });
+        revealWinterPhotoProgress();
         requestStoredWinterBoardRefresh(id);
         requestCloudRefresh();
       });
@@ -16545,9 +16589,13 @@ if (document.documentElement.dataset.season === "hanjung") {
             linkedCatalogRead = refreshSharedWinterCatalog().then(() => null, error => error);
           }
           const [row] = await detail;
-          if (!row || row.id !== id) continue;
           const stillSelected = () => (state.active || winterBoardParameter()) === id;
           if (!stillSelected()) continue;
+          if (!row || row.id !== id) {
+            if (row) throw new Error("선택한 공유 대지를 확인할 수 없습니다.");
+            if (sharedWinterCatalog.delete(id)) scheduleWinterList();
+            continue;
+          }
           const payload = row.payload;
           if (payload?.schema !== 1 || payload.board?.id !== row.id || !Array.isArray(payload.board?.photos)) continue;
           const local = state.boards.get(row.id);
