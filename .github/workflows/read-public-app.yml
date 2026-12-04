@@ -76,7 +76,7 @@ jobs:
                   }
                 } catch { }
               });
-              await page.goto(base + '?mode=hanjung&listYear=2026&listSeason=hanjung', {waitUntil:'domcontentloaded'});
+              await page.goto(base, {waitUntil:'domcontentloaded'});
               await page.waitForFunction(() => document.getElementById('boardList')?.querySelector('[data-list-key^="hanjung:"] .board-open-button'),{},{timeout:30000});
               const getIds = () => page.locator(listing).evaluateAll(items => items.map(x => x.dataset.boardCode));
               const expected = () => [...data.summary.values()].filter(row=>String(row.pour_date||'').startsWith('2026-')).map(row=>row.id);
@@ -104,7 +104,7 @@ jobs:
               await page.goto(base + '?mode=hanjung&listYear=2026&listSeason=hanjung', {waitUntil:'domcontentloaded'});
               await page.waitForFunction(count => document.querySelectorAll('[data-list-key^="hanjung:"] .board-open-button').length===count,ids.length);
               if (data.status.get('get') !== 200 || data.status.get('summaries') !== 200 || data.pageErrors || data.writesBlocked) mark('unexpected request or browser error');
-              console.log('LIVE_READBACK ' + JSON.stringify({winterRows:ids.length, exactIdSet:true, firstListMs:listMs, viewportWidth:390, overflowPx:width, detailOnSelect:true, returnToList:true, firstListDetailReads:startDetails, status:Object.fromEntries(data.status), blockedWrites:data.writesBlocked, pageErrors:data.pageErrors}));
+              console.log('LIVE_READBACK ' + JSON.stringify({winterRows:ids.length, exactIdSet:true, firstListMs:listMs, barePublicURL:true, viewportWidth:390, overflowPx:width, detailOnSelect:true, returnToList:true, firstListDetailReads:startDetails, status:Object.fromEntries(data.status), blockedWrites:data.writesBlocked, pageErrors:data.pageErrors}));
             } finally { await browser.close(); }
           }
           run().catch(err=>{ const safe = ['release gate','initial mobile UI','list and source catalog differ','list fetched board details','selected record missing','selected record in address','unexpected request or browser error']; console.log('READBACK_FAILED ' + (safe.includes(err.message) ? err.message : err.name));process.exitCode=1;});
