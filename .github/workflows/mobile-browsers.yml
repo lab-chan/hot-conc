@@ -40,6 +40,11 @@ jobs:
       - name: Check app in native browser
         run: |
           "$RUNNER_TEMP/selenium/bin/python" "$GITHUB_WORKSPACE/qa/native_browser_check.py" --browser "${{ matrix.browser }}" --root "$RUNNER_TEMP/site" --output "$RUNNER_TEMP/result.json"
+      - name: Compare in a regular Safari window
+        if: always() && matrix.os == 'macos-26'
+        run: |
+          /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' /Applications/Safari.app/Contents/Info.plist
+          "$RUNNER_TEMP/selenium/bin/python" qa/mobile_simulator_check.py --platform macos-safari --root "$RUNNER_TEMP/site" --output "$RUNNER_TEMP/regular-safari.json"
       - name: Show browser results
         if: always()
         run: test ! -f "$RUNNER_TEMP/result.json" || cat "$RUNNER_TEMP/result.json"

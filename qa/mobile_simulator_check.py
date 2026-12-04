@@ -50,7 +50,7 @@ EXERCISE = r"""
   const savedKey = 'qa-reopen';
   const readyMs = () => Math.round(performance.now());
   try {
-    await mark('browser', {ua:navigator.userAgent, viewport:viewport(), mode:new URLSearchParams(location.search).get('mode')});
+    await mark('browser', {ua:navigator.userAgent, webdriver:navigator.webdriver === true, viewport:viewport(), mode:new URLSearchParams(location.search).get('mode')});
     if (new URLSearchParams(location.search).get('mode') === 'seojung') {
       await wait('summer five day screen', () => document.documentElement.dataset.season === 'seojung' &&
         $('.layout') && !$('.layout').inert && document.querySelectorAll('#dayGrid [data-day-card]').length === 5);
@@ -127,11 +127,13 @@ EXERCISE = r"""
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--platform", choices=["android", "ios"], required=True)
-    parser.add_argument("--device", required=True)
+    parser.add_argument("--platform", choices=["android", "ios", "macos-safari"], required=True)
+    parser.add_argument("--device")
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.platform != 'macos-safari' and not args.device:
+        parser.error('--device is required for mobile simulators')
     root = args.root.resolve(strict=True)
     config = re.sub(r"\s+", "", (root / "config.js").read_text(encoding="utf-8-sig"))
     if set(config.rstrip(";").split(";")) != {"window.CONCRETE_PHOTO_CONFIG={}", "window.HANJUNG_CONFIG={}"}:
@@ -187,6 +189,8 @@ def main():
                         ua = item.get("ua","")
                         if args.platform == "ios" and not ("iPhone" in ua and "Safari/" in ua and "Version/" in ua):
                             raise ValueError("Expected iPhone Safari")
+                        if args.platform == "macos-safari" and (not all(k in ua for k in ("Macintosh","Version/","Safari/")) or item.get("webdriver")):
+                            raise ValueError("Expected a regular macOS Safari window")
                         if args.platform == "android" and not ("Android" in ua and "Chrome/" in ua):
                             raise ValueError("Expected Android Chrome")
                     if stage == "passed":
@@ -218,6 +222,10 @@ def main():
             subprocess.run(adb + ["reverse", "tcp:"+port, "tcp:"+port], check=True, timeout=20)
             subprocess.run(adb + ["shell", "am", "start", "-W", "-a", "android.intent.action.VIEW",
                                    "-d", url, "-p", "com.android.chrome"], check=True, timeout=45)
+        elif args.platform == "macos-safari":
+            subprocess.run(["open", "-a", "Safari", url], check=True, timeout=75)
+            if not navigated.wait(75):
+                raise TimeoutError("macOS Safari did not request the local page")
         else:
             simctl = ["xcrun", "simctl"]
             children = []
