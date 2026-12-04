@@ -11405,8 +11405,16 @@ if (document.documentElement.dataset.season === "hanjung") {
       return [range, day, fromStart, later].filter(Boolean);
     }
 
-    const forecastFrameLeft = 14;
-    const forecastFrameWidth = 182;
+    // A4 coordinates in millimetres, shared by the photo board and the evidence PDF.
+    const forecastFrameWidth = 177.25;
+    const forecastFrameLeft = (210 - forecastFrameWidth) / 2;
+    const forecastHeaderTop = 35;
+    const forecastAssessmentBottom = 86;
+    const weeklyTitleTop = forecastAssessmentBottom + 20;
+    const weeklyFrameTop = weeklyTitleTop + 7;
+    const weeklyFrameHeight = 51.25;
+    const hourlyTitleTop = weeklyFrameTop + weeklyFrameHeight + 15;
+    const forecastContentBottom = 297 - 30;
     const forecastTemperature = new Intl.NumberFormat("ko-KR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
     const forecastTemperatureText = value => value === null ? "—" : `${forecastTemperature.format(value)} ℃`;
 
@@ -11434,70 +11442,84 @@ if (document.documentElement.dataset.season === "hanjung") {
       ctx.imageSmoothingQuality = "high";
       ctx.fillStyle = "#fff";
       ctx.fillRect(0, 0, WIDTH, HEIGHT);
-      ctx.fillStyle = "#17232c";
+      ctx.fillStyle = "#191919";
       ctx.textBaseline = "top";
       ctx.textAlign = "left";
       setForecastFont(ctx, 21, 700);
-      putForecastText(ctx, title, forecastFrameLeft, 11);
+      putForecastText(ctx, title, forecastFrameLeft, forecastHeaderTop, 98);
+      ctx.fillStyle = "#555";
       setForecastFont(ctx, 10);
-      putForecastText(ctx, area, forecastFrameLeft, 19);
+      putForecastText(ctx, area, forecastFrameLeft, forecastHeaderTop + 8.5, 98);
+      ctx.fillStyle = "#282828";
       setForecastFont(ctx, 10, 700);
       ctx.textAlign = "right";
       const right = forecastFrameLeft + forecastFrameWidth;
-      putForecastText(ctx, `타설일 ${pourDate.replaceAll("-", ".")}`, right, 11.8);
+      putForecastText(ctx, `타설일 ${pourDate.replaceAll("-", ".")}`, right, forecastHeaderTop + 1, 76);
+      ctx.fillStyle = "#646464";
       setForecastFont(ctx, 9);
-      putForecastText(ctx, forecastLookupLabel(issuedAt), right, 17);
+      putForecastText(ctx, forecastLookupLabel(issuedAt), right, forecastHeaderTop + 8.5, 76);
       ctx.textAlign = "left";
       return { canvas, ctx };
     }
 
-    function forecastMetrics({ status, average, minimum24, minimum48, sampledThreeHour, windowScope }) {
+    function forecastMetrics({ status, average, minimum24, sampledThreeHour, windowScope }) {
       const result = status === "applies" ? "적용" : status === "review" ? "제외" : "—";
       return [
         ["한중 기온 판정", result],
         ["예상 일평균기온", forecastTemperatureText(average)],
-        sampledThreeHour ? [windowScope === "full" ? "완료 후 24시간 예보 최저" : "확인 구간 최저", forecastTemperatureText(minimum24)] :
-          ["48시간 최저", forecastTemperatureText(minimum48)],
+        [windowScope === "full" || (!sampledThreeHour && Number.isFinite(minimum24)) ? "타설 완료 후 24시간 최저" : "확인 구간 최저",
+          forecastTemperatureText(minimum24)],
       ];
     }
 
     function renderForecastAssessment(ctx, assessment) {
       const metrics = forecastMetrics(assessment);
-      const subtitles = assessment.sampledThreeHour
-        ? ["(현장 예보 기준)", "(03~24시 8회 · 4℃ 기준)", assessment.windowScope === "through15"
-          ? "(타설일 18시~익일 15시)" : assessment.windowScope === "full"
-            ? "(타설일 18시~익일 18시)" : "(3시간 예보 일부 누락)"]
-        : ["(보온 증기 양생 적용 여부)", "(4℃ 기준)", "(타설 완료 후 24시간 최저)"];
+      const windowLabel = assessment.windowScope === "through15" ? "(타설일 18시~익일 15시)" :
+        assessment.windowScope === "full" ? "(타설일 18시~익일 18시)" :
+          assessment.sampledThreeHour ? "(3시간 예보 일부 누락)" : "";
+      const subtitles = [assessment.sampledThreeHour ? "(현장 예보 기준)" : "(보온 증기 양생 적용 여부)",
+        assessment.sampledThreeHour ? "(03~24시 8회 · 4℃ 기준)" : "(4℃ 기준)", windowLabel];
       const metricWidth = forecastFrameWidth / metrics.length;
-      drawForecastRule(ctx, 25, true);
+      drawForecastRule(ctx, 52, true);
       metrics.forEach(([label, value], index) => {
-        const x = forecastFrameLeft + index * metricWidth;
-        ctx.fillStyle = "#4c5964";
-        setForecastFont(ctx, 10, 700);
-        putForecastText(ctx, label, x, 28.5, metricWidth - 3);
-        if (subtitles[index]) {
-          ctx.fillStyle = "#697681";
-          setForecastFont(ctx, 8);
-          putForecastText(ctx, subtitles[index], x, 33, metricWidth - 3);
+        const left = forecastFrameLeft + index * metricWidth;
+        const x = index ? left + 3 : left;
+        if (index) {
+          const scale = PRINT_MM_SCALE_EXPORT;
+          ctx.strokeStyle = "#dadada";
+          ctx.lineWidth = 0.2 * scale;
+          ctx.beginPath();
+          ctx.moveTo(left * scale, 55 * scale);
+          ctx.lineTo(left * scale, 77 * scale);
+          ctx.stroke();
         }
-        ctx.fillStyle = "#17232c";
-        setForecastFont(ctx, 16, 700);
-        putForecastText(ctx, value, x, 38, metricWidth - 3);
+        ctx.fillStyle = "#2a2a2a";
+        setForecastFont(ctx, 10, 700);
+        putForecastText(ctx, label, x, 55, metricWidth - 5);
+        if (subtitles[index]) {
+          ctx.fillStyle = "#626262";
+          setForecastFont(ctx, 8);
+          putForecastText(ctx, subtitles[index], x, 61, metricWidth - 5);
+        }
+        ctx.fillStyle = index ? "#303030" : "#191919";
+        setForecastFont(ctx, index ? 14 : 18, 700);
+        putForecastText(ctx, value, x, 68, metricWidth - 5);
       });
       const notes = [];
       if (assessment.windowScope === "through15") notes.push("익일 18시 예보 미확보");
       if (assessment.sampledThreeHour && assessment.note) notes.push(assessment.note);
-      if (assessment.sampledThreeHour && Number.isFinite(assessment.minimum48)) notes.push(`48시간 참고 최저 ${forecastTemperatureText(assessment.minimum48)}`);
+      if (Number.isFinite(assessment.minimum48)) notes.push(`48시간 참고 최저 ${forecastTemperatureText(assessment.minimum48)}`);
       if (notes.length) {
-        ctx.fillStyle = "#4c5964";
+        ctx.fillStyle = "#555";
         setForecastFont(ctx, 8);
-        putForecastText(ctx, notes.join(" · "), forecastFrameLeft, 48.5);
+        putForecastText(ctx, notes.join(" · "), forecastFrameLeft, 79);
       }
+      drawForecastRule(ctx, forecastAssessmentBottom);
     }
 
     function drawForecastRule(ctx, y, strong = false) {
       const scale = PRINT_MM_SCALE_EXPORT;
-      ctx.strokeStyle = strong ? "#17232c" : "#a5afb7";
+      ctx.strokeStyle = strong ? "#404040" : "#c4c4c4";
       ctx.lineWidth = (strong ? 0.58 : 0.22) * scale;
       ctx.beginPath();
       ctx.moveTo(forecastFrameLeft * scale, y * scale);
@@ -11505,34 +11527,32 @@ if (document.documentElement.dataset.season === "hanjung") {
       ctx.stroke();
     }
 
-    function drawForecastCaption(ctx, title, titleY) {
-      drawForecastRule(ctx, titleY - 1);
-      ctx.fillStyle = "#17232c";
+    function drawForecastCaption(ctx, title, titleY, detail = "") {
+      ctx.fillStyle = "#292929";
       setForecastFont(ctx, 11, 700);
-      putForecastText(ctx, title, forecastFrameLeft, titleY + 0.7);
+      putForecastText(ctx, title, forecastFrameLeft, titleY, 60);
+      if (detail) {
+        ctx.fillStyle = "#555";
+        ctx.textAlign = "right";
+        setForecastFont(ctx, 9);
+        putForecastText(ctx, detail, forecastFrameLeft + forecastFrameWidth, titleY, forecastFrameWidth - 62);
+        ctx.textAlign = "left";
+      }
     }
 
-    function drawForecastFrame(ctx, image, title, titleY, top, height, crop) {
+    function drawForecastFrame(ctx, image, top, height, crop) {
       const scale = PRINT_MM_SCALE_EXPORT;
       const left = forecastFrameLeft;
       const width = forecastFrameWidth;
-      if (title) drawForecastCaption(ctx, title, titleY);
-      if (!crop) {
-        drawContainedPrintImage(ctx, image, left * scale, top * scale, width * scale, height * scale);
-        return;
-      }
-      const { x, y, width: cropWidth, height: cropHeight } = crop;
+      const { x, y, width: cropWidth, height: cropHeight } = crop ||
+        { x: 0, y: 0, width: image.naturalWidth, height: image.naturalHeight };
       if (x + cropWidth > image.naturalWidth || y + cropHeight > image.naturalHeight) {
         throw new Error("예보 원본의 표시 범위를 확인할 수 없습니다.");
       }
       const ratio = Math.min(width / cropWidth, height / cropHeight);
       const drawWidth = cropWidth * ratio, drawHeight = cropHeight * ratio;
       ctx.drawImage(image, x, y, cropWidth, cropHeight, (left + (width - drawWidth) / 2) * scale,
-        (top + (height - drawHeight) / 2) * scale, drawWidth * scale, drawHeight * scale);
-    }
-
-    function forecastImageAspect(image, crop) {
-      return crop ? crop.width / crop.height : image.naturalWidth / image.naturalHeight;
+        (top + height - drawHeight) * scale, drawWidth * scale, drawHeight * scale);
     }
 
     function forecastSourceLine({ issuedAt, recordedAt, timeKind }, label) {
@@ -11555,13 +11575,15 @@ if (document.documentElement.dataset.season === "hanjung") {
         if (shouldAbort()) return null;
         const { canvas, ctx } = createForecastCanvas(pourDate, range.issuedAt, range.area, "한중 기상증빙");
         if (assessment.sampledThreeHour) renderForecastAssessment(ctx, assessment);
-        let titleTop = assessment.sampledThreeHour ? 56 : 30;
         if (weekly) {
-          drawForecastFrame(ctx, weekly, day.label, titleTop, titleTop + 7, 51.25, day.crop);
-          titleTop += 73.25;
+          drawForecastCaption(ctx, "7일 예보", weeklyTitleTop);
+          drawForecastFrame(ctx, weekly, weeklyFrameTop, weeklyFrameHeight, day.crop);
         }
-        const height = Math.min(278 - titleTop, forecastFrameWidth * image.naturalHeight / image.naturalWidth);
-        drawForecastFrame(ctx, image, range.label, titleTop, titleTop + 7, height);
+        const titleTop = weekly ? hourlyTitleTop : weeklyTitleTop;
+        const lastDate = addDate(pourDate, 1).slice(5).replace("-", ".");
+        drawForecastCaption(ctx, "시간별 예보", titleTop, `${lastDate} 18시까지`);
+        const top = titleTop + 7;
+        drawForecastFrame(ctx, image, top, forecastContentBottom - top, range.crop);
         return [await canvasToJpegDataUrl(canvas, PRINT_EXPORT_JPEG_QUALITY)];
       }
       if (!isValidDateKey(pourDate) || range.rangeEnd !== addDate(pourDate, 6) || sections.some(({ src }) => !src)) {
@@ -11574,43 +11596,33 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (shouldAbort()) return null;
       const { canvas, ctx } = createForecastCanvas(pourDate, assessment.forecastIssuedAt || range.issuedAt, range.area, "한중 기상증빙");
       renderForecastAssessment(ctx, assessment);
-      const firstTitle = 56;
-      const firstFrame = firstTitle + 6.5;
-      const secondSectionGap = 20;
-      const framesHeight = 270 - firstFrame - secondSectionGap;
-      const originalRangeHeight = forecastFrameWidth / forecastImageAspect(rangeImage, range.crop);
-      const rangeHeight = Math.min(originalRangeHeight, framesHeight * 0.46);
-      const dayFrame = firstFrame + rangeHeight + secondSectionGap;
-      const availableHeight = framesHeight - rangeHeight;
       const separateIssue = range.issuedAt && assessment.forecastIssuedAt && range.issuedAt !== assessment.forecastIssuedAt;
-      const rangeLabel = separateIssue ? `기상청 7일 예보 · ${global.HanjungWeather.labelTime(range.issuedAt)} 발표` : "기상청 7일 예보";
-      drawForecastFrame(ctx, rangeImage, rangeLabel, firstTitle, firstFrame, rangeHeight, range.crop);
+      const rangeIssue = separateIssue ? `예보 ${global.HanjungWeather.labelTime(range.issuedAt)} 발표` : "";
+      drawForecastCaption(ctx, "7일 예보", weeklyTitleTop, rangeIssue);
+      drawForecastFrame(ctx, rangeImage, weeklyFrameTop, weeklyFrameHeight, range.crop);
       if (day.hourlyDirectMissing) {
-        ctx.fillStyle = "#697681";
-        ctx.textAlign = "left";
-        setForecastFont(ctx, 9);
-        putForecastText(ctx, "시간별 예보 직접 캡처 미확보", forecastFrameLeft, dayFrame);
+        drawForecastCaption(ctx, "시간별 예보", hourlyTitleTop, "시간별 예보 직접 캡처 미확보");
         return [await canvasToJpegDataUrl(canvas, PRINT_EXPORT_JPEG_QUALITY)];
       }
-      const dayHeight = Math.min(availableHeight, forecastFrameWidth / forecastImageAspect(hourlyImage, hourly.crop));
-      const hourlyCaption = hourly.section === "hourly48" && !hourly.crop ? "48시간 예보" : "";
-      drawForecastFrame(ctx, hourlyImage, hourlyCaption, dayFrame - 6.5, dayFrame, dayHeight, hourly.crop);
-      if (hourly.section === "hourly-prefix" || hourly.section === "hourly-window" || (hourly.section === "hourly48" && hourly.crop)) {
-        const nextDate = addDate(pourDate, 1).slice(5).replace("-", ".");
-        const lastHour = hourly.section === "hourly-prefix" ? 15 : 18;
-        const dateRange = hourly.section === "hourly-window"
-          ? `${pourDate.slice(5).replace("-", ".")} ${String(hourly.startHour).padStart(2, "0")}시~${nextDate} ${lastHour}시`
-          : `${nextDate} ${lastHour}시까지`;
-        ctx.fillStyle = "#697681";
-        setForecastFont(ctx, 8);
-        ctx.textAlign = "right";
-        putForecastText(ctx, dateRange, forecastFrameLeft + forecastFrameWidth, dayFrame - 5.8);
-        if (hourly.issuedAt && (separateIssue || hourly.issuedAt !== (assessment.forecastIssuedAt || range.issuedAt))) {
-          const chartIssue = global.HanjungWeather.labelTime(hourly.issuedAt).slice(5).replace("-", ".");
-          ctx.textAlign = "left";
-          putForecastText(ctx, `예보 ${chartIssue}`, forecastFrameLeft, dayFrame - 5.8);
-        }
+      const nextDate = addDate(pourDate, 1).slice(5).replace("-", ".");
+      const targetDate = pourDate.slice(5).replace("-", ".");
+      let dateRange = `${targetDate} 24시까지`;
+      if (hourly.section === "hourly-window") {
+        dateRange = `${targetDate} ${String(hourly.startHour).padStart(2, "0")}시~${nextDate} 18시까지`;
+      } else if (hourly.section === "hourly-prefix") {
+        dateRange = `${nextDate} 15시까지`;
+      } else if (hourly.section === "hourly48") {
+        dateRange = `${nextDate} ${hourly.crop ? 18 : 24}시까지`;
       }
+      drawForecastCaption(ctx, "시간별 예보", hourlyTitleTop, dateRange);
+      if (hourly.issuedAt && (separateIssue || hourly.issuedAt !== (assessment.forecastIssuedAt || range.issuedAt))) {
+        ctx.fillStyle = "#626262";
+        setForecastFont(ctx, 8);
+        putForecastText(ctx, `예보 ${global.HanjungWeather.labelTime(hourly.issuedAt)} 발표`,
+          forecastFrameLeft + 33, hourlyTitleTop, 69);
+      }
+      const top = hourlyTitleTop + 7;
+      drawForecastFrame(ctx, hourlyImage, top, forecastContentBottom - top, hourly.crop);
       return [await canvasToJpegDataUrl(canvas, PRINT_EXPORT_JPEG_QUALITY)];
     }
 
