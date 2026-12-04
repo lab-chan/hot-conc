@@ -201,6 +201,8 @@ return {...JSON.parse(document.documentElement.dataset.nativeQaPhotos || '{}'),
   fillEnabled: !!d && !d.querySelector('[data-winter-photo-fill]')?.disabled,
   confirmEnabled: !!d && !d.querySelector('[data-winter-photo-confirm]')?.disabled,
   reviewError: !!d?.querySelector('[data-winter-photo-error]')?.textContent.trim(),
+  reviewMessage: d?.querySelector('[data-winter-photo-error]')?.textContent.trim().slice(0,300),
+  statusMessage: document.querySelector('#status')?.textContent?.trim().slice(0,160),
   statusError: document.querySelector('#status')?.dataset.error === 'true'};
 """
 PHOTO_DB_STATUS = """
@@ -311,8 +313,8 @@ def exercise(driver, origin, stage, browser):
             require(values == ["1", "2"], "Unexpected photo assignments")
 
         def commit(d):
-            error = js("return !!document.querySelector('dialog[open] [data-winter-photo-error]')?.textContent.trim()")
-            require(not error, "Photo review reported an error")
+            error = js("return document.querySelector('dialog[open] [data-winter-photo-error]')?.textContent.trim()")
+            require(not error, "Photo review: " + str(error))
             if js("return Boolean(document.querySelector('dialog[open][data-winter-photo-review]'))"):
                 return False
             data = d.execute_async_script(DB_READ, board)
@@ -322,6 +324,16 @@ def exercise(driver, origin, stage, browser):
             snapshot = {}
             try:
                 snapshot.update(js(PHOTO_STATUS))
+                snapshot["canvas"] = driver.execute_async_script("""
+                  const done=arguments[0], c=document.createElement('canvas');
+                  c.width=4; c.height=4;
+                  try {
+                    const ctx=c.getContext('2d'); ctx.fillStyle='#f40008'; ctx.fillRect(0,0,4,4);
+                    const urlLength=c.toDataURL('image/png').length;
+                    const timer=setTimeout(()=>done({urlLength,timeout:true}),2000);
+                    c.toBlob(b=>{clearTimeout(timer);done({urlLength,bytes:b?.size||0,type:b?.type||''})},'image/jpeg');
+                  } catch(e) {done({name:e.name,message:e.message.slice(0,200)})}
+                """)
             except Exception:
                 snapshot["uiProbeUnavailable"] = True
             try:

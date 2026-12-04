@@ -18,7 +18,7 @@ jobs:
       - name: Prepare the isolated app and PDF reader
         run: |
           set -euo pipefail
-          printf '%s\n' "ANDROID_USER_HOME=$RUNNER_TEMP/qa-android" "ANDROID_EMULATOR_HOME=$RUNNER_TEMP/qa-android" "ANDROID_AVD_HOME=$RUNNER_TEMP/qa-android/avd" >> "$GITHUB_ENV"
+          printf '%s\n' "ANDROID_USER_HOME=$HOME/.android" "ANDROID_EMULATOR_HOME=$HOME/.android" "ANDROID_AVD_HOME=$RUNNER_TEMP/qa-android/avd" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/qa-android/avd"
           mkdir "$RUNNER_TEMP/test-app"
           git archive HEAD -- index.html app.js styles.css assets standards | tar -x -C "$RUNNER_TEMP/test-app"
@@ -65,6 +65,15 @@ jobs:
         timeout-minutes: 7
         run: |
           set -euo pipefail
+          mkdir -p "$ANDROID_USER_HOME"
+          umask 077
+          keyfile="$ANDROID_USER_HOME/adbkey"
+          if [[ ! -s "$keyfile" ]]; then adb keygen "$keyfile"; fi
+          test -s "$keyfile.pub"
+          export ADB_VENDOR_KEYS="$keyfile"
+          echo "ADB_VENDOR_KEYS=$keyfile" >> "$GITHUB_ENV"
+          adb kill-server
+          adb start-server
           "$ANDROID_HOME/emulator/emulator" -avd qa_pixel -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
           emulator_pid=$!
           deadline=$((SECONDS + 300))
