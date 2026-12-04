@@ -1,0 +1,133 @@
+name: Reopen archived evidence on the published app
+on:
+  push:
+    branches: [qa/mobile-live-readback-20261204]
+permissions: {}
+jobs:
+  weather-readback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Prepare Chrome
+        run: |
+          echo "CHROME_EXE=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          cd "$RUNNER_TEMP"
+          npm install --ignore-scripts --no-audit --no-fund playwright-core@1.62.1 pdf-lib@1.17.1
+      - name: Reopen archive by pour date, check regional source data and generated PDFs
+        run: |
+          cd "$RUNNER_TEMP"
+          cat > weather.cjs <<'JS'
+          const { chromium } = require('playwright-core');
+          const { PDFDocument, PDFRawStream, PDFName } = require('pdf-lib');
+          const { readFile } = require('node:fs/promises');
+          const { createHash } = require('node:crypto');
+          const { setTimeout: pause } = require('node:timers/promises');
+          const home = 'https://lab-chan.github.io/hot-conc/';
+          const db = 'https://fgktnhtcswxczbnrfbai.supabase.co';
+          const appHash = 'b95fd04aebe6719a305e44fbef7e0706f9d6c68607de402dbad9a0a7e8710a82';
+          const digest = value => createHash('sha256').update(value).digest('hex');
+          async function verify(browser, date, area, ordinal, real=false) {
+            const id = '12345678-1111-4111-8111-00000000000' + ordinal;
+            let cs = area.endsWith('장군면') ? '3611035000' : '3611036000';
+            const board = { id, site:{name:'QA', area},forecastArea:area,pourDate:date,part:'QA',expectedAt:'',pouredAt:'',curingMethod:'steam',
+              changedAt:date+'T09:00:00+09:00',photos:[{id:'fixture-photo',warmHold:true}] };
+            const fixture = {id,revision:1,mutation_id:'11111111-1111-4111-8111-111111111111',payload:{schema:1,board}};
+            const ctx = await browser.newContext({ viewport:{width:390,height:844},isMobile:true,hasTouch:true,timezoneId:'Asia/Seoul',serviceWorkers:'block' });
+            const candidates = [];
+            let historicalId = '', selectedDate = false, pageErrors=0;
+            const facts = {metadata:0,records:0,readStatus:0,goodImages:false,sameBytes:false,weekly:false,through18:false,attemptedFieldWrite:0};
+            try {
+              await ctx.routeWebSocket('**/*',s=>s.close());
+              await ctx.route('**/*',async r=>{
+                const req=r.request(), u=new URL(req.url()), method=req.method();
+                if(u.origin==='https://lab-chan.github.io' && u.pathname.startsWith('/hot-conc/') && ['GET','HEAD'].includes(method)) return r.continue();
+                if(u.origin===db) {
+                  if(method==='OPTIONS') return r.continue();
+                  if(u.pathname==='/rest/v1/hanjung_weather_evidence'&& method==='GET') return r.continue();
+                  if(u.pathname.startsWith('/rest/v1/rpc/hanjung_room_') && method==='POST') {
+                    const op=u.pathname.split('hanjung_room_')[1];
+                    if(real && ['list','summaries','get','asset_info','get_chunk'].includes(op))return r.continue();
+                    const response=op==='list' ? [{id,revision:1,mutation_id:fixture.mutation_id}]
+                      : op==='summaries' ? [{id,revision:1,pour_date:date,part:'QA',site_name:'QA',site_area:area,concrete_spec:'',curing_method:'steam'}]
+                      : op==='get' ? [fixture] : null;
+                    if(response) return r.fulfill({json:response,headers:{'access-control-allow-origin':'*'}});
+                    facts.attemptedFieldWrite++;
+                  }
+                }
+                return r.abort();
+              });
+              const page=await ctx.newPage();await page.clock.setFixedTime(new Date('2026-12-22T02:30:00Z'));
+          
+              page.on('pageerror',()=>pageErrors++);
+              page.on('response',async resp=>{
+                try {
+                  const u=new URL(resp.url());
+                  if(u.origin!==db || !resp.ok())return;
+                  if(real && u.pathname.endsWith('/rpc/hanjung_room_summaries')) {
+                    const rows=await resp.json();
+                    const row=rows.find(r=>r.pour_date===date && r.site_name && r.part);
+                    if(row)historicalId=row.id;
+                    return;
+                  }
+                  if(real && u.pathname.endsWith('/rpc/hanjung_room_get')) {
+                    const rows=await resp.json();
+                    selectedDate ||= rows.some(r=>r.id===historicalId && r.payload?.board?.pourDate===date);
+                    return;
+                  }
+                  if(u.pathname!=='/rest/v1/hanjung_weather_evidence' || resp.request().method()!=='GET' || u.searchParams.get('target_date')!=='eq.'+date || u.searchParams.get('slot')!=='eq.manual')return;
+                  const code=u.searchParams.get('area_code')?.slice(3);
+                  for(const row of await resp.json()){
+                    const rec=JSON.parse(row.record_json);
+                    if(digest(row.record_json)!==u.searchParams.get('sha256')?.slice(3) || rec.targetDate!==date || !['3611035000','3611036000'].includes(code))continue;
+                    const region='세종특별자치시 '+(code==='3611035000'?'장군면':'연서면');
+                    if(rec.area!==region)continue;
+                    const imgs=[...rec.sections, ...(rec.hourly48 ? [rec.hourly48] : [rec.hourlyDirectPrefix,rec.hourlyWindow])];
+                    if(!imgs.every(v=>v?.image && digest(Buffer.from(v.image.split(',').pop(),'base64'))===v.imageSha256))continue;
+                    candidates.push({code,pair:imgs.map(v=>v.imageSha256).sort().join(','),n:imgs.length});
+                  }
+                }catch{}
+              });
+              if(real) {
+                await page.goto(home,{waitUntil:'domcontentloaded'});
+                for(let i=0;i<120&&!historicalId;i++)await pause(100);
+                if(!historicalId)throw Error('catalogue');
+                await page.locator('[data-list-key="hanjung:'+historicalId+'"] .board-open-button').click();
+                await page.waitForFunction(id=>new URL(location.href).searchParams.get('winterBoard')===id,historicalId);
+                for(let i=0;i<120&&!selectedDate;i++)await pause(100);
+                if(!selectedDate)throw Error('detail');
+                const areaValue=await page.locator('#forecastAreaInput').inputValue();
+                if(!['세종특별자치시 장군면','세종특별자치시 연서면'].includes(areaValue))throw Error('area');
+                cs=areaValue.endsWith('장군면')?'3611035000':'3611036000';
+              } else {
+                await page.goto(home+'?mode=hanjung&winterBoard='+id,{waitUntil:'domcontentloaded'});
+                await page.waitForFunction(()=>document.getElementById('pourPartInput')?.value==='QA',{}, {timeout:25000});
+              }
+              await page.locator('#printArea').scrollIntoViewIfNeeded();
+              await page.waitForFunction(()=>document.querySelector('#printArea [data-forecast-page] img')?.naturalWidth>0,{}, {timeout:45000});
+              const d=page.waitForEvent('download',{timeout:40000});
+              await page.locator('#printButton').click();
+              const pdf=await d,doc=await PDFDocument.load(await readFile(await pdf.path()));
+              const embedded=doc.context.enumerateIndirectObjects().map(([,o])=>o).filter(o=> o instanceof PDFRawStream && o.dict.get(PDFName.of('Type'))===PDFName.of('EmbeddedFile'));
+              const hashList=embedded.map(v=>digest(v.getContents())).sort().join(',');
+              const source=candidates.find(v=>v.code===cs && v.pair===hashList);
+              const pages=doc.getPages(), a4=pages.length>=3&&pages.every(p=>Math.abs(p.getSize().width-595.28)<1 && Math.abs(p.getSize().height-841.89)<1);
+              if(!source || !a4 || facts.attemptedFieldWrite || pageErrors) {
+                console.log('HISTORY_DIAG',JSON.stringify({real,verifiedSource:candidates.some(c=>c.code===cs),expected:candidates.find(c=>c.code===cs)?.n||0,got:embedded.length,pages:pages.length,a4,blockedWrites:facts.attemptedFieldWrite,pageErrors}));
+                throw Error('archive PDF');
+              }
+              console.log('LIVE_ARCHIVE',JSON.stringify({date,...(real?{}:{areaCode:cs}),realExistingBoard:real,exactDateAndArea:true,matchingOriginalPngs:embedded.length,pdfPages:pages.length,a4,blockedWrites:0,pageErrors:0}));
+            }finally{await ctx.close();}
+          }
+          (async()=>{
+            const response=await fetch(home+'app.js?archive-check='+Date.now());
+            if(!response.ok||digest(Buffer.from(await response.arrayBuffer()))!==appHash)throw Error('release');
+            const browser=await chromium.launch({executablePath:process.env.CHROME_EXE,headless:true,args:['--no-sandbox']});
+            try {let k=0,failed=0; for(const [date,area,real] of [
+              ['2026-12-02','세종특별자치시 장군면',false],['2026-12-02','세종특별자치시 연서면',false],['2026-12-03','세종특별자치시 장군면',false],['2026-12-03','세종특별자치시 연서면',false],['2026-12-02','세종특별자치시 장군면',true]
+            ]) {
+              try {await verify(browser,date,area,++k,real);} catch(e){failed++; console.log('ARCHIVE_FAILURE',JSON.stringify({date,real,reason:['archive PDF','catalogue','detail','area'].includes(e.message)?e.message:e.name}));}
+            } if(failed)throw Error('archive errors');
+            }finally{await browser.close();}
+          })().catch(()=>{process.exitCode=1;});
+          JS
+          node weather.cjs
