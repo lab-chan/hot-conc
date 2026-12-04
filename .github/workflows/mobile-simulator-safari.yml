@@ -1,0 +1,59 @@
+name: iPhone Safari app check
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  iphone:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {host: macos-26, preferred_ios: '26'}
+          - {host: macos-15, preferred_ios: '18'}
+    runs-on: ${{ matrix.host }}
+    name: Safari on ${{ matrix.host }}
+    env:
+      PREFERRED_IOS_MAJOR: ${{ matrix.preferred_ios }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare private browser state and synthetic fixture
+        run: |
+          python3 -m venv "$RUNNER_TEMP/qa-env"
+          "$RUNNER_TEMP/qa-env/bin/pip" --disable-pip-version-check install 'pypdf[image]>=5,<7'
+          mkdir -p "$RUNNER_TEMP/site"
+          git archive HEAD -- app.js index.html styles.css assets standards | tar -x -C "$RUNNER_TEMP/site"
+          echo 'window.CONCRETE_PHOTO_CONFIG = {}; window.HANJUNG_CONFIG = {};' > "$RUNNER_TEMP/site/config.js"
+      - name: Select and boot an available iPhone
+        run: |
+          xcrun simctl list -j devices available > "$RUNNER_TEMP/devices.json"
+          UDID=$(python3 - "$RUNNER_TEMP/devices.json" <<'PY'
+          import json,os,re,sys
+          pools=json.load(open(sys.argv[1]))["devices"]
+          def order(runtime):
+              version = tuple(map(int, re.findall(r"\d+", runtime.split(".iOS-")[-1])))
+              return (version[0] == int(os.environ["PREFERRED_IOS_MAJOR"]), version)
+          for runtime in sorted((r for r in pools if ".iOS-" in r), key=order, reverse=True):
+              phones=[v for v in pools[runtime] if v.get("isAvailable") and v["name"].startswith("iPhone")]
+              if phones:
+                  device=next((v for v in phones if v["name"]=="iPhone 17"),phones[0])
+                  print(runtime,device["name"],file=sys.stderr)
+                  print(device["udid"])
+                  break
+          else:
+              raise SystemExit("No available iPhone simulator")
+          PY
+          )
+          echo "QA_DEVICE=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl spawn "$UDID" launchctl print system >/dev/null
+          open -a Simulator --args -CurrentDeviceUDID "$UDID"
+      - name: Exercise the photo app in mobile Safari
+        run: |
+          "$RUNNER_TEMP/qa-env/bin/python" qa/mobile_simulator_check.py --platform ios --device "$QA_DEVICE" --root "$RUNNER_TEMP/site" --output "$RUNNER_TEMP/mobile-result.json"
+      - name: Read the browser result
+        if: always()
+        run: test ! -f "$RUNNER_TEMP/mobile-result.json" || cat "$RUNNER_TEMP/mobile-result.json"

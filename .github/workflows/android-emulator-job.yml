@@ -1,0 +1,156 @@
+name: Android Chrome on a Pixel emulator
+on:
+  workflow_call:
+permissions:
+  contents: read
+
+jobs:
+  chrome:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ANDROID_SERIAL: emulator-5554
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Prepare the isolated app and PDF reader
+        run: |
+          set -euo pipefail
+          printf '%s\n' "ANDROID_USER_HOME=$HOME/.android" "ANDROID_EMULATOR_HOME=$HOME/.android" "ANDROID_AVD_HOME=$RUNNER_TEMP/qa-android/avd" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/qa-android/avd"
+          mkdir "$RUNNER_TEMP/test-app"
+          git archive HEAD -- index.html app.js styles.css assets standards | tar -x -C "$RUNNER_TEMP/test-app"
+          printf '%s\n' 'window.CONCRETE_PHOTO_CONFIG = {}; window.HANJUNG_CONFIG = {};' > "$RUNNER_TEMP/test-app/config.js"
+          python3 -m venv "$RUNNER_TEMP/qa-env"
+          "$RUNNER_TEMP/qa-env/bin/python" -m pip install --disable-pip-version-check 'pypdf[image]'
+
+      - name: Prepare the official Android 35 Google Play image
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME"
+          package='system-images;android-35;google_apis_playstore;x86_64'
+          manager="$sdk/cmdline-tools/latest/bin"
+          missing=()
+          test -x "$sdk/emulator/emulator" || missing+=(emulator)
+          test -x "$sdk/platform-tools/adb" || missing+=(platform-tools)
+          test -f "$sdk/system-images/android-35/google_apis_playstore/x86_64/system.img" || missing+=("$package")
+          if (( ${#missing[@]} )); then
+            timeout 8m "$manager/sdkmanager" --sdk_root="$sdk" "${missing[@]}"
+          fi
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          test -c /dev/kvm
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          fi
+          "$sdk/emulator/emulator" -accel-check
+          device_dir="$ANDROID_AVD_HOME/qa_pixel.avd"
+          df -h "$RUNNER_TEMP"
+          "$manager/avdmanager" create avd --force --name qa_pixel --package "$package" --device pixel_6 --path "$device_dir" <<< no
+          if [[ ! -s "$device_dir/config.ini" ]]; then
+            "$manager/avdmanager" list avd
+            ls -la "$ANDROID_AVD_HOME"
+            echo "AVD manager did not create the device configuration at $device_dir"
+            exit 1
+          fi
+          if [[ ! -s "$ANDROID_AVD_HOME/qa_pixel.ini" ]]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' "$device_dir" > "$ANDROID_AVD_HOME/qa_pixel.ini"
+          fi
+          devices=$("$sdk/emulator/emulator" -list-avds)
+          printf 'Emulator devices:\n%s\n' "$devices"
+          grep -Fxq qa_pixel <<< "$devices"
+
+      - name: Boot the Pixel and inspect the preinstalled Chrome
+        timeout-minutes: 7
+        run: |
+          set -euo pipefail
+          mkdir -p "$ANDROID_USER_HOME"
+          umask 077
+          keyfile="$ANDROID_USER_HOME/adbkey"
+          if [[ ! -s "$keyfile" ]]; then adb keygen "$keyfile"; fi
+          test -s "$keyfile.pub"
+          export ADB_VENDOR_KEYS="$keyfile"
+          echo "ADB_VENDOR_KEYS=$keyfile" >> "$GITHUB_ENV"
+          adb kill-server
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -avd qa_pixel -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator_pid=$!
+          deadline=$((SECONDS + 300))
+          until [[ "$(timeout 8 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; do
+            if ! kill -0 "$emulator_pid" 2>/dev/null || (( SECONDS >= deadline )); then
+              tail -n 60 "$RUNNER_TEMP/emulator.log"
+              df -h "$RUNNER_TEMP"
+              exit 1
+            fi
+            sleep 2
+          done
+          adb shell wm dismiss-keyguard
+          adb shell input keyevent KEYCODE_MENU
+          adb shell getprop ro.build.fingerprint
+          adb shell pm path com.android.chrome | grep -q '^package:'
+          adb shell dumpsys package com.android.chrome | sed -n '/versionName=/p'
+
+      - name: Open Chrome in the disposable profile
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.android.chrome
+          python3 - <<'PY'
+          import re
+          import subprocess
+          import time
+          import xml.etree.ElementTree as ET
+
+          def adb(*args):
+              return subprocess.check_output(["adb", *args], text=True, timeout=15)
+
+          def tap(node):
+              x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.attrib["bounds"]))
+              adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+
+          safe_labels = {"use without an account", "use chrome without an account",
+                         "continue without an account", "stay signed out", "no thanks", "not now", "skip", "decline", "got it"}
+          consent_labels = {"accept & continue", "accept and continue"}
+          last_labels = []
+          for attempt in range(30):
+              try:
+                  adb("shell", "uiautomator", "dump", "/sdcard/qa-chrome.xml")
+                  tree = ET.fromstring(adb("exec-out", "cat", "/sdcard/qa-chrome.xml"))
+              except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ET.ParseError):
+                  time.sleep(1)
+                  continue
+              nodes = list(tree.iter("node"))
+              chrome = [n for n in nodes if n.get("package") == "com.android.chrome"]
+              last_labels = [(n.get("text") or n.get("content-desc") or "")[:80] for n in chrome if n.get("clickable") == "true"]
+              address_present = any(
+                  n.get("resource-id", "").split("/")[-1] in {"url_bar", "location_bar", "tab_switcher_button", "search_box_text"} or
+                  any((n.get(k) or "").strip().lower() in {"search or type url", "search or type web address"} for k in ("text", "content-desc"))
+                  for n in chrome)
+              if address_present:
+                  break
+              checked = next((n for n in chrome if n.get("class") == "android.widget.CheckBox" and n.get("checked") == "true"), None)
+              if checked is not None:
+                  tap(checked)
+              else:
+                  button = next((n for n in chrome if any((n.get(k) or "").strip().lower() in safe_labels for k in ("text", "content-desc"))), None)
+                  if button is None:
+                      button = next((n for n in chrome if any((n.get(k) or "").strip().lower() in consent_labels for k in ("text", "content-desc"))), None)
+                  if button is not None:
+                      tap(button)
+              time.sleep(0.7)
+          else:
+              raise SystemExit("Chrome first-run UI did not reach the browser. Visible buttons: " + repr(last_labels[:15]))
+          PY
+
+      - name: Run the Android browser checks
+        timeout-minutes: 7
+        run: |
+          "$RUNNER_TEMP/qa-env/bin/python" qa/mobile_simulator_check.py --platform android --device emulator-5554 --root "$RUNNER_TEMP/test-app" --output "$RUNNER_TEMP/android-result.json"
+
+      - name: Show the result and close the emulator
+        if: always()
+        run: |
+          if [[ -f "$RUNNER_TEMP/android-result.json" ]]; then cat "$RUNNER_TEMP/android-result.json"; fi
+          if [[ -f "$RUNNER_TEMP/emulator.log" ]]; then tail -n 25 "$RUNNER_TEMP/emulator.log"; fi
+          if command -v adb >/dev/null; then timeout 10 adb emu kill || true; fi

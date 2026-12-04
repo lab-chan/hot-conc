@@ -1,0 +1,65 @@
+name: Browser checks for the mobile release
+on:
+  workflow_dispatch:
+  push:
+    branches: [qa/mobile-browsers-20261204]
+    paths:
+      - '.github/workflows/*.yml'
+      - 'qa/*.py'
+      - 'app.js'
+      - 'index.html'
+      - 'styles.css'
+permissions:
+  contents: read
+jobs:
+  browser:
+    name: ${{ matrix.browser }} on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {browser: firefox, os: ubuntu-24.04}
+          - {browser: safari, os: macos-15-intel}
+          - {browser: safari, os: macos-26}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare isolated web app
+        run: |
+          python3 -m venv "$RUNNER_TEMP/selenium"
+          "$RUNNER_TEMP/selenium/bin/pip" --disable-pip-version-check install 'selenium==4.38.0' 'pypdf[image]>=5,<7'
+          mkdir -p "$RUNNER_TEMP/site"
+          git archive HEAD -- index.html app.js styles.css assets standards | tar -x -C "$RUNNER_TEMP/site"
+          echo 'window.CONCRETE_PHOTO_CONFIG = {}; window.HANJUNG_CONFIG = {};' > "$RUNNER_TEMP/site/config.js"
+      - name: Start Safari automation
+        if: matrix.browser != 'firefox'
+        run: sudo /usr/bin/safaridriver --enable
+      - name: Check app in native browser
+        run: |
+          "$RUNNER_TEMP/selenium/bin/python" "$GITHUB_WORKSPACE/qa/native_browser_check.py" --browser "${{ matrix.browser }}" --root "$RUNNER_TEMP/site" --output "$RUNNER_TEMP/result.json"
+      - name: Compare in a regular Safari window
+        if: always() && matrix.os == 'macos-26'
+        run: |
+          /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' /Applications/Safari.app/Contents/Info.plist
+          "$RUNNER_TEMP/selenium/bin/python" qa/mobile_simulator_check.py --platform macos-safari --root "$RUNNER_TEMP/site" --output "$RUNNER_TEMP/regular-safari.json"
+      - name: Compare the previous release on the same Safari runner after a failure
+        if: failure() && matrix.browser == 'safari'
+        run: |
+          set -euo pipefail
+          reference=05bb66478ff1e434afb68af8babff4b50abe8e1a
+          git fetch -q --no-tags --depth=1 origin "$reference"
+          for file in index.html app.js styles.css; do
+            git show "$reference:$file" > "$RUNNER_TEMP/site/$file"
+          done
+          "$RUNNER_TEMP/selenium/bin/python" "$GITHUB_WORKSPACE/qa/native_browser_check.py" --browser safari --root "$RUNNER_TEMP/site" --output "$RUNNER_TEMP/reference.json"
+      - name: Show browser results
+        if: always()
+        run: test ! -f "$RUNNER_TEMP/result.json" || cat "$RUNNER_TEMP/result.json"
+
+  iphone:
+    uses: ./.github/workflows/mobile-simulator-safari.yml
+  pixel:
+    uses: ./.github/workflows/android-emulator-job.yml
