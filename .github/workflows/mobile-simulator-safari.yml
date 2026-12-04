@@ -5,7 +5,16 @@ permissions:
   contents: read
 jobs:
   iphone:
-    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {host: macos-26, preferred_ios: '26'}
+          - {host: macos-15, preferred_ios: '18'}
+    runs-on: ${{ matrix.host }}
+    name: Safari on ${{ matrix.host }}
+    env:
+      PREFERRED_IOS_MAJOR: ${{ matrix.preferred_ios }}
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
@@ -22,9 +31,12 @@ jobs:
         run: |
           xcrun simctl list -j devices available > "$RUNNER_TEMP/devices.json"
           UDID=$(python3 - "$RUNNER_TEMP/devices.json" <<'PY'
-          import json,re,sys
+          import json,os,re,sys
           pools=json.load(open(sys.argv[1]))["devices"]
-          for runtime in sorted((r for r in pools if ".iOS-" in r),key=lambda r:tuple(map(int,re.findall(r"\d+",r.split(".iOS-")[-1]))),reverse=True):
+          def order(runtime):
+              version = tuple(map(int, re.findall(r"\d+", runtime.split(".iOS-")[-1])))
+              return (version[0] == int(os.environ["PREFERRED_IOS_MAJOR"]), version)
+          for runtime in sorted((r for r in pools if ".iOS-" in r), key=order, reverse=True):
               phones=[v for v in pools[runtime] if v.get("isAvailable") and v["name"].startswith("iPhone")]
               if phones:
                   device=next((v for v in phones if v["name"]=="iPhone 17"),phones[0])

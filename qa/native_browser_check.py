@@ -131,14 +131,13 @@ const trace = {fixtureFiles: 0, chooseClick: false, pickerClick: false, assigned
   pickerError: false, pageErrors: 0};
 const report = () => { root.dataset.nativeQaPhotos = JSON.stringify(trace); };
 window.addEventListener('error', () => { trace.pageErrors++; report(); });
-const png = (width, color) => {
-  const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = 24;
-  const ctx = canvas.getContext('2d'); ctx.fillStyle = color; ctx.fillRect(0, 0, width, 24);
-  const bytes = Uint8Array.from(atob(canvas.toDataURL('image/png').split(',')[1]), c => c.charCodeAt(0));
-  return new File([bytes], 'qa-' + width + '.png', {type:'image/png'});
-};
+const png = (width, encoded) => new File([Uint8Array.from(atob(encoded), c => c.charCodeAt(0))],
+  'qa-' + width + '.png', {type:'image/png'});
 const files = new DataTransfer();
-files.items.add(png(38, '#f40008')); files.items.add(png(39, '#05ea0b'));
+files.items.add(png(38, 'iVBORw0KGgoAAAANSUhEUgAAACYAAAAYCAIAAAAZLxgkAAAAPUlEQVR4nO3NMQEAMBDCQMr0/rVWQBUw5pdyApJzNdrl5Z+6xJhLJ11CTIWzLiGmwlmXEFPhrEuIqbA+Xz6qAQEsVtS4LgAAAABJRU5ErkJggg=='));
+files.items.add(png(39, 'iVBORw0KGgoAAAANSUhEUgAAACcAAAAYCAIAAAD27XMaAAAAPklEQVR4nO3NsREAIAwDseA7KvZfkikYIG4/DdYCWvueGqf5srLyNHB0WWnCBycrTfjgZKUJH5ysNOFDfb4+4NsBKimE6dkAAAAASUVORK5CYII='));
+const metadata = f => ({size:f.size,type:f.type,blob:f instanceof Blob});
+trace.createdFiles = Array.from(files.files, metadata);
 trace.fixtureFiles = files.files.length; report();
 document.addEventListener('click', event => {
   const target = event.target;
@@ -152,7 +151,7 @@ document.addEventListener('click', event => {
   setTimeout(() => {
     try {
       target.files = files.files;
-      trace.assignedFiles = target.files.length; report();
+      trace.assignedFiles = target.files.length; trace.assignedMeta = Array.from(target.files, metadata); report();
       target.dispatchEvent(new Event('input', {bubbles:true}));
       target.dispatchEvent(new Event('change', {bubbles:true}));
     } catch { trace.pickerError = true; report(); }
@@ -197,6 +196,8 @@ return {...JSON.parse(document.documentElement.dataset.nativeQaPhotos || '{}'),
   reviewOpen: !!d?.open, rows: d?.querySelectorAll('[data-winter-photo-day]').length || 0,
   assignedRows: d ? [...d.querySelectorAll('[data-winter-photo-day]')].filter(s=>+s.value>0).length : 0,
   readyImages: d ? [...d.querySelectorAll('img')].filter(i=>i.naturalWidth>0).length : 0,
+  rowIssues: d ? Array.from(d.querySelectorAll('li small'), e=>e.textContent) : [],
+  dayOptions: d ? Array.from(d.querySelectorAll('[data-winter-photo-day]'), e=>({value:e.value, slots:Array.from(e.options,o=>o.value)})) : [],
   fillEnabled: !!d && !d.querySelector('[data-winter-photo-fill]')?.disabled,
   confirmEnabled: !!d && !d.querySelector('[data-winter-photo-confirm]')?.disabled,
   reviewError: !!d?.querySelector('[data-winter-photo-error]')?.textContent.trim(),

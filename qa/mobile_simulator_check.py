@@ -142,6 +142,7 @@ def main():
     if html.count(b"</body>") != 1:
         raise ValueError("Unexpected entry point")
     html = html.replace(b"</body>", b'<script defer src="/qa-check.js"></script></body>')
+    navigated = threading.Event()
     finished = threading.Event()
     lock = threading.RLock()
     result = {"target": args.platform, "status":"running", "stages":[]}
@@ -163,6 +164,7 @@ def main():
         def do_GET(self):
             path = urlsplit(self.path).path
             if path in {"/", "/index.html"}:
+                navigated.set()
                 record("navigation", userAgent=self.headers.get("User-Agent","")[:300])
                 self.reply(html, "text/html; charset=utf-8")
             elif path == "/qa-check.js":
@@ -217,7 +219,40 @@ def main():
             subprocess.run(adb + ["shell", "am", "start", "-W", "-a", "android.intent.action.VIEW",
                                    "-d", url, "-p", "com.android.chrome"], check=True, timeout=45)
         else:
-            subprocess.run(["xcrun", "simctl", "openurl", args.device, url], check=True, timeout=45)
+            simctl = ["xcrun", "simctl"]
+            children = []
+            try:
+                # Opening Safari on a freshly booted system can outlast simctl's reply.
+                # Use the HTTP GET from Safari itself as proof the page opened.
+                warm = subprocess.Popen(simctl + ["launch", args.device, "com.apple.mobilesafari"])
+                children.append(warm)
+                try:
+                    warm.wait(timeout=75)
+                except subprocess.TimeoutExpired:
+                    record("safari_launch_still_running")
+                for attempt in range(1, 3):
+                    if navigated.is_set():
+                        break
+                    opened = subprocess.Popen(simctl + ["openurl", args.device, url])
+                    children.append(opened)
+                    record("safari_open_requested", attempt=attempt)
+                    if navigated.wait(105):
+                        break
+                    record("safari_no_navigation", attempt=attempt, openExit=opened.poll(),
+                           launchExit=warm.poll())
+                    if opened.poll() is None:
+                        opened.terminate()
+                if not navigated.is_set():
+                    raise TimeoutError("Safari did not request the local page after two launch attempts")
+            finally:
+                for child in children:
+                    if child.poll() is None:
+                        child.terminate()
+                    try:
+                        child.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        child.wait()
         if not finished.wait(210):
             raise TimeoutError("Browser did not finish the fixture")
     except Exception as exc:
