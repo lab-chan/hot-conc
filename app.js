@@ -11842,17 +11842,20 @@ if (document.documentElement.dataset.season === "hanjung") {
           ctx.stroke();
         }
         ctx.fillStyle = "#2a2a2a";
-        setForecastFont(ctx, 12, 700);
+        setForecastFont(ctx, 12, 500);
         putForecastText(ctx, label, x, 55, metricWidth - 5);
         ctx.fillStyle = "#626262";
-        setForecastFont(ctx, 10);
+        setForecastFont(ctx, 9);
         subtitles[index].forEach((line, row) => putForecastText(ctx, line, x, 61 + row * 4.5, metricWidth - 5));
         ctx.fillStyle = index ? "#303030" : "#191919";
         setForecastFont(ctx, index ? 16 : 20, 700);
         putForecastText(ctx, value, x, 70, metricWidth - 5);
       });
       const notes = [];
-      if (assessment.sampledThreeHour && assessment.note) notes.push(assessment.note);
+      const { minimum24 } = assessment;
+      if (assessment.sampledThreeHour && Number.isFinite(minimum24) && minimum24 !== 0 && Math.abs(minimum24) < 0.05) {
+        notes.push(`최저 원값 ${minimum24}℃`);
+      }
       if (Number.isFinite(assessment.minimum48)) notes.push(`48시간 참고 최저 ${forecastTemperatureText(assessment.minimum48)}`);
       if (notes.length) {
         ctx.fillStyle = "#555";
@@ -12185,7 +12188,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         minimumBasis && (assessment.sampledThreeHour ? minimumBasis : `타설일 00시 기준 24·48시간 최저 · ${minimumBasis}`),
         startAt && endAt && `${startAt} ~ ${endAt}`,
         assessment.freezeNotice,
-        note,
+        note.split(" · ").filter(part => !part.includes("현장 확인")).join(" · "),
       ].filter(Boolean).join("\n") : "";
       return Object.freeze({
         snapshot, evidenceLabels: Object.freeze(evidenceLabels), pages: Object.freeze(pages), filename: name, pageCount: pages.length,
@@ -15260,7 +15263,6 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (standalone && !forecastAssessment) {
         reasons.push("기온 판정용 예보 원문을 확인해 주세요.");
       }
-      if (forecast.selectionNote && !forecastAssessment) reasons.push(forecast.selectionNote);
       if (standalone && forecast.images[1]?.section !== "weekly") {
         reasons.push("7일 예보 화면 원본을 확인해 주세요.");
       } else if (!originalForecast && !standalone) {
