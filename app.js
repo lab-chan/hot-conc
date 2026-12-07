@@ -11966,7 +11966,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       }
     }
 
-    function drawForecastFrame(ctx, image, top, height, crop, fill = false) {
+    function drawForecastFrame(ctx, image, top, height, crop, fill = false, alignTop = false) {
       const scale = PRINT_MM_SCALE_EXPORT;
       const left = forecastFrameLeft;
       const width = forecastFrameWidth;
@@ -11979,7 +11979,36 @@ if (document.documentElement.dataset.season === "hanjung") {
       const drawWidth = fill ? width : cropWidth * ratio;
       const drawHeight = fill ? height : cropHeight * ratio;
       ctx.drawImage(image, x, y, cropWidth, cropHeight, (left + (width - drawWidth) / 2) * scale,
-        (top + height - drawHeight) * scale, drawWidth * scale, drawHeight * scale);
+        (alignTop ? top : top + height - drawHeight) * scale, drawWidth * scale, drawHeight * scale);
+    }
+
+    // The 3-hour screen begins with the site's own "시간별 예보" title, tabs and buttons, which repeat the page caption.
+    // The table is shown from the thick rule under that row; the whole PNG stays attached to the PDF.
+    function forecastHourlyTableCrop(image) {
+      const width = image.naturalWidth;
+      const height = image.naturalHeight;
+      const whole = { x: 0, y: 0, width, height };
+      const scan = Math.round(height * 0.2);
+      if (width < 200 || scan < 20) return whole;
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = scan;
+        const context = canvas.getContext("2d", { willReadFrequently: true });
+        context.drawImage(image, 0, 0, width, scan, 0, 0, width, scan);
+        const { data } = context.getImageData(0, 0, width, scan);
+        const from = Math.round(width * 0.05);
+        const to = Math.round(width * 0.95);
+        for (let y = 8; y < scan; y++) {
+          let dark = 0;
+          for (let x = from; x < to; x++) {
+            const at = (y * width + x) * 4;
+            if (data[at] * 0.299 + data[at + 1] * 0.587 + data[at + 2] * 0.114 < 96) dark++;
+          }
+          if (dark >= (to - from) * 0.9) return { x: 0, y, width, height: height - y };
+        }
+      } catch { /* Keep the whole verified screen when its pixels cannot be read. */ }
+      return whole;
     }
 
     function forecastSourceLine({ issuedAt, recordedAt, timeKind }, label) {
@@ -12002,15 +12031,19 @@ if (document.documentElement.dataset.season === "hanjung") {
         if (shouldAbort()) return null;
         const { canvas, ctx } = createForecastCanvas(pourDate, range.issuedAt, range.area, "한중 기상증빙");
         if (assessment.sampledThreeHour) renderForecastAssessment(ctx, assessment);
+        // Both screens keep their proportions at the full frame width, each right under its caption.
+        // The 7-day table follows the 20 mm gap under the verdict; the hourly table ends at the 20 mm bottom margin.
         if (weekly) {
           drawForecastCaption(ctx, "7일 예보", weeklyTitleTop);
-          drawForecastFrame(ctx, weekly, weeklyFrameTop, weeklyFrameHeight, day.crop);
+          drawForecastFrame(ctx, weekly, weeklyFrameTop, weeklyFrameHeight, day.crop, false, true);
         }
-        const titleTop = weekly ? hourlyTitleTop : weeklyTitleTop;
+        const crop = range.crop || forecastHourlyTableCrop(image);
+        const room = forecastContentBottom - (weekly ? hourlyTitleTop : weeklyTitleTop) - 7;
+        const tableHeight = Math.min(room, forecastFrameWidth * crop.height / crop.width);
+        const tableTop = weekly ? forecastContentBottom - tableHeight : weeklyFrameTop;
         const lastDate = addDate(pourDate, 1).slice(5).replace("-", ".");
-        drawForecastCaption(ctx, "시간별 예보", titleTop, `${lastDate} 18시까지`);
-        const top = titleTop + 7;
-        drawForecastFrame(ctx, image, top, forecastContentBottom - top, range.crop, true);
+        drawForecastCaption(ctx, "시간별 예보", tableTop - 7, `3시간 간격 · ${lastDate} 18시까지`);
+        drawForecastFrame(ctx, image, tableTop, tableHeight, crop, false, true);
         return [await canvasToJpegDataUrl(canvas, PRINT_EXPORT_JPEG_QUALITY)];
       }
       if (!isValidDateKey(pourDate) || range.rangeEnd !== addDate(pourDate, 6) || sections.some(({ src }) => !src)) {
