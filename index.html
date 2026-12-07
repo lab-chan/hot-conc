@@ -400,8 +400,8 @@
     </script>
     <script async src="./config.js?v=20261204-12" onload="finishWorkspaceConfig()" onerror="finishWorkspaceConfig()"></script>
     <style>html:not([data-season="hanjung"]) [data-season-only="hanjung"],html[data-season="hanjung"] [data-season-only="seojung"]{display:none!important}</style>
-  <link rel="stylesheet" href="./styles.css?v=20261204-24">
-    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261204-24">
+  <link rel="stylesheet" href="./styles.css?v=20261207-1">
+    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261207-1">
   </head>
   <body>
     <div class="app curing-workspace">
@@ -655,7 +655,7 @@
               <h2 id="photoSectionTitle">양생 사진 <span id="winterPhotoProgress" data-season-only="hanjung" aria-live="polite" hidden></span></h2>
             </div>
             <div class="day-section-actions">
-              <div id="winter-curing-method" class="curing-method-options" data-season-only="hanjung" role="group" aria-label="양생방법">
+              <div id="winter-curing-method" class="curing-method-options" data-season-only="hanjung" role="radiogroup" aria-label="양생방법">
                 <label><input type="radio" form="board-form" name="curingMethod" value="insulation"><span>보온양생</span></label>
                 <label><input type="radio" form="board-form" name="curingMethod" value="steam"><span>증기양생</span></label>
               </div>
@@ -663,9 +663,9 @@
             </div>
           </div>
           <div class="summary-row">
-            <div id="summaryList" class="summary-list" role="group" aria-label="일차별 양생 사진 선택"></div>
+            <div id="summaryList" class="summary-list" role="group" aria-label="일차별 양생 사진 선택"><div class="day-thumbnail-slot" data-startup-placeholder aria-hidden="true" inert><button class="summary-item day-thumbnail" type="button" tabindex="-1" aria-pressed="true"><span class="day-thumbnail-media"><span class="day-thumbnail-status">사진 미등록</span></span><span class="day-thumbnail-meta"><strong>1일차</strong><small>-</small></span></button></div><div class="day-thumbnail-slot" data-startup-placeholder aria-hidden="true" inert><button class="summary-item day-thumbnail" type="button" tabindex="-1"><span class="day-thumbnail-media"><span class="day-thumbnail-status">사진 미등록</span></span><span class="day-thumbnail-meta"><strong>2일차</strong><small>-</small></span></button></div><div class="day-thumbnail-slot" data-startup-placeholder aria-hidden="true" inert><button class="summary-item day-thumbnail" type="button" tabindex="-1"><span class="day-thumbnail-media"><span class="day-thumbnail-status">사진 미등록</span></span><span class="day-thumbnail-meta"><strong>3일차</strong><small>-</small></span></button></div><div class="day-thumbnail-slot" data-startup-placeholder data-season-only="seojung" aria-hidden="true" inert><button class="summary-item day-thumbnail" type="button" tabindex="-1"><span class="day-thumbnail-media"><span class="day-thumbnail-status">사진 미등록</span></span><span class="day-thumbnail-meta"><strong>4일차</strong><small>-</small></span></button></div><div class="day-thumbnail-slot" data-startup-placeholder data-season-only="seojung" aria-hidden="true" inert><button class="summary-item day-thumbnail" type="button" tabindex="-1"><span class="day-thumbnail-media"><span class="day-thumbnail-status">사진 미등록</span></span><span class="day-thumbnail-meta"><strong>5일차</strong><small>-</small></span></button></div></div>
           </div>
-          <div id="dayGrid" class="day-grid"></div>
+          <div id="dayGrid" class="day-grid"><article class="day-card is-day-active" data-startup-placeholder data-season-only="hanjung" aria-hidden="true" inert><div class="day-card-header"><h3>1일차</h3><div class="photo-day-toggles"><div class="warm-hold-help"><button class="rain-toggle" type="button" tabindex="-1" disabled><span class="weather-hold-icon" data-weather-icon="warming"><svg width="17" height="19" viewBox="0 0 20 22" focusable="false"><path d="M7 12.8V5a3 3 0 0 1 6 0v7.8a4.5 4.5 0 1 1-6 0Z" fill="#f8fbfd" stroke="#4d6476" stroke-width="1.8"/><path d="M10 9v7.2" stroke="#d34757" stroke-width="2.8" stroke-linecap="round"/><circle cx="10" cy="16.4" r="2.4" fill="#d34757"/></svg></span></button></div></div><span class="date-pill">타설일 미입력</span></div><div class="photo-preview"><button class="empty-photo" type="button" tabindex="-1"><span>사진 미등록</span></button></div><div class="day-card-body"><div class="upload-row"><button class="file-control" type="button" tabindex="-1"><span class="file-control-title"><svg class="control-icon" viewBox="0 0 24 24"><path d="M3 7h4l2-2h6l2 2h4v13H3zM12 9a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/></svg><span>촬영</span></span></button><button class="file-control" type="button" tabindex="-1"><span class="file-control-title"><svg class="control-icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>첨부</span></span></button></div></div></article><article class="day-card is-day-active" data-startup-placeholder data-season-only="seojung" aria-hidden="true" inert><div class="day-card-header"><h3>1일차</h3><div class="photo-day-toggles"><button class="rain-toggle" type="button" tabindex="-1"><span class="weather-hold-icon" data-weather-icon="rain">☔</span></button></div><span class="date-pill">-</span></div><div class="photo-preview"><button class="empty-photo" type="button" tabindex="-1"><span>사진 미등록</span></button></div><div class="day-card-body"><div class="upload-row"><div class="file-control"><span class="file-control-title"><svg class="control-icon" viewBox="0 0 24 24"><path d="M3 7h4l2-2h6l2 2h4v13H3zM12 9a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/></svg><span>촬영</span></span></div><div class="file-control"><span class="file-control-title"><svg class="control-icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>첨부</span></span></div></div></div></article></div>
         </section>
 
         <section class="preview-section" aria-labelledby="previewHeading">

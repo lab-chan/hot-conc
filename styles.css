@@ -2734,6 +2734,7 @@ body:not(.admin-mode) .admin-only {
   width: 100%;
   max-width: 340px;
   max-height: calc(100vh - 40px);
+  max-height: calc(100dvh - 40px);
   display: flex;
   flex-direction: column;
   background: var(--surface);
@@ -2810,41 +2811,58 @@ dialog[data-weather-print-choice] [value="save"] { flex: 1 0 100%; }
 
 
 
+/* 보온·증기 양생은 둘 중 하나를 고르는 선택이므로 이어 붙인 세그먼트 한 개로 표시한다. */
 .curing-method-options {
-  display: flex;
-  gap: 4px 6px;
+  display: inline-flex;
+  flex: none;
 }
 .curing-method-options label {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
   position: relative;
   cursor: pointer;
 }
+.curing-method-options label + label { margin-inline-start: -1px; }
+/* 보이지 않는 실제 라디오가 칸 전체를 덮어 터치·화면읽기 초점이 보이는 칸과 일치한다. */
 .curing-method-options input[type="radio"] {
   position: absolute;
-  width: 1px;
-  height: 1px;
-  min-height: 1px;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
   opacity: 0;
+  cursor: pointer;
 }
+.curing-method-options input[type="radio"]:disabled { cursor: default; }
 .curing-method-options span {
+  position: relative;
   min-height: var(--board-control-height);
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   padding: 4px 10px;
   margin: 0;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  background: var(--surface-soft);
+  color: var(--muted);
   font-size: 13px;
   font-weight: 800;
+  white-space: nowrap;
 }
+.curing-method-options label:first-child span { border-radius: 8px 0 0 8px; }
+.curing-method-options label:last-child span { border-radius: 0 8px 8px 0; }
+.curing-method-options label:hover input:not(:checked):not(:disabled) + span { color: var(--ink); }
 .curing-method-options input:checked + span {
+  z-index: 1;
   border-color: var(--workspace-blue);
   background: var(--workspace-selected);
   color: var(--ink);
 }
 .curing-method-options input:focus-visible + span {
+  z-index: 2;
   outline: 2px solid var(--accent-dark);
   outline-offset: 2px;
 }
@@ -3668,8 +3686,30 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
     text-align: center;
     overflow-wrap: anywhere;
   }
+  /* A blank A4 frame with the exact box of a preview page image (1px border around a 210:297 content box). */
+  .curing-workspace .preview-section .print-preview-slot {
+    box-sizing: content-box;
+    width: calc(min(100%, 520px) - 2px);
+    min-height: 0;
+    padding: 0;
+    border: 1px solid var(--line);
+    background: #fff;
+    aspect-ratio: 210 / 297;
+  }
   .curing-workspace :is(.workspace-list-actions button, .workspace-years button, #boardOverviewToggle):focus-visible { outline: 2px solid var(--workspace-blue); outline-offset: -2px; }
+  /* Screen-only evidence note under the preview pages; empty when the evidence page is attached normally. */
+  .preview-evidence-status {
+    width: min(100%, 520px);
+    margin: 6px auto 0;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.45;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+  }
+  .preview-evidence-status[hidden] { display: none; }
 }
+@media print { .preview-evidence-status { display: none !important; } }
 
 .print-preview-page { position: relative; width: 210mm; }
 .print-preview-page .print-raster-page { width: 100%; }
@@ -3738,7 +3778,6 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
 
 @media screen and (max-width: 680px), screen and (pointer: coarse) {
   html[data-season="hanjung"] .day-workspace .day-section-actions { flex-wrap: wrap; }
-  .day-workspace .curing-method-options { gap: 5px; }
   .day-workspace :is(.curing-method-options label, #add-photo-day) { flex: none; width: 61px; font-size: 13px; }
   .day-workspace .curing-method-options span { width: 100%; justify-content: center; padding-inline: 0; white-space: nowrap; }
   .day-workspace #add-photo-day { padding-inline: 0; }
@@ -3760,6 +3799,7 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
 @media screen and (forced-colors: active) {
   .workspace-years button[aria-pressed="true"],
   .curing-workspace .board-list-item.active .board-part,
+  .curing-method-options input:checked + span,
   .day-workspace .day-thumbnail[aria-pressed="true"] strong { text-decoration: underline; }
 }
 
@@ -3897,6 +3937,17 @@ dialog:not([open]) { display: none; }
   .day-thumbnail[aria-pressed="true"] + .day-thumbnail-remove {
     opacity: 1;
     pointer-events: auto;
+  }
+}
+
+@media screen and (pointer: coarse) {
+  /* Extend the touch target to 44px without changing the drawn button. */
+  #printPourDateButton, #clearSearchButton { position: relative; }
+  :is(#printPourDateButton, #clearSearchButton, .photo-viewer-close)::before {
+    content: "";
+    position: absolute;
+    inset-block: min(0px, calc((100% - 46px) / 2));
+    inset-inline: min(0px, calc((100% - 46px) / 2));
   }
 }
 
