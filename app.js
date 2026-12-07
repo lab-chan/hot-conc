@@ -4658,6 +4658,49 @@ function isValidDateKey(value) {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === text;
 }
 
+// Printed dates read "2026. 12. 08. (화)".
+function formatPrintDate(dateKey) {
+  if (!isValidDateKey(dateKey)) return String(dateKey || "");
+  const [year, month, day] = dateKey.split("-");
+  const weekday = "일월화수목금토"[new Date(`${dateKey}T00:00:00Z`).getUTCDay()];
+  return `${year}. ${month}. ${day}. (${weekday})`;
+}
+
+// A tab marks the gap between a printed date and the time after it; it is drawn 1.5 spaces wide.
+const PRINT_DATE_TIME_GAP = "\t";
+
+function printCanvasTextWidth(ctx, text) {
+  const parts = String(text || "").split(PRINT_DATE_TIME_GAP);
+  const gap = ctx.measureText(" ").width * 1.5;
+  return parts.reduce((sum, part) => sum + ctx.measureText(part).width, 0) + gap * (parts.length - 1);
+}
+
+function fillPrintCanvasText(ctx, text, x, y) {
+  const parts = String(text || "").split(PRINT_DATE_TIME_GAP);
+  if (parts.length === 1) return ctx.fillText(parts[0], x, y);
+  const align = ctx.textAlign;
+  const gap = ctx.measureText(" ").width * 1.5;
+  if (align === "right" || align === "end") {
+    // Right-aligned text keeps its right edge: draw from the last part backwards.
+    let right = x;
+    for (const part of parts.reverse()) {
+      ctx.fillText(part, right, y);
+      right -= ctx.measureText(part).width + gap;
+    }
+    return;
+  }
+  let left = align === "center" ? x - printCanvasTextWidth(ctx, text) / 2 : x;
+  ctx.textAlign = "left";
+  try {
+    for (const part of parts) {
+      ctx.fillText(part, left, y);
+      left += ctx.measureText(part).width + gap;
+    }
+  } finally {
+    ctx.textAlign = align;
+  }
+}
+
 function getDateKeyForPourDay(pourDate, day) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(pourDate || ""));
   const dayNo = Number(day);
@@ -9002,7 +9045,7 @@ function updateWorkspacePreviewPourDate(area) {
           drawPrintProjectName(ctx, { projectName: header.projectName, pourDate: header.date, showPourDate: true });
           header.layer = document.createElement("img");
           header.layer.className = "print-preview-pour-date";
-          header.layer.alt = `타설일 ${header.date}`;
+          header.layer.alt = `타설일 ${formatPrintDate(header.date)}`;
           header.layer.style.top = `${100 * top / Math.round(printMm(PRINT_PAGE_HEIGHT_MM))}%`;
           header.layer.src = canvas.toDataURL();
         } finally {
@@ -9570,7 +9613,7 @@ function drawPrintProjectName(ctx, printContext = null) {
 
 function getPrintProjectNameLine(ctx, projectName, pourDate, showPourDate, scale) {
   const text = `□ ${normalizeProjectName(projectName)}`;
-  const date = showPourDate && isValidDateKey(pourDate) ? `타설일 ${pourDate}` : "";
+  const date = showPourDate && isValidDateKey(pourDate) ? `타설일 ${formatPrintDate(pourDate)}` : "";
   const maxWidth = PRINT_TABLE_WIDTH_MM * scale;
   const siteWidth = date ? maxWidth - ctx.measureText(date).width - 4 * scale : maxWidth;
   return { text, date, maxWidth, siteWidth };
@@ -11850,12 +11893,23 @@ if (document.documentElement.dataset.season === "hanjung") {
     function putForecastText(ctx, label, x, y, available = forecastFrameWidth) {
       const scale = PRINT_MM_SCALE_EXPORT;
       const maxWidth = available * scale;
-      const caption = fitPrintCanvasText(ctx, label, maxWidth, ctx.measureText(label).width > maxWidth ? "…" : "");
+      const text = String(label ?? "");
+      if (text.includes(PRINT_DATE_TIME_GAP) && printCanvasTextWidth(ctx, text) <= maxWidth) {
+        return fillPrintCanvasText(ctx, text, x * scale, y * scale);
+      }
+      const plain = text.replaceAll(PRINT_DATE_TIME_GAP, " ");
+      const caption = fitPrintCanvasText(ctx, plain, maxWidth, ctx.measureText(plain).width > maxWidth ? "…" : "");
       ctx.fillText(caption, x * scale, y * scale);
     }
 
+    // "2026. 12. 08. (화)", a 1.5-space gap, then "05:20".
+    function forecastPrintDateTime(value) {
+      const time = global.HanjungWeather.localTime(value);
+      return time ? `${formatPrintDate(time.slice(0, 10))}${PRINT_DATE_TIME_GAP}${time.slice(11, 16)}` : "";
+    }
+
     function forecastLookupLabel(issuedAt) {
-      const time = global.HanjungWeather.localTime(issuedAt).replace("T", " ").replaceAll("-", ".");
+      const time = forecastPrintDateTime(issuedAt);
       return time ? `(조회일 : ${time} 예보)` : "";
     }
 
@@ -11879,7 +11933,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       setForecastFont(ctx, 10, 700);
       ctx.textAlign = "right";
       const right = forecastFrameLeft + forecastFrameWidth;
-      putForecastText(ctx, `타설일 ${pourDate.replaceAll("-", ".")}`, right, forecastHeaderTop + 1, 76);
+      putForecastText(ctx, `타설일 ${formatPrintDate(pourDate)}`, right, forecastHeaderTop + 1, 76);
       ctx.fillStyle = "#646464";
       setForecastFont(ctx, 9);
       putForecastText(ctx, forecastLookupLabel(issuedAt), right, forecastHeaderTop + 8.5, 76);
@@ -12041,8 +12095,8 @@ if (document.documentElement.dataset.season === "hanjung") {
         const room = forecastContentBottom - (weekly ? hourlyTitleTop : weeklyTitleTop) - 7;
         const tableHeight = Math.min(room, forecastFrameWidth * crop.height / crop.width);
         const tableTop = weekly ? forecastContentBottom - tableHeight : weeklyFrameTop;
-        const lastDate = addDate(pourDate, 1).slice(5).replace("-", ".");
-        drawForecastCaption(ctx, "시간별 예보", tableTop - 7, `3시간 간격 · ${lastDate} 18시까지`);
+        const lastDate = formatPrintDate(addDate(pourDate, 1));
+        drawForecastCaption(ctx, "시간별 예보", tableTop - 7, `${lastDate}${PRINT_DATE_TIME_GAP}18시까지`);
         drawForecastFrame(ctx, image, tableTop, tableHeight, crop, false, true);
         return [await canvasToJpegDataUrl(canvas, PRINT_EXPORT_JPEG_QUALITY)];
       }
@@ -12057,25 +12111,26 @@ if (document.documentElement.dataset.season === "hanjung") {
       const { canvas, ctx } = createForecastCanvas(pourDate, assessment.forecastIssuedAt || range.issuedAt, range.area, "한중 기상증빙");
       renderForecastAssessment(ctx, assessment);
       const separateIssue = range.issuedAt && assessment.forecastIssuedAt && range.issuedAt !== assessment.forecastIssuedAt;
-      const rangeIssue = separateIssue ? `예보 ${global.HanjungWeather.labelTime(range.issuedAt)} 발표` : "";
+      const rangeIssue = separateIssue ? `예보 ${forecastPrintDateTime(range.issuedAt)} 발표` : "";
       drawForecastCaption(ctx, "7일 예보", weeklyTitleTop, rangeIssue);
       drawForecastFrame(ctx, rangeImage, weeklyFrameTop, weeklyFrameHeight, range.crop);
       if (day.hourlyDirectMissing) return [await canvasToJpegDataUrl(canvas, PRINT_EXPORT_JPEG_QUALITY)];
-      const nextDate = addDate(pourDate, 1).slice(5).replace("-", ".");
-      const targetDate = pourDate.slice(5).replace("-", ".");
-      let dateRange = `${targetDate} 24시까지`;
+      const nextDate = formatPrintDate(addDate(pourDate, 1));
+      const targetDate = formatPrintDate(pourDate);
+      const gap = PRINT_DATE_TIME_GAP;
+      let dateRange = `${targetDate}${gap}24시까지`;
       if (hourly.section === "hourly-window") {
-        dateRange = `${targetDate} ${String(hourly.startHour).padStart(2, "0")}시~${nextDate} 18시까지`;
+        dateRange = `${targetDate}${gap}${String(hourly.startHour).padStart(2, "0")}시~${nextDate}${gap}18시까지`;
       } else if (hourly.section === "hourly-prefix") {
-        dateRange = `${nextDate} 15시까지`;
+        dateRange = `${nextDate}${gap}15시까지`;
       } else if (hourly.section === "hourly48") {
-        dateRange = `${nextDate} ${hourly.crop ? 18 : 24}시까지`;
+        dateRange = `${nextDate}${gap}${hourly.crop ? 18 : 24}시까지`;
       }
       drawForecastCaption(ctx, "시간별 예보", hourlyTitleTop, dateRange);
       if (hourly.issuedAt && (separateIssue || hourly.issuedAt !== (assessment.forecastIssuedAt || range.issuedAt))) {
         ctx.fillStyle = "#626262";
         setForecastFont(ctx, 8);
-        putForecastText(ctx, `예보 ${global.HanjungWeather.labelTime(hourly.issuedAt)} 발표`,
+        putForecastText(ctx, `예보 ${forecastPrintDateTime(hourly.issuedAt)} 발표`,
           forecastFrameLeft + 33, hourlyTitleTop, 69);
       }
       const top = hourlyTitleTop + 7;
@@ -12289,7 +12344,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       ] : source ? [[
         "한중 기상증빙",
         ...forecastMetrics(assessment).map(([label, value]) => `${label} ${value}`),
-        forecastLookupLabel(assessment.forecastIssuedAt || source.issuedAt),
+        forecastLookupLabel(assessment.forecastIssuedAt || source.issuedAt).replaceAll(PRINT_DATE_TIME_GAP, " "),
         hourlyLabel,
       ].filter(Boolean).join(" · ")] : [];
       const { basis, minimumBasis, startAt, endAt, note } = assessment;
