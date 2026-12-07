@@ -2797,20 +2797,6 @@ body:not(.admin-mode) .admin-only {
   cursor: not-allowed;
 }
 
-dialog[data-weather-print-choice] {
-  width: min(24rem, calc(100vw - 1rem));
-  max-height: calc(100dvh - 1rem);
-  border: 1px solid var(--line);
-  color: var(--ink);
-  overflow: auto;
-}
-dialog[data-weather-print-choice]::backdrop { background: rgb(20 24 28 / 50%); }
-dialog[data-weather-print-choice] .confirm-actions { flex-wrap: wrap; }
-dialog[data-weather-print-choice] button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
-dialog[data-weather-print-choice] [value="save"] { flex: 1 0 100%; }
-
-
-
 /* 보온·증기 양생은 둘 중 하나를 고르는 선택이므로 이어 붙인 세그먼트 한 개로 표시한다. */
 .curing-method-options {
   display: inline-flex;
@@ -3640,7 +3626,7 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
     width: min(100%, 150cqh);
     height: auto;
     aspect-ratio: 3 / 2;
-    object-fit: cover;
+    object-fit: contain;
   }
   .day-workspace .day-card-body { padding: 7px; }
 
@@ -3663,18 +3649,6 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
     font-weight: 800;
   }
   #previewBody { min-width: 0; min-height: var(--preview-loading-height, 0px); padding: 0 10px 8px; }
-  .preview-text-details {
-    margin: 0 0 8px;
-    padding: 5px 8px;
-    border-radius: 6px;
-    background: var(--surface-soft);
-    color: var(--ink);
-    font-size: 13px;
-    line-height: 1.5;
-    white-space: pre-line;
-    word-break: keep-all;
-    overflow-wrap: anywhere;
-  }
   .curing-workspace .preview-section .print-area { zoom: 1; gap: 10px; }
   .curing-workspace .preview-section :is(.print-preview-page, .print-render-loading) { width: min(100%, 520px); }
   .curing-workspace .preview-section .print-render-loading {
@@ -3811,66 +3785,6 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   .curing-workspace .layout { grid-template-columns: minmax(0, 1fr); }
 }
 
-.winter-photo-review {
-  width: min(34rem, calc(100vw - 1rem));
-  max-width: calc(100% - .5rem);
-  max-height: calc(100vh - 1rem);
-  max-height: calc(100dvh - 1rem);
-  padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  color: var(--ink);
-  background: var(--surface);
-}
-.winter-photo-review[open] { display: flex; flex-direction: column; overflow: auto; }
-.winter-photo-review::backdrop { background: rgb(20 24 28 / 50%); }
-.winter-photo-review header, .winter-photo-review footer, .winter-photo-review-tools {
-  flex: none; padding: .65rem .9rem;
-}
-.winter-photo-review h2 { margin: 0; font-size: 1.13rem; }
-.winter-photo-review header p, .winter-photo-review-tools p {
-  margin: .15rem 0 0; color: var(--muted); font-size: .88rem; overflow-wrap: anywhere;
-}
-.winter-photo-review-tools, .winter-photo-review footer {
-  display: flex; align-items: center; flex-wrap: wrap; gap: .4rem .65rem;
-  border-top: 1px solid var(--line);
-}
-.winter-photo-review-tools { justify-content: space-between; }
-.winter-photo-review footer { justify-content: flex-end; }
-.winter-photo-review ol {
-  overflow: auto; overscroll-behavior: contain; min-height: min(6rem, 32vh);
-  margin: 0; padding: 0 .9rem; list-style: none;
-}
-.winter-photo-review li {
-  display: grid; grid-template-columns: 3.5rem minmax(0, 1fr) minmax(7.5rem, auto);
-  gap: .45rem .65rem; align-items: center; border-top: 1px solid var(--line); padding: .55rem 0;
-}
-.winter-photo-review-thumb { width: 3.5rem; aspect-ratio: 1; background: var(--surface-soft); border-radius: 5px; overflow: hidden; }
-.winter-photo-review-thumb img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.winter-photo-review-file { min-width: 0; font-size: .88rem; overflow-wrap: anywhere; }
-.winter-photo-review-file strong { font-weight: 600; }
-.winter-photo-review-file small { display: block; color: var(--muted); }
-.winter-photo-review select { width: 100%; min-width: 0; min-height: 2.75rem; }
-.winter-photo-review footer button, .winter-photo-review-tools button {
-  min-width: 0; max-width: 100%; min-height: 2.75rem;
-  white-space: normal; overflow-wrap: anywhere;
-}
-.winter-photo-review-error { flex: none; margin: 0; padding: .35rem .9rem; overflow-wrap: anywhere; }
-.winter-photo-review-error:empty { display: none; }
-@media (max-width: 26rem), (horizontal-viewport-segments: 2) {
-  .winter-photo-review li { grid-template-columns: 3.5rem minmax(0, 1fr); }
-  .winter-photo-review-thumb { grid-row: span 2; }
-  .winter-photo-review select { grid-column: 2; }
-}
-@media (max-width: 300px) {
-  .winter-photo-review header, .winter-photo-review footer, .winter-photo-review-tools, .winter-photo-review ol {
-    padding-inline: .5rem;
-  }
-  .winter-photo-review li { grid-template-columns: minmax(0, 28%) minmax(0, 1fr); }
-  .winter-photo-review-thumb { width: 100%; grid-row: 1; }
-  .winter-photo-review select { grid-column: 1 / -1; }
-}
-
 dialog:not([open]) { display: none; }
 
 .dialog-fallback-overlay {
@@ -3958,20 +3872,12 @@ dialog:not([open]) { display: none; }
 }
 
 @media screen and (horizontal-viewport-segments: 2) {
-  dialog.winter-photo-review, dialog[data-weather-print-choice] {
-    inset-inline-end: calc(100% - env(viewport-segment-width 0 0, 100%));
-    max-inline-size: calc(env(viewport-segment-width 0 0, 100%) - 1rem);
-  }
   .dialog-fallback-overlay {
     padding-inline-end: calc(100% - env(viewport-segment-width 0 0, 100%));
   }
 }
 
 @media screen and (vertical-viewport-segments: 2) {
-  dialog.winter-photo-review, dialog[data-weather-print-choice] {
-    inset-block-end: calc(100% - env(viewport-segment-height 0 0, 100%));
-    max-block-size: calc(env(viewport-segment-height 0 0, 100%) - 1rem);
-  }
   .dialog-fallback-overlay {
     padding-block-end: calc(100vh - env(viewport-segment-height 0 0, 100vh));
     padding-block-end: calc(100dvh - env(viewport-segment-height 0 0, 100dvh));

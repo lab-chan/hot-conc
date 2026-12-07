@@ -244,6 +244,15 @@
         return { code, client, started: Date.now(), result };
       }
 
+      function hasStoredSupabaseSession() {
+        try {
+          for (let index = 0; index < localStorage.length; index++) {
+            if (/^sb-.+-auth-token$/.test(localStorage.key(index) || "")) return true;
+          }
+          return false;
+        } catch { return true; }
+      }
+
       function publicSummerCatalogClient(config) {
         return window.supabase?.createClient ? window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey, {
           auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
@@ -379,29 +388,33 @@
           window.workspaceStartupWinterPage = { url, key, publishableKey, limit, started: Date.now(), result };
         }
         if (!config?.supabaseUrl || !config.supabaseAnonKey || !config.bucket) return;
-        const startRead = () => {
+        const startRead = (early = null, earlyStarted = 0) => {
           try {
             const client = season === "hanjung" ? publicSummerCatalogClient(config)
               : window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey);
-            const first = linkedSummer ? null
-              : readWorkspaceSummerPage(client, true, 0).catch(error => ({ data: null, error }));
+            const first = early || (linkedSummer ? null
+              : readWorkspaceSummerPage(client, true, 0).catch(error => ({ data: null, error })));
             workspaceSummerStart = { client, first, season, url: config.supabaseUrl,
-              key: config.supabaseAnonKey, bucket: config.bucket, started: Date.now(),
+              key: config.supabaseAnonKey, bucket: config.bucket, started: early ? earlyStarted : Date.now(),
               detail: linkedSummer && beginSummerLinkRead(client, linkedSummer, config.supabaseAnonKey) };
           } catch { /* The main application can retry its usual connection. */ }
         };
         if (season === "hanjung" || window.supabase) return startRead();
+        // Without a stored sign-in the SDK reads the list with the public key, so the list need not wait for the SDK.
+        const earlyStarted = Date.now();
+        const early = linkedSummer || hasStoredSupabaseSession() ? null
+          : readWorkspaceSummerPage(publicSummerCatalogClient(config), true, 0).catch(error => ({ data: null, error }));
         const sdk = document.createElement("script");
         sdk.src = "./assets/supabase-2.45.4/supabase.js";
-        sdk.onload = () => { sdk.dataset.loaded = "true"; startRead(); };
+        sdk.onload = () => { sdk.dataset.loaded = "true"; startRead(early, earlyStarted); };
         sdk.onerror = () => sdk.remove();
         document.head.append(sdk);
       });
     </script>
     <script async src="./config.js?v=20261204-12" onload="finishWorkspaceConfig()" onerror="finishWorkspaceConfig()"></script>
     <style>html:not([data-season="hanjung"]) [data-season-only="hanjung"],html[data-season="hanjung"] [data-season-only="seojung"]{display:none!important}</style>
-  <link rel="stylesheet" href="./styles.css?v=20261207-1">
-    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261207-1">
+  <link rel="stylesheet" href="./styles.css?v=20261208-1">
+    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261208-1">
   </head>
   <body>
     <div class="app curing-workspace">
@@ -671,16 +684,15 @@
         <section class="preview-section" aria-labelledby="previewHeading">
           <div class="workspace-preview-header">
             <h2 id="previewHeading" class="workspace-preview-heading">
-              출력 미리보기
+              미리보기
             </h2>
             <button id="printPourDateButton" class="small-button" type="button" aria-label="출력에 타설일 표시" title="출력에 타설일 표시" aria-pressed="false">
               <svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-9 3v5m-2.5-2.5h5"/></svg>
             </button>
           </div>
           <div id="previewBody">
-            <p id="previewTextDetails" class="preview-text-details" hidden></p>
             <div id="printArea" class="print-area">
-              <div class="print-render-loading" role="status">사진대지를 선택하면 출력 미리보기를 볼 수 있습니다.</div>
+              <div class="print-render-loading" role="status">사진대지를 선택하면 미리보기를 볼 수 있습니다.</div>
             </div>
           </div>
         </section>
