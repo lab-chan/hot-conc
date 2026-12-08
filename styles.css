@@ -3922,7 +3922,8 @@ dialog:not([open]) { display: none; }
     clip-path: inset(50%);
     white-space: nowrap;
   }
-  /* One line on phones; on the narrowest screens the add/search buttons drop to a second line instead of overflowing. */
+  /* One line from 342px while the folder is "전체". When there is no room (narrower, or a longer folder name such as
+     "2026 한중") the search/add buttons drop to a second line: a readable name beats a cut one. */
   .curing-workspace .board-list-section .panel-heading { display: flex; flex-wrap: wrap; justify-content: flex-start; align-items: center; gap: 0 8px; }
   .curing-workspace .board-list-section .workspace-list-actions { margin-inline-start: auto; }
   .curing-workspace .board-list-toggle {
@@ -3971,6 +3972,8 @@ dialog:not([open]) { display: none; }
   .board-folder-button[aria-expanded="true"] { border-color: #cbdcf4; background: var(--workspace-selected); }
   .board-folder-button[aria-expanded="true"] .control-icon { transform: rotate(180deg); }
   .curing-workspace .workspace-list-actions :is(#searchButton, #newBoardButton) { position: relative; min-height: 34px; height: 34px; }
+  /* Drawn 34px wide like the other heading buttons so the heading stays on one line on a 344px Fold cover screen. */
+  .curing-workspace .workspace-list-actions #searchButton { width: 34px; min-width: 34px; }
   /* The drawn buttons are 34px; the touch area stays 46px. */
   .curing-workspace :is(.workspace-list-actions #searchButton, .workspace-list-actions #newBoardButton, .board-folder-button, .board-list-toggle)::before {
     content: "";
