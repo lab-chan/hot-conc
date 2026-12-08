@@ -13008,15 +13008,6 @@ if (document.documentElement.dataset.season === "hanjung") {
       });
     }
 
-    function revealWinterPhotoProgress() {
-      const count = byId("winterPhotoProgress");
-      if (!count || count.hidden) return;
-      const rect = count.getBoundingClientRect();
-      if (rect.bottom > window.innerHeight) {
-        count.scrollIntoView({ block: "nearest", inline: "nearest" });
-      }
-    }
-
     const winterBoardSearchTerms = new WeakMap();
 
     function matchesWinterBoardSearch(board, query) {
@@ -16167,7 +16158,6 @@ if (document.documentElement.dataset.season === "hanjung") {
           history.replaceState(null, "", url);
           if (state.active) setActive(null, false, { listSelection: true });
           else renderWinterBoardOverview(null);
-          revealWinterPhotoProgress();
           report("");
           prioritizeSharedSelection = true;
           nextCloudRead = 0;
@@ -16176,7 +16166,6 @@ if (document.documentElement.dataset.season === "hanjung") {
           return;
         }
         setActive(id, true, { listSelection: true });
-        revealWinterPhotoProgress();
         requestStoredWinterBoardRefresh(id);
         requestCloudRefresh();
       });
