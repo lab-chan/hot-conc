@@ -742,6 +742,53 @@ function bindStandardDocumentViewer() {
     lastStandardZoomAt = now;
     adjustStandardDocumentZoom(Math.sign(-event.deltaY) * STANDARD_DOCUMENT_ZOOM_STEP, event);
   }, { passive: false });
+  bindStandardDocumentPinch(elements.standardDocStage);
+}
+
+// The stage keeps touch-action: pan-x pan-y so the page itself never zooms; two fingers zoom the pages here
+// around the point between them, and moving both fingers pans.
+function bindStandardDocumentPinch(stage) {
+  let pinch = null;
+  let pending = null;
+  let frame = 0;
+  const measure = touches => ({
+    distance: Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY),
+    x: (touches[0].clientX + touches[1].clientX) / 2,
+    y: (touches[0].clientY + touches[1].clientY) / 2,
+  });
+  const apply = () => {
+    frame = 0;
+    if (!pending || !pinch) return;
+    const { zoom, x, y } = pending;
+    pending = null;
+    stage.scrollLeft -= x - pinch.x;
+    stage.scrollTop -= y - pinch.y;
+    pinch.x = x;
+    pinch.y = y;
+    setStandardDocumentZoom(clamp(zoom, STANDARD_DOCUMENT_MIN_ZOOM, STANDARD_DOCUMENT_MAX_ZOOM), x, y);
+  };
+  stage.addEventListener("touchstart", event => {
+    if (event.touches.length !== 2) return;
+    const start = measure(event.touches);
+    if (start.distance < 1) return;
+    pinch = { ...start, zoom: standardDocumentZoom };
+  }, { passive: true });
+  stage.addEventListener("touchmove", event => {
+    if (!pinch || event.touches.length !== 2) return;
+    if (event.cancelable) event.preventDefault();
+    const now = measure(event.touches);
+    pending = { zoom: pinch.zoom * now.distance / pinch.distance, x: now.x, y: now.y };
+    if (!frame) frame = requestAnimationFrame(apply);
+  }, { passive: false });
+  const end = event => {
+    if (event.touches.length >= 2) return;
+    if (frame) cancelAnimationFrame(frame);
+    if (pending) apply();
+    pinch = null;
+    frame = 0;
+  };
+  stage.addEventListener("touchend", end, { passive: true });
+  stage.addEventListener("touchcancel", end, { passive: true });
 }
 
 function setStandardDocumentSearchOpen(open) {
@@ -1153,12 +1200,17 @@ function adjustStandardDocumentZoom(delta, event = null) {
     STANDARD_DOCUMENT_MIN_ZOOM,
     STANDARD_DOCUMENT_MAX_ZOOM,
   );
-
-  if (nextZoom === standardDocumentZoom) return;
   const stage = elements.standardDocStage;
   const bounds = stage.getBoundingClientRect();
-  const x = event ? event.clientX : bounds.left + stage.clientWidth / 2;
-  const y = event ? event.clientY : bounds.top + stage.clientHeight / 2;
+  setStandardDocumentZoom(nextZoom,
+    event ? event.clientX : bounds.left + stage.clientWidth / 2,
+    event ? event.clientY : bounds.top + stage.clientHeight / 2);
+}
+
+// Zoom keeps the page point under (x, y) in place.
+function setStandardDocumentZoom(nextZoom, x, y) {
+  if (Math.abs(nextZoom - standardDocumentZoom) < 0.001) return;
+  const stage = elements.standardDocStage;
   const page = Array.from(elements.standardDocPages.children).find(node => node.getBoundingClientRect().bottom >= y)
     || elements.standardDocPages.lastElementChild;
   const before = page?.getBoundingClientRect();
@@ -6774,7 +6826,8 @@ async function readInactiveWinterBoardSummaries(sharedRows) {
   const allowScopedCache = sameAccess && !credentialsDenied;
   const bytes = cached.status !== "fulfilled" ? null : cached.value.localBytes + (allowScopedCache ? cached.value.scopedBytes : 0);
   return {
-    boards: Array.from(rows.values()).sort((a, b) => b.pourDate.localeCompare(a.pourDate)),
+    // A hidden board keeps its row on the server and on the device; only the list leaves it out.
+    boards: Array.from(rows.values()).filter(row => !row.deleted).sort((a, b) => b.pourDate.localeCompare(a.pourDate)),
     bytes,
     incomplete: cached.status === "rejected" || !sameAccess || Boolean(access && !sharedAvailable),
     localOnly: !access && !currentAccess && cached.status === "fulfilled",
@@ -6789,8 +6842,8 @@ async function readChangedInactiveWinterBoards(inventory, ids) {
   let bytes = inventory.bytes;
   for (const { cloudScoped, ...row } of boards) {
     const previous = rows.get(row.id);
-    // Confirming a forecast can write a separate capture along with the board.
-    if (row.hasForecastCapture || previous?.hasForecastCapture) return null;
+    // Confirming a forecast can write a separate capture along with the board. A hidden board leaves the list.
+    if (row.hasForecastCapture || previous?.hasForecastCapture || row.deleted) return null;
     bytes += row.deviceBytes - (previous?.deviceBytes || 0);
     rows.set(row.id, row);
     changes.push({ previous, row });
@@ -6824,6 +6877,7 @@ async function readSharedInactiveWinterBoardSummaries(access) {
         method: winterCuringMethods.get(row.curing_method),
         ...readWinterSummaryCounts(row),
         source: "shared",
+        deleted: Boolean(row.deleted_at),
       });
     }
     if (rows.length < limit) return summaries;
@@ -6891,6 +6945,7 @@ function readCachedInactiveWinterBoardSummaries(scope, ids) {
               pendingEdit: Boolean(board.cloudPending),
               deviceBytes,
               hasForecastCapture: Boolean(board.lock || board.pendingCapture),
+              deleted: Boolean(board.deletedAt),
             });
           }
         };
@@ -7360,9 +7415,29 @@ function bindWorkspaceLibrary(season, render, createBoard, guardNavigation, init
       render({ folderChange: true });
     }
   };
+  // On phones the folder tree opens over the list from the heading button.
+  const folderButton = document.getElementById("boardFolderButton");
+  const library = folders.closest(".workspace-library");
+  const setFoldersOpen = open => {
+    if (!folderButton || !library) return;
+    library.classList.toggle("folders-open", open);
+    folderButton.setAttribute("aria-expanded", String(open));
+  };
+  folderButton?.addEventListener("click", () => setFoldersOpen(!library.classList.contains("folders-open")));
+  document.addEventListener("pointerdown", event => {
+    if (library?.classList.contains("folders-open") && !event.target.closest?.(".workspace-filters, #boardFolderButton")) setFoldersOpen(false);
+  });
+  library?.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || !library.classList.contains("folders-open")) return;
+    setFoldersOpen(false);
+    folderButton.focus();
+  });
   folders.addEventListener("click", event => {
     const button = event.target.closest("button[data-board-year]");
-    if (button) selectFolder(button.dataset.boardYear, button.dataset.boardSeason || "");
+    if (!button) return;
+    selectFolder(button.dataset.boardYear, button.dataset.boardSeason || "");
+    // A year opens its 서중·한중 folders, so the tree stays open for the next pick.
+    if (!button.dataset.boardYear || button.dataset.boardSeason) setFoldersOpen(false);
   });
   openBoardFolder.addEventListener("click", () => {
     const year = openBoardFolder.dataset.boardYear;
@@ -7541,6 +7616,13 @@ function renderWorkspaceFolders(inventory, knownYears) {
   const signature = [year, currentYear, workspaceFolder.season, ...years].join("|");
   if (signature === renderedWorkspaceFolders) return;
 
+  // Phones show the folder tree behind this button; its text names the open folder.
+  const folderButtonText = document.getElementById("boardFolderButtonText");
+  if (folderButtonText) {
+    const folderLabel = !year ? "전체" : workspaceFolder.season ? `${year} ${workspaceSeasonNames[workspaceFolder.season]}` : `${year}년`;
+    if (folderButtonText.textContent !== folderLabel) folderButtonText.textContent = folderLabel;
+  }
+
   const focused = nav.contains(document.activeElement) ? document.activeElement : null;
   const existing = new Map(Array.from(nav.children, node => [node.dataset.folderKey || node.id, node]));
   const icon = `<svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></svg>`;
@@ -7613,6 +7695,13 @@ function workspaceBoardCuringDisplayChanged(row, progress, showWeatherStatus) {
     row.rain.pendingWithoutPhotos !== rain.pendingWithoutPhotos;
 }
 
+// Count colours: none yet, in progress, complete; a rain hold keeps its own colour.
+function getWorkspaceBoardCountClass(completed, total, weatherStatus) {
+  if (total > 0 && completed >= total) return " complete";
+  if (weatherStatus) return " is-pending";
+  return completed > 0 ? " is-progress" : " is-empty";
+}
+
 function renderWorkspaceBoardRow({ id, season, pourDate, title, details = "", completed, total, method, weatherPending, showWeatherStatus = false,
   badges = [], canDelete = false, href = "", weatherMismatch = 0 }) {
   const key = `${season}:${id}`;
@@ -7628,25 +7717,29 @@ function renderWorkspaceBoardRow({ id, season, pourDate, title, details = "", co
   const weatherStatus = rain.status;
   const count = rain.pendingWithoutPhotos ? "–" : completed;
   const progress = total == null ? ""
-    : weatherStatus ? (completed ? `${completed}/${total} · ${weatherStatus}` : weatherStatus)
-      : `${count}/${total} 양생`;
-  const complete = total > 0 && completed >= total;
+    : weatherStatus ? (completed ? `양생 ${completed}/${total} · ${weatherStatus}` : weatherStatus)
+      : `양생 ${count}/${total}`;
+  const countClass = getWorkspaceBoardCountClass(completed, total, weatherStatus);
+  // The list shows the short method word; the full name stays in the label.
+  const methodKind = /증기/.test(method || "") ? "steam" : /보온/.test(method || "") ? "insulation" : "";
+  const methodText = methodKind ? method.replace(/양생$/, "") : method;
   const label = [`${date} ${title} 사진대지 열기`, workspaceSeasonNames[season], progress, method, ...badges.map(badge => badge[1])].filter(Boolean).join(", ");
   const tag = href ? "a" : "button";
   const attributes = href
     ? `data-workspace-board="${escapeAttribute(id)}"`
     : `type="button" data-board-code="${escapeAttribute(id)}" aria-current="false"`;
+  // The weekday is its own span so narrow screens can drop it ("12.04"); the text stays "12.04.(금)".
+  const dateHtml = escapeHtml(date).replace(/\.\([^()]*\)$/, weekday => `<span class="board-date-week">${weekday}</span>`);
   const html = `<div class="board-list-item" data-list-key="${escapeAttribute(key)}" data-pour-date="${escapeAttribute(pourDate || "")}">
     <${tag} class="board-open-button" ${attributes} aria-label="${escapeAttribute(label)}" title="${escapeAttribute([title, details].filter(Boolean).join("\n"))}">
-      <span class="board-date">${escapeHtml(date)}</span>
+      <span class="board-date">${dateHtml}</span>
       <span class="board-part">${escapeHtml(title)}</span>
       <span class="board-counts${progress ? "" : " without-progress"}">
         <span class="board-primary-count">
-          <span class="board-season-tag">${workspaceSeasonNames[season]}</span>
-          ${progress ? `<span class="board-count${complete ? " complete" : weatherStatus ? " is-pending" : ""}">${escapeHtml(progress)}</span>` : ""}
+          ${progress ? `<span class="board-count${countClass}">${escapeHtml(progress)}</span>` : ""}
         </span>
         ${badges.map(([className, text]) => `<span class="board-count ${className}">${escapeHtml(text)}</span>`).join("")}
-        ${method ? `<span class="board-curing-method">${escapeHtml(method)}</span>` : ""}
+        ${method ? `<span class="board-curing-method${methodKind ? ` is-${methodKind}` : ""}">${escapeHtml(methodText)}</span>` : ""}
       </span>
     </${tag}>
     ${canDelete ? `<button class="board-list-delete-button admin-only" type="button" data-delete-board-code="${escapeAttribute(id)}" title="사진대지 삭제" aria-label="${escapeAttribute(title)} 사진대지 삭제">×</button>` : ""}
@@ -7659,7 +7752,7 @@ function renderWorkspaceBoardRow({ id, season, pourDate, title, details = "", co
   const existingCount = onlyCountsChanged && cached.element.querySelector(".board-primary-count .board-count");
   if (existingCount) {
     existingCount.textContent = progress;
-    existingCount.className = `board-count${complete ? " complete" : weatherStatus ? " is-pending" : ""}`;
+    existingCount.className = `board-count${countClass}`;
     cached.element.firstElementChild.setAttribute("aria-label", label);
     row.element = cached.element;
   }
@@ -12696,7 +12789,7 @@ if (document.documentElement.dataset.season === "hanjung") {
 
     function current() {
       const board = state.boards.get(state.active);
-      return board && accessible(board) ? restoreWinterStoredRecord("boards", board) : null;
+      return board && accessible(board) && !board.deletedAt ? restoreWinterStoredRecord("boards", board) : null;
     }
 
     function accountScope() {
@@ -12708,7 +12801,8 @@ if (document.documentElement.dataset.season === "hanjung") {
     }
 
     async function persist(board, confirmation, { typing = false, photoBatch } = {}) {
-      const shareScope = !board.recoveredFrom && accessible(board) ? accountScope() : "";
+      // A board hidden before it ever reached the room stays on this device; its photos are not uploaded.
+      const shareScope = !board.recoveredFrom && !board.deletedAt && accessible(board) ? accountScope() : "";
       const titleOnly = typing && !confirmation;
       const pending = pendingWinterTitleSave;
       if (titleOnly && pending?.board === board) {
@@ -12841,12 +12935,17 @@ if (document.documentElement.dataset.season === "hanjung") {
       const rows = new Map([...state.boards].filter(([, board]) => accessible(board)));
       for (const [id, summary] of sharedWinterCatalog) {
         const saved = rows.get(id);
-        if (!saved || (saved.cloudLink?.author === accountScope() && !saved.cloudPending &&
-            !state.writes.get(id) && !state.failed.has(id) && summary.remoteRevision > saved.cloudLink.remoteRevision)) {
+        if (!saved || (saved.cloudLink?.author === accountScope() && !hasUnsavedWinterEdits(saved) &&
+            summary.remoteRevision > saved.cloudLink.remoteRevision)) {
           rows.set(id, summary);
         }
       }
-      return Array.from(rows.values());
+      // Hidden boards (admin delete) stay stored with their photos; the list leaves them out.
+      return Array.from(rows.values()).filter(board => !board.deletedAt);
+    }
+
+    function hasUnsavedWinterEdits(board) {
+      return Boolean(board && (board.cloudPending || state.writes.get(board.id) || state.failed.has(board.id)));
     }
 
     function scheduleWinterList(board = null) {
@@ -12871,7 +12970,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       const linked = linkedId && !cloudCatalogError && cloud?.key === settings?.publicRoomKey &&
         config.supabaseUrl === settings?.supabaseUrl && config.supabasePublishableKey === settings?.supabasePublishableKey &&
         sharedWinterCatalog.get(linkedId);
-      const selected = board || (linked?.total != null ? linked : null);
+      const selected = board || (linked?.total != null && !linked.deletedAt ? linked : null);
       const slots = board ? visiblePhotoSlots(board) : [];
       const completed = board ? slots.filter(isCompletedPhotoSlot).length : linked?.completed;
       const total = board ? slots.length : linked?.total;
@@ -12923,6 +13022,8 @@ if (document.documentElement.dataset.season === "hanjung") {
         title: getPourPartInlineText(board.part, "작성 중인 대지"),
         details: [board.site?.name, method].filter(Boolean).join(" · "),
         method,
+        // The × is drawn only in admin mode (admin-only); the click handler checks the mode again.
+        canDelete: true,
         completed: photos ? photos.filter(isCompletedPhotoSlot).length : board.completed, total: photos?.length ?? board.total,
         badges: board.recoveredFrom ? [["is-pending", "복구본"]] : [],
       });
@@ -12936,7 +13037,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       const { year, season } = workspaceFolder;
       const row = renderedWorkspaceRows.get(`hanjung:${board.id}`);
       const view = renderedWinterListView;
-      if (winterCatalogLoading || pendingWorkspaceListScroll !== null || state.boards.get(board.id) !== board || !accessible(board) ||
+      if (winterCatalogLoading || pendingWorkspaceListScroll !== null || state.boards.get(board.id) !== board || !accessible(board) || board.deletedAt ||
           view?.keyword !== keyword || view.year !== year || view.season !== season || view.scope !== accountScope() ||
           row?.element?.parentElement !== elements.boardList || row.pourDate !== String(board.pourDate || "") ||
           !matchesWinterBoardSearch(board, createBoardSearch(keyword))) {
@@ -13058,6 +13159,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         if (item.id !== "boardOverviewToggle") item.disabled = !board;
         if (item.name === "curingMethod") item.checked = board?.curingMethod === item.value;
       }
+      applyWinterCuringMethodUi(board);
       applyWinterPourDateUi(board);
       renderLocalForecastArea(board, site);
       renderSaveRetry();
@@ -13412,6 +13514,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       const container = byId("journal-slots");
       const summary = byId("summaryList");
       const board = active;
+      applyWinterCuringMethodUi(board);
       const usePicker = prefersPhotoPicker();
       const focused = document.activeElement;
       const thumbFocus = summary.contains(focused);
@@ -13685,6 +13788,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (state.active === board.id) {
         if (form) renderForm();
         if (photos) {
+          applyWinterCuringMethodUi(board);
           applyWinterPourDateUi(board);
           renderPhotos(holdIndex);
         }
@@ -13776,6 +13880,76 @@ if (document.documentElement.dataset.season === "hanjung") {
       field(byId("board-form"), "part").focus();
     }
 
+    // Admin delete hides the board. Its id, photos and history stay on the server, so it can be shown again,
+    // and the weekly backup still finds every board in the list RPC.
+    async function hideWinterBoard(id) {
+      if (!state.daySlotAdmin || !canManageWinterDaySlots()) return report("관리자 모드에서만 사진대지를 삭제할 수 있습니다.", true);
+      const saved = state.boards.get(id);
+      const local = saved && accessible(saved) ? saved : null;
+      const summary = sharedWinterCatalog.get(id);
+      const board = local || summary;
+      if (!board || board.deletedAt) return;
+      if (hasUnsavedWinterEdits(local) || cloudImportCommit === id || [...state.busy].some(task => task.startsWith("photo:" + id + ":"))) {
+        return report("이 대지의 저장이 끝난 뒤 삭제하세요.", true);
+      }
+      const confirmed = await confirmDangerousAction({
+        title: "사진대지 삭제",
+        message: `${formatListDate(board.pourDate)} ${getPourPartInlineText(board.part, "작성 중인 대지")} 사진대지를 목록에서 지웁니다. ` +
+          "사진과 기록은 서버에 남아 필요하면 되살릴 수 있습니다.",
+        confirmLabel: "삭제",
+      });
+      if (!confirmed || !state.daySlotAdmin) return;
+      const remoteRevision = Math.max(Number(summary?.remoteRevision) || 0,
+        local?.cloudLink?.author === accountScope() ? Number(local.cloudLink.remoteRevision) || 0 : 0);
+      if (state.active === id) setActive(null);
+      if (cloud && remoteRevision > 0) {
+        try {
+          const [updated] = await winterRoomRpc(cloud, "set_hidden", { p_id: safeSegment(id), p_expected: remoteRevision, p_hidden: true });
+          // The newer catalog revision replaces the synced copy in the list until the next refresh confirms it.
+          sharedWinterCatalog.set(id, {
+            ...(summary || { id, summaryOnly: true, pourDate: board.pourDate, part: board.part, photos: [] }),
+            remoteRevision: Number(updated?.revision) || remoteRevision + 1, deletedAt: new Date().toISOString(),
+          });
+        } catch (error) {
+          report(error.status === 409 ? "다른 기기에서 이 대지가 바뀌었습니다. 목록을 다시 확인한 뒤 삭제하세요." : error.message, true);
+          requestCloudRefresh();
+          return;
+        }
+        requestCloudRefresh();
+      } else if (local) {
+        local.deletedAt = new Date().toISOString();
+        await updateBoard(local);
+      } else return;
+      renderList({ reuseRows: true });
+    }
+
+    // The method is free to set or clear until a photo is in; after that only admin mode changes it, so totals stay right.
+    function isWinterCuringMethodLocked(board) {
+      return Boolean(board?.curingMethod && !(state.daySlotAdmin && canManageWinterDaySlots()) && board.photos.some(hasPhotoAttachment));
+    }
+
+    function applyWinterCuringMethodUi(board) {
+      const group = byId("winter-curing-method");
+      const locked = isWinterCuringMethodLocked(board);
+      group.classList.toggle("is-locked", locked);
+      for (const input of group.querySelectorAll('input[name="curingMethod"]')) input.disabled = !board || locked;
+    }
+
+    // A checked radio sends no change event, so a second tap on the chosen method clears it here.
+    function handleCuringMethodClick(event) {
+      const board = current();
+      const input = event.target.closest("label")?.querySelector('input[name="curingMethod"]');
+      if (!board || !input) return;
+      if (input.disabled) {
+        if (isWinterCuringMethodLocked(board)) report("사진이 들어간 대지의 양생방법은 관리자 모드에서 바꿉니다.");
+        return;
+      }
+      if (event.target !== input || board.curingMethod !== input.value) return;
+      input.checked = false;
+      board.curingMethod = "";
+      void updateBoard(board, { form: true, photos: true });
+    }
+
     function handleBoardInput(event) {
       const board = current();
       const input = event.target;
@@ -13790,6 +13964,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         return;
       }
       if (input.name === "curingMethod") {
+        if (isWinterCuringMethodLocked(board)) return renderForm();
         if (!input.checked || !winterCuringMethods.has(input.value) || board.curingMethod === input.value) return;
         board.curingMethod = input.value;
         void updateBoard(board, { form: true, photos: true });
@@ -15937,6 +16112,13 @@ if (document.documentElement.dataset.season === "hanjung") {
         byId("board-filter").focus();
       });
       on("board-list", "click", event => {
+        const hideButton = event.target.closest("button[data-delete-board-code]");
+        if (hideButton) {
+          event.preventDefault();
+          event.stopPropagation();
+          void hideWinterBoard(hideButton.dataset.deleteBoardCode);
+          return;
+        }
         const id = event.target.closest("button[data-board-code]")?.dataset.boardCode;
         if (!id || id === state.active) return;
         if (cloudImportCommit === id) return report("이 대지의 공유 변경사항을 반영하는 중입니다.");
@@ -15965,6 +16147,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       on("board-form", "change", handleBoardInput);
       on("forecastAreaInput", "change", handleBoardInput);
       on("winter-curing-method", "change", handleBoardInput);
+      on("winter-curing-method", "click", handleCuringMethodClick);
       bindPourDateControl({
         getDate: () => current()?.pourDate,
         commit: commitWinterPourDate,
@@ -16781,12 +16964,16 @@ if (document.documentElement.dataset.season === "hanjung") {
             id: row.id, summaryOnly: true, remoteRevision: row.revision, pourDate: row.pour_date || "",
             part: row.part || "", site: { name: row.site_name || "", area: row.site_area || "" },
             concreteSpec: row.concrete_spec || "", curingMethod: row.curing_method || "", photos: [],
-            ...readWinterSummaryCounts(row),
+            ...readWinterSummaryCounts(row), deletedAt: row.deleted_at || "",
           });
         }
         if (changed && !catalogChanged) scheduleWinterList();
         catalogChanged ||= changed;
       });
+      // Another device hid the open board: close it here too.
+      if (state.active && sharedWinterCatalog.get(state.active)?.deletedAt && !hasUnsavedWinterEdits(state.boards.get(state.active))) {
+        setActive(null);
+      }
       for (const id of sharedWinterCatalog.keys()) {
         if (!seen.has(id)) {
           sharedWinterCatalog.delete(id);
