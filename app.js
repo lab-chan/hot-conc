@@ -7415,41 +7415,33 @@ function bindWorkspaceLibrary(season, render, createBoard, guardNavigation, init
       render({ folderChange: true });
     }
   };
-  // On phones the heading folds the list away; the choice is kept on this device.
+  // The heading folds the folder column sideways. It starts open; a fold is kept on this device.
   const listSection = document.getElementById("boardListSection");
-  const listToggle = document.getElementById("boardListToggle");
-  const listFoldKey = "workspaceListFolded";
-  const setListFolded = folded => {
-    if (!listSection || !listToggle) return;
-    listSection.classList.toggle("list-collapsed", folded);
-    listToggle.setAttribute("aria-expanded", String(!folded));
-    try { folded ? localStorage.setItem(listFoldKey, "1") : localStorage.removeItem(listFoldKey); } catch { /* The fold still works for this visit. */ }
+  const foldToggle = document.getElementById("boardFolderToggle");
+  const foldKey = "workspaceFoldersFolded";
+  const setFoldersFolded = (folded, remember = true) => {
+    if (!listSection || !foldToggle) return;
+    listSection.classList.toggle("folders-folded", folded);
+    foldToggle.setAttribute("aria-expanded", String(!folded));
+    foldToggle.title = folded ? "폴더 펼치기" : "폴더 접기";
+    if (!remember) return;
+    try { folded ? localStorage.setItem(foldKey, "1") : localStorage.removeItem(foldKey); } catch { /* The fold still works for this visit. */ }
   };
-  try { if (localStorage.getItem(listFoldKey) === "1") setListFolded(true); } catch { /* Storage blocked: start open. */ }
-  listToggle?.addEventListener("click", () => setListFolded(!listSection.classList.contains("list-collapsed")));
-  // On phones the folder tree opens over the list from the heading button.
-  const folderButton = document.getElementById("boardFolderButton");
-  const library = folders.closest(".workspace-library");
-  const setFoldersOpen = open => {
-    if (!folderButton || !library) return;
-    library.classList.toggle("folders-open", open);
-    folderButton.setAttribute("aria-expanded", String(open));
-  };
-  folderButton?.addEventListener("click", () => setFoldersOpen(!library.classList.contains("folders-open")));
-  document.addEventListener("pointerdown", event => {
-    if (library?.classList.contains("folders-open") && !event.target.closest?.(".workspace-filters, #boardFolderButton")) setFoldersOpen(false);
-  });
-  library?.addEventListener("keydown", event => {
-    if (event.key !== "Escape" || !library.classList.contains("folders-open")) return;
-    setFoldersOpen(false);
-    folderButton.focus();
-  });
+  try {
+    // 20261208-5~-7 folded the whole list under this key; that fold no longer exists.
+    localStorage.removeItem("workspaceListFolded");
+    if (localStorage.getItem(foldKey) === "1") {
+      // A remembered fold is drawn shut at once instead of sliding shut on every start.
+      listSection?.classList.add("folders-instant");
+      setFoldersFolded(true, false);
+      requestAnimationFrame(() => requestAnimationFrame(() => listSection?.classList.remove("folders-instant")));
+    }
+  } catch { /* Storage blocked: start open. */ }
+  foldToggle?.addEventListener("click", () => setFoldersFolded(!listSection.classList.contains("folders-folded")));
   folders.addEventListener("click", event => {
     const button = event.target.closest("button[data-board-year]");
     if (!button) return;
     selectFolder(button.dataset.boardYear, button.dataset.boardSeason || "");
-    // A year opens its 서중·한중 folders, so the tree stays open for the next pick.
-    if (!button.dataset.boardYear || button.dataset.boardSeason) setFoldersOpen(false);
   });
   openBoardFolder.addEventListener("click", () => {
     const year = openBoardFolder.dataset.boardYear;
@@ -7628,10 +7620,10 @@ function renderWorkspaceFolders(inventory, knownYears) {
   const signature = [year, currentYear, workspaceFolder.season, ...years].join("|");
   if (signature === renderedWorkspaceFolders) return;
 
-  // Phones show the folder tree behind this button; its text names the open folder.
+  // A folded folder column leaves the chosen folder's name in the heading (nothing for 전체).
   const folderButtonText = document.getElementById("boardFolderButtonText");
   if (folderButtonText) {
-    const folderLabel = !year ? "전체" : workspaceFolder.season ? `${year} ${workspaceSeasonNames[workspaceFolder.season]}` : `${year}년`;
+    const folderLabel = !year ? "" : workspaceFolder.season ? `${year} ${workspaceSeasonNames[workspaceFolder.season]}` : `${year}년`;
     if (folderButtonText.textContent !== folderLabel) folderButtonText.textContent = folderLabel;
   }
 

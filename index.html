@@ -414,8 +414,8 @@
     </script>
     <script async src="./config.js?v=20261204-12" onload="finishWorkspaceConfig()" onerror="finishWorkspaceConfig()"></script>
     <style>html:not([data-season="hanjung"]) [data-season-only="hanjung"],html[data-season="hanjung"] [data-season-only="seojung"]{display:none!important}</style>
-  <link rel="stylesheet" href="./styles.css?v=20261208-7">
-    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261208-7">
+  <link rel="stylesheet" href="./styles.css?v=20261208-8">
+    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261208-8">
   </head>
   <body>
     <div class="app curing-workspace">
@@ -562,9 +562,7 @@
       <main class="layout" inert>
         <section id="boardListSection" class="board-list-section" aria-label="사진대지 목록">
           <div class="panel-heading">
-            <h2 id="board-list-heading">사진대지 목록</h2>
-            <button id="boardListToggle" class="board-list-toggle" type="button" aria-controls="boardLibrary" aria-expanded="true">사진대지 목록<svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m7 14 5-5 5 5"/></svg></button>
-            <button id="boardFolderButton" class="board-folder-button" type="button" aria-controls="boardYearFilters" aria-expanded="false"><span class="workspace-sr-only">폴더 </span><span id="boardFolderButtonText">전체</span><svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg></button>
+            <h2 id="board-list-heading"><button id="boardFolderToggle" class="board-folder-toggle" type="button" aria-controls="boardYearFilters" aria-expanded="true" title="폴더 접기"><svg class="fold-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M16 5.5 7.5 12l8.5 6.5z"/></svg>사진대지 목록 <span id="boardFolderButtonText" class="board-folder-folded-name"></span></button></h2>
             <div class="workspace-list-actions">
               <button id="searchButton" class="icon-button" type="button" title="사진대지 검색" aria-label="검색" aria-controls="boardSearchBar" aria-expanded="false">
                 <svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg>

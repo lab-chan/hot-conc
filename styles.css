@@ -3297,6 +3297,18 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
     overflow: hidden;
   }
   .workspace-filters { background: var(--surface); border-inline-end: 1px solid var(--workspace-border); padding-block: 5px; padding-inline: 4px 2px; min-width: 0; min-height: 0; }
+  /* The heading folds the folder column sideways (open by default); the list takes the freed width. */
+  .workspace-library { transition: grid-template-columns .18s ease; }
+  .workspace-filters { transition: visibility 0s; }
+  .board-list-section.folders-folded .workspace-library { grid-template-columns: 0px minmax(0, 1fr); }
+  .board-list-section.folders-folded .workspace-filters {
+    visibility: hidden;
+    overflow: hidden;
+    padding-inline: 0;
+    border-inline-end-width: 0;
+    transition: visibility 0s .18s;
+  }
+  .board-list-section.folders-instant :is(.workspace-library, .workspace-filters) { transition: none !important; }
   .workspace-years .workspace-folder {
     display: flex;
     align-items: center;
@@ -3391,7 +3403,24 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   }
   .board-curing-method.is-insulation { background: #fcede3; color: #a44818; }
   .board-curing-method.is-steam { background: #eeecfb; color: #5246b8; }
-  .board-folder-button { display: none; }
+  /* The faint triangle points the way the folder column will move; folded, the heading names a chosen folder. */
+  .board-folder-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .board-folder-toggle .fold-icon { flex: none; width: 12px; height: 12px; fill: #b5bfca; transition: transform .18s; }
+  .board-list-section.folders-folded .board-folder-toggle .fold-icon { transform: scaleX(-1); }
+  .board-folder-folded-name { display: none; margin-inline-start: 2px; color: var(--muted); font-size: .82em; font-weight: 700; }
+  .board-list-section.folders-folded .board-folder-folded-name:not(:empty) { display: inline; }
   .curing-workspace .empty-list { margin: 8px; min-height: 54px; border-style: solid; border-color: #e5eaf1; background: #f8fafc; padding: 10px; }
   .workspace-list-skeleton { padding-inline: 11px; }
   .workspace-list-skeleton i { display: block; height: 58px; border-bottom: 1px solid #e7ecf1; padding-top: 12px; }
@@ -3909,99 +3938,41 @@ dialog:not([open]) { display: none; }
   }
 }
 
-.board-list-toggle { display: none; }
-
-/* Below the two-column layout: two even lines per board, six rows in view; the heading folds the list away,
-   and the folders open over the list from their own button. */
+/* Below the two-column layout: two even lines per board, six rows in view; the folder column sits beside the list,
+   only as wide as its longest name, and the heading folds it sideways. */
 @media screen and (max-width: 929.98px) {
-  .curing-workspace #board-list-heading {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-  /* One line from 342px while the folder is "전체". When there is no room (narrower, or a longer folder name such as
-     "2026 한중") the search/add buttons drop to a second line: a readable name beats a cut one. */
+  .curing-workspace #board-list-heading { min-width: 0; font-size: 15px; font-weight: 850; }
+  /* One line from 342px while the column is open. When there is no room (narrower, or a folded heading that names
+     a folder such as "2026 한중") the search/add buttons drop to a second line: a readable name beats a cut one. */
   .curing-workspace .board-list-section .panel-heading { display: flex; flex-wrap: wrap; justify-content: flex-start; align-items: center; gap: 0 8px; }
   .curing-workspace .board-list-section .workspace-list-actions { margin-inline-start: auto; }
-  .curing-workspace .board-list-toggle {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    gap: 1px;
-    min-width: 0;
-    height: 34px;
-    padding: 0 2px 0 1px;
-    border: 0;
-    background: transparent;
-    color: var(--ink);
-    font: inherit;
-    font-size: 15px;
-    font-weight: 850;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-  .board-list-toggle .control-icon { width: 18px; height: 18px; color: var(--muted); transition: transform .15s; }
-  .board-list-section.list-collapsed .board-list-toggle .control-icon { transform: rotate(180deg); }
-  .board-list-section.list-collapsed :is(.workspace-library, .board-search-bar, .board-folder-location, .board-folder-button, #searchButton) {
-    display: none !important;
-  }
-  .curing-workspace .board-folder-button {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    justify-self: start;
-    gap: 2px;
-    min-width: 0;
-    max-width: 100%;
-    height: 34px;
-    padding: 0 6px 0 9px;
-    border: 1px solid var(--workspace-border);
-    border-radius: 8px;
-    background: var(--surface);
-    color: var(--ink);
-    font: inherit;
-    font-size: 14px;
-    font-weight: 800;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-  .board-folder-button .control-icon { width: 16px; height: 16px; transition: transform .15s; }
-  .board-folder-button[aria-expanded="true"] { border-color: #cbdcf4; background: var(--workspace-selected); }
-  .board-folder-button[aria-expanded="true"] .control-icon { transform: rotate(180deg); }
+  .curing-workspace .board-folder-toggle { position: relative; height: 34px; padding: 0 2px 0 1px; color: var(--ink); }
   .curing-workspace .workspace-list-actions :is(#searchButton, #newBoardButton) { position: relative; min-height: 34px; height: 34px; }
   /* Drawn 34px wide like the other heading buttons so the heading stays on one line on a 344px Fold cover screen. */
   .curing-workspace .workspace-list-actions #searchButton { width: 34px; min-width: 34px; }
   /* The drawn buttons are 34px; the touch area stays 46px. */
-  .curing-workspace :is(.workspace-list-actions #searchButton, .workspace-list-actions #newBoardButton, .board-folder-button, .board-list-toggle)::before {
+  .curing-workspace :is(.workspace-list-actions #searchButton, .workspace-list-actions #newBoardButton, .board-folder-toggle)::before {
     content: "";
     position: absolute;
     inset-block: -6px;
     inset-inline: min(0px, calc((100% - 46px) / 2));
   }
 
-  .workspace-library {
-    position: relative;
-    grid-template-columns: minmax(0, 1fr);
+  /* The column follows its own width, so folding slides it shut where the browser can animate "max-content". */
+  .workspace-library,
+  .board-list-section.folders-folded .workspace-library {
+    grid-template-columns: auto minmax(0, 1fr);
     height: calc(6 * 53px + 2px);
   }
-  /* The folder tree is only as wide as its longest name. */
   .workspace-filters {
-    position: absolute;
-    z-index: 3;
-    inset-block: 0;
-    inset-inline-start: 0;
-    display: none;
     width: max-content;
-    min-width: 96px;
-    max-width: 74%;
-    padding-inline: 4px 6px;
-    border-inline-end: 1px solid var(--workspace-border);
-    box-shadow: 6px 0 18px rgb(20 35 50 / 16%);
+    max-width: 42vw;
+    padding-inline: 3px 5px;
+    overflow-x: hidden;
+    interpolate-size: allow-keywords;
+    transition: width .18s ease, padding .18s ease, visibility 0s;
   }
-  .workspace-library.folders-open .workspace-filters { display: block; }
+  .board-list-section.folders-folded .workspace-filters { width: 0; transition: width .18s ease, padding .18s ease, visibility 0s .18s; }
   .workspace-years .workspace-folder { padding-inline: 5px 8px; }
 
   @supports (contain-intrinsic-block-size: auto 53px) {
