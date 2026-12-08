@@ -2849,17 +2849,19 @@ body:not(.admin-mode) .admin-only {
   background: var(--surface-soft);
   color: var(--muted);
   font-size: 13px;
-  font-weight: 800;
+  font-weight: 650;
   white-space: nowrap;
 }
 .curing-method-options label:first-child span { border-radius: 8px 0 0 8px; }
 .curing-method-options label:last-child span { border-radius: 0 8px 8px 0; }
-.curing-method-options label:hover input:not(:checked):not(:disabled) + span { color: var(--ink); }
+/* No hover tint here: phones keep the last-touched button "hovered", which kept a cleared method looking chosen
+   (some phone browsers also report a mouse-style hover, so a media query is not enough). */
 .curing-method-options input:checked + span {
   z-index: 1;
   border-color: var(--workspace-blue);
   background: var(--workspace-selected);
   color: var(--ink);
+  font-weight: 800;
 }
 .curing-method-options input:focus-visible + span {
   z-index: 2;
@@ -2878,7 +2880,7 @@ body:not(.admin-mode) .admin-only {
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round'%3E%3Crect x='5' y='11' width='14' height='10' rx='2'/%3E%3Cpath d='M8 11V8a4 4 0 0 1 8 0v3'/%3E%3C/svg%3E") center / contain no-repeat;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round'%3E%3Crect x='5' y='11' width='14' height='10' rx='2'/%3E%3Cpath d='M8 11V8a4 4 0 0 1 8 0v3'/%3E%3C/svg%3E") center / contain no-repeat;
 }
-.curing-method-options.is-locked input { pointer-events: none; }
+.curing-method-options:is(.is-locked, .is-on-hold) input { pointer-events: none; }
 .curing-method-options.is-locked label { cursor: not-allowed; }
 .curing-method-options.is-locked input:checked:disabled + span { opacity: 1; }
 @media screen {
@@ -3336,59 +3338,59 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
       contain-intrinsic-block-size: auto 58px;
     }
   }
+  /* Two lines per board: the season mark and date, then the 보온·증기 tag and the part; the count sits on the right. */
   .curing-workspace .board-open-button {
-    grid-template-columns: 15px minmax(0, 1fr) max-content;
-    grid-template-areas: "icon date count" "icon part count";
+    grid-template-columns: max-content minmax(0, 1fr) max-content;
+    grid-template-areas: "date date count" "tag part count";
     align-content: center;
-    min-height: 58px;
-    gap: 2px 8px;
-    padding: 6px 8px;
+    min-height: 52px;
+    gap: 2px 0;
+    padding: 6px 10px 6px 9px;
     border-inline-start: 3px solid transparent;
   }
-  /* One small mark per row tells 한중 from 서중 without a text tag. */
-  .curing-workspace .board-open-button::before {
-    content: "";
-    grid-area: icon;
-    align-self: center;
-    width: 15px;
-    height: 15px;
-    background: var(--season-icon-color, transparent);
-    -webkit-mask: var(--season-icon) center / contain no-repeat;
-    mask: var(--season-icon) center / contain no-repeat;
-  }
   .board-list-item[data-list-key^="hanjung:"] {
-    --season-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M12 2v20M3.3 7l17.4 10M3.3 17 20.7 7M9 4l3 2 3-2M9 20l3-2 3 2'/%3E%3C/svg%3E");
+    --season-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 4l2 1l2 -1M12 2v6.5l3 1.72M17.928 6.268l.134 2.232l1.866 1.232M20.66 7l-5.629 3.25l.01 3.458M19.928 14.268l-1.866 1.232l-.134 2.232M20.66 17l-5.629 -3.25l-2.99 1.738M14 20l-2 -1l-2 1M12 22v-6.5l-3 -1.72M6.072 17.732l-.134 -2.232l-1.866 -1.232M3.34 17l5.629 -3.25l-.01 -3.458M4.072 9.732l1.866 -1.232l.134 -2.232M3.34 7l5.629 3.25l2.99 -1.738'/%3E%3C/svg%3E");
     --season-icon-color: #2f6fb5;
   }
   .board-list-item[data-list-key^="seojung:"] {
-    --season-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='4'/%3E%3Cpath d='M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4'/%3E%3C/svg%3E");
+    --season-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='4'/%3E%3Cpath d='M3 12h1m8 -9v1m8 8h1m-9 8v1m-6.4 -15.4l.7 .7m12.1 -.7l-.7 .7m0 11.4l.7 .7m-12.1 -.7l-.7 .7'/%3E%3C/svg%3E");
     --season-icon-color: #c47a12;
   }
   .curing-workspace a.board-open-button { text-decoration: none; }
   .curing-workspace .board-list-item:is(:hover, .active) { background: var(--workspace-selected); }
   .curing-workspace .board-list-item.active .board-open-button { border-inline-start-color: var(--workspace-blue); color: var(--ink); }
   .curing-workspace .board-list-item:focus-within { outline: 2px solid var(--workspace-blue); outline-offset: -2px; }
-  .curing-workspace .board-date { color: var(--muted); font-size: 12px; font-weight: 650; }
+  .curing-workspace .board-date { display: flex; align-items: center; color: var(--muted); font-size: 12px; font-weight: 650; }
+  /* One small mark per row tells 한중 (snowflake) from 서중 (sun) without a text tag. */
+  .curing-workspace .board-date::before {
+    content: "";
+    flex: none;
+    width: 15px;
+    height: 15px;
+    margin-inline-end: 5px;
+    background: var(--season-icon-color, transparent);
+    -webkit-mask: var(--season-icon) center / contain no-repeat;
+    mask: var(--season-icon) center / contain no-repeat;
+  }
   .board-primary-count { position: relative; display: grid; }
   .board-primary-count:empty { display: none; }
   .curing-workspace .board-part { font-size: 14px; line-height: 1.35; }
-  .curing-workspace .board-counts { grid-area: count; align-self: center; justify-content: end; }
-  .curing-workspace .board-counts:has(.board-curing-method) { position: relative; }
+  .curing-workspace .board-counts { grid-area: count; align-self: center; justify-content: end; margin-inline-start: 8px; }
   .board-curing-method {
-    position: absolute;
-    inset-block-start: calc(100% + 2px);
-    inset-inline-start: 50%;
-    transform: translateX(-50%);
-    white-space: nowrap;
+    grid-area: tag;
+    align-self: center;
+    margin-inline-end: 5px;
+    padding: 0 4px;
+    border-radius: 4px;
+    background: var(--surface-soft);
     color: var(--muted);
     font-size: 11px;
-    font-weight: 650;
-    line-height: 12px;
+    font-weight: 750;
+    line-height: 17px;
+    white-space: nowrap;
   }
-  .board-curing-method.is-insulation { color: #b4501f; font-weight: 750; }
-  .board-curing-method.is-steam { color: #5a4fc0; font-weight: 750; }
-  .board-counts:has(> .board-count) .board-curing-method,
-  .board-counts.without-progress .board-curing-method { position: static; transform: none; align-self: center; }
+  .board-curing-method.is-insulation { background: #fcede3; color: #a44818; }
+  .board-curing-method.is-steam { background: #eeecfb; color: #5246b8; }
   .board-folder-button { display: none; }
   .curing-workspace .empty-list { margin: 8px; min-height: 54px; border-style: solid; border-color: #e5eaf1; background: #f8fafc; padding: 10px; }
   .workspace-list-skeleton { padding-inline: 11px; }
@@ -3399,7 +3401,7 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   #workspaceLinkedBoardLine:not(:empty) { overflow: hidden; overflow-wrap: anywhere; font: 600 13px/1.45 system-ui, sans-serif; }
   #workspaceLinkedBoardLine:not(:empty)::before, #workspaceLinkedBoardLine:not(:empty)::after { display: none; }
   body.admin-mode .curing-workspace .board-list-item:has(.board-list-delete-button) .board-open-button { padding-inline-end: 40px; }
-  body.admin-mode .curing-workspace .board-list-delete-button { margin: 0; top: 8px; bottom: auto; }
+  body.admin-mode .curing-workspace .board-list-delete-button { margin: 0; top: calc(50% - 12px); bottom: auto; }
 
   .board-notices:has(p:not(:empty):not([hidden]), button:not([hidden])) { margin-top: 8px; }
   .board-notices p { margin: 0; font-size: 12px; line-height: 1.5; }
@@ -3437,9 +3439,13 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   }
   .board-editor .field-label { margin-bottom: 4px; font-size: .875rem; }
 
-  @container board-editor (min-width: max(404px, 25.25em)) {
+  /* 현장명 and 타설일 share a row from a 412px phone up; narrower phones keep them stacked (사용자 제안 2026-12-08). */
+  @container board-editor (min-width: max(360px, 22.5em)) {
     .board-editor .field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .board-editor .pour-part-field { grid-column: 1 / -1; }
+  }
+  @container board-editor (min-width: max(360px, 22.5em)) and (width < max(404px, 25.25em)) {
+    .curing-workspace .project-field .board-field-control { font-size: .9375rem; }
   }
 
   @container board-editor (min-width: max(720px, 45em)) {
@@ -3903,7 +3909,10 @@ dialog:not([open]) { display: none; }
   }
 }
 
-/* Below the two-column layout: one even line per board, six rows in view, folders behind the heading button. */
+.board-list-toggle { display: none; }
+
+/* Below the two-column layout: two even lines per board, six rows in view; the heading folds the list away,
+   and the folders open over the list from their own button. */
 @media screen and (max-width: 929.98px) {
   .curing-workspace #board-list-heading {
     position: absolute;
@@ -3912,6 +3921,31 @@ dialog:not([open]) { display: none; }
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
+  }
+  /* One line on phones; on the narrowest screens the add/search buttons drop to a second line instead of overflowing. */
+  .curing-workspace .board-list-section .panel-heading { display: flex; flex-wrap: wrap; justify-content: flex-start; align-items: center; gap: 0 8px; }
+  .curing-workspace .board-list-section .workspace-list-actions { margin-inline-start: auto; }
+  .curing-workspace .board-list-toggle {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    min-width: 0;
+    height: 34px;
+    padding: 0 2px 0 1px;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: 15px;
+    font-weight: 850;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .board-list-toggle .control-icon { width: 18px; height: 18px; color: var(--muted); transition: transform .15s; }
+  .board-list-section.list-collapsed .board-list-toggle .control-icon { transform: rotate(180deg); }
+  .board-list-section.list-collapsed :is(.workspace-library, .board-search-bar, .board-folder-location, .board-folder-button, #searchButton) {
+    display: none !important;
   }
   .curing-workspace .board-folder-button {
     position: relative;
@@ -3938,7 +3972,7 @@ dialog:not([open]) { display: none; }
   .board-folder-button[aria-expanded="true"] .control-icon { transform: rotate(180deg); }
   .curing-workspace .workspace-list-actions :is(#searchButton, #newBoardButton) { position: relative; min-height: 34px; height: 34px; }
   /* The drawn buttons are 34px; the touch area stays 46px. */
-  .curing-workspace :is(.workspace-list-actions #searchButton, .workspace-list-actions #newBoardButton, .board-folder-button)::before {
+  .curing-workspace :is(.workspace-list-actions #searchButton, .workspace-list-actions #newBoardButton, .board-folder-button, .board-list-toggle)::before {
     content: "";
     position: absolute;
     inset-block: -6px;
@@ -3948,45 +3982,33 @@ dialog:not([open]) { display: none; }
   .workspace-library {
     position: relative;
     grid-template-columns: minmax(0, 1fr);
-    height: calc(6 * 45px + 2px);
+    height: calc(6 * 53px + 2px);
   }
+  /* The folder tree is only as wide as its longest name. */
   .workspace-filters {
     position: absolute;
     z-index: 3;
     inset-block: 0;
     inset-inline-start: 0;
     display: none;
-    width: min(236px, 74%);
+    width: max-content;
+    min-width: 96px;
+    max-width: 74%;
+    padding-inline: 4px 6px;
     border-inline-end: 1px solid var(--workspace-border);
     box-shadow: 6px 0 18px rgb(20 35 50 / 16%);
   }
   .workspace-library.folders-open .workspace-filters { display: block; }
+  .workspace-years .workspace-folder { padding-inline: 5px 8px; }
 
-  .curing-workspace .board-open-button {
-    grid-template-columns: 15px max-content minmax(0, 1fr) max-content;
-    grid-template-areas: "icon date part count";
-    align-items: center;
-    min-height: 44px;
-    gap: 0 8px;
-    padding: 0 10px;
+  @supports (contain-intrinsic-block-size: auto 53px) {
+    body:not(.admin-mode) .curing-workspace .board-list-item { contain-intrinsic-block-size: auto 53px; }
   }
-  .curing-workspace .board-part { line-height: 1.3; }
-  .curing-workspace .board-counts { flex-direction: row; align-items: center; gap: 6px; }
-  .curing-workspace .board-curing-method { position: static; transform: none; order: -1; font-size: 12px; line-height: 1; }
-  @supports (contain-intrinsic-block-size: auto 44px) {
-    body:not(.admin-mode) .curing-workspace .board-list-item { contain-intrinsic-block-size: auto 44px; }
-  }
-  body.admin-mode .curing-workspace .board-list-delete-button { top: 10px; }
-  .workspace-list-skeleton i { height: 44px; padding-top: 10px; }
-  .workspace-list-skeleton i::before { display: none; }
-}
-
-@media screen and (max-width: 380px) {
-  .curing-workspace .board-date-week { display: none; }
+  .workspace-list-skeleton i { height: 53px; }
 }
 
 @media screen and (forced-colors: active) {
-  .curing-workspace .board-open-button::before, .curing-method-options.is-locked::before { background: CanvasText; }
+  .curing-workspace .board-date::before, .curing-method-options.is-locked::before { background: CanvasText; }
 }
 
 /* Narrow phones keep the title and the tools on one row: 40px-wide tools, full 44px height. */

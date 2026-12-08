@@ -414,8 +414,8 @@
     </script>
     <script async src="./config.js?v=20261204-12" onload="finishWorkspaceConfig()" onerror="finishWorkspaceConfig()"></script>
     <style>html:not([data-season="hanjung"]) [data-season-only="hanjung"],html[data-season="hanjung"] [data-season-only="seojung"]{display:none!important}</style>
-  <link rel="stylesheet" href="./styles.css?v=20261208-4">
-    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261208-4">
+  <link rel="stylesheet" href="./styles.css?v=20261208-5">
+    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261208-5">
   </head>
   <body>
     <div class="app curing-workspace">
@@ -563,6 +563,7 @@
         <section id="boardListSection" class="board-list-section" aria-label="사진대지 목록">
           <div class="panel-heading">
             <h2 id="board-list-heading">사진대지 목록</h2>
+            <button id="boardListToggle" class="board-list-toggle" type="button" aria-controls="boardLibrary" aria-expanded="true">사진대지 목록<svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m7 14 5-5 5 5"/></svg></button>
             <button id="boardFolderButton" class="board-folder-button" type="button" aria-controls="boardYearFilters" aria-expanded="false"><span class="workspace-sr-only">폴더 </span><span id="boardFolderButtonText">전체</span><svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg></button>
             <div class="workspace-list-actions">
               <button id="searchButton" class="icon-button" type="button" title="사진대지 검색" aria-label="검색" aria-controls="boardSearchBar" aria-expanded="false">
@@ -581,7 +582,7 @@
             </button>
           </div>
           <section id="weatherAuditPanel" class="weather-audit-panel admin-only" data-season-only="seojung" aria-label="기상청 우천 검증 현황"></section>
-          <div class="workspace-library">
+          <div id="boardLibrary" class="workspace-library">
             <div class="workspace-filters">
               <nav id="boardYearFilters" class="workspace-years" aria-label="사진대지 폴더"></nav>
             </div>

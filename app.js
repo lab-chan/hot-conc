@@ -7415,6 +7415,18 @@ function bindWorkspaceLibrary(season, render, createBoard, guardNavigation, init
       render({ folderChange: true });
     }
   };
+  // On phones the heading folds the list away; the choice is kept on this device.
+  const listSection = document.getElementById("boardListSection");
+  const listToggle = document.getElementById("boardListToggle");
+  const listFoldKey = "workspaceListFolded";
+  const setListFolded = folded => {
+    if (!listSection || !listToggle) return;
+    listSection.classList.toggle("list-collapsed", folded);
+    listToggle.setAttribute("aria-expanded", String(!folded));
+    try { folded ? localStorage.setItem(listFoldKey, "1") : localStorage.removeItem(listFoldKey); } catch { /* The fold still works for this visit. */ }
+  };
+  try { if (localStorage.getItem(listFoldKey) === "1") setListFolded(true); } catch { /* Storage blocked: start open. */ }
+  listToggle?.addEventListener("click", () => setListFolded(!listSection.classList.contains("list-collapsed")));
   // On phones the folder tree opens over the list from the heading button.
   const folderButton = document.getElementById("boardFolderButton");
   const library = folders.closest(".workspace-library");
@@ -7733,13 +7745,13 @@ function renderWorkspaceBoardRow({ id, season, pourDate, title, details = "", co
   const html = `<div class="board-list-item" data-list-key="${escapeAttribute(key)}" data-pour-date="${escapeAttribute(pourDate || "")}">
     <${tag} class="board-open-button" ${attributes} aria-label="${escapeAttribute(label)}" title="${escapeAttribute([title, details].filter(Boolean).join("\n"))}">
       <span class="board-date">${dateHtml}</span>
+      ${method ? `<span class="board-curing-method${methodKind ? ` is-${methodKind}` : ""}">${escapeHtml(methodText)}</span>` : ""}
       <span class="board-part">${escapeHtml(title)}</span>
       <span class="board-counts${progress ? "" : " without-progress"}">
         <span class="board-primary-count">
           ${progress ? `<span class="board-count${countClass}">${escapeHtml(progress)}</span>` : ""}
         </span>
         ${badges.map(([className, text]) => `<span class="board-count ${className}">${escapeHtml(text)}</span>`).join("")}
-        ${method ? `<span class="board-curing-method${methodKind ? ` is-${methodKind}` : ""}">${escapeHtml(methodText)}</span>` : ""}
       </span>
     </${tag}>
     ${canDelete ? `<button class="board-list-delete-button admin-only" type="button" data-delete-board-code="${escapeAttribute(id)}" title="사진대지 삭제" aria-label="${escapeAttribute(title)} 사진대지 삭제">×</button>` : ""}
@@ -11517,7 +11529,8 @@ if (document.documentElement.dataset.season === "hanjung") {
   const verifiedForecastPngHashes = new WeakMap();
 
   function curingHoldLabel(photo) {
-    if (photo?.warmHold === true) return "기온 상승으로 양생 대기";
+    // Same words as the screen and as 서중's "우천으로 인한 양생 대기".
+    if (photo?.warmHold === true) return "기온 상승으로 인한 양생 대기";
     return photo?.snow === true ? "강설·현장 대기" : "";
   }
 
@@ -11979,8 +11992,26 @@ if (document.documentElement.dataset.season === "hanjung") {
     const forecastTemperature = new Intl.NumberFormat("ko-KR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
     const forecastTemperatureText = value => value === null ? "—" : `${forecastTemperature.format(value)} ℃`;
 
+    // Every line on the evidence page is drawn half a point above its base size (사용자 지시 2026-12-08).
+    const forecastTextBump = 0.5;
+
     function setForecastFont(ctx, size, weight = 400, family = '"Malgun Gothic", sans-serif') {
-      ctx.font = `${weight} ${printPtAtScale(size, PRINT_MM_SCALE_EXPORT)}px ${family}`;
+      ctx.font = `${weight} ${printPtAtScale(size + forecastTextBump, PRINT_MM_SCALE_EXPORT)}px ${family}`;
+    }
+
+    // One line in several colours; the font steps down only if the line would not fit its column.
+    function putForecastParts(ctx, parts, x, y, available, size) {
+      const scale = PRINT_MM_SCALE_EXPORT;
+      const lineWidth = () => parts.reduce((sum, [text]) => sum + ctx.measureText(text).width, 0);
+      let step = size;
+      setForecastFont(ctx, step);
+      while (lineWidth() > available * scale && step > size - 2) setForecastFont(ctx, step -= 0.25);
+      let left = x * scale;
+      for (const [text, color] of parts) {
+        ctx.fillStyle = color;
+        ctx.fillText(text, left, y * scale);
+        left += ctx.measureText(text).width;
+      }
     }
 
     function putForecastText(ctx, label, x, y, available = forecastFrameWidth) {
@@ -12045,12 +12076,15 @@ if (document.documentElement.dataset.season === "hanjung") {
 
     function renderForecastAssessment(ctx, assessment) {
       const metrics = forecastMetrics(assessment);
-      const windowLabel = assessment.windowScope === "through15" ? ", 18시~익일 15시" :
-        assessment.windowScope === "full" ? ", 18시~익일 18시" : "";
+      const windowLabel = assessment.windowScope === "through15" ? "18시~익일 15시" :
+        assessment.windowScope === "full" ? "18시~익일 18시" : "";
+      const subtitleColor = "#626262";
+      // The checked window is printed lighter than the rule it qualifies.
       const subtitles = [
-        "(보온ㆍ증기 양생 적용여부)",
-        "(기준 : 4℃ 이하)",
-        `(최저기온 0℃ 이하${windowLabel})`,
+        [["(보온ㆍ증기 양생 적용여부)", subtitleColor]],
+        [["(기준 : 4℃ 이하)", subtitleColor]],
+        windowLabel ? [["(최저기온 0℃ 이하, ", subtitleColor], [windowLabel, "#9a9a9a"], [")", subtitleColor]]
+          : [["(최저기온 0℃ 이하)", subtitleColor]],
       ];
       const metricWidth = forecastFrameWidth / metrics.length;
       const scale = PRINT_MM_SCALE_EXPORT;
@@ -12069,9 +12103,9 @@ if (document.documentElement.dataset.season === "hanjung") {
         ctx.fillStyle = "#2a2a2a";
         setForecastFont(ctx, 12, 700);
         putForecastText(ctx, label, x, 55, metricWidth - 5);
-        ctx.fillStyle = "#626262";
-        setForecastFont(ctx, 9);
-        ctx.fillText(subtitles[index], x * scale, 61 * scale, (metricWidth - 5) * scale);
+        // The last column has no divider on its right, so its line may run to the frame edge.
+        const room = index === metrics.length - 1 ? forecastFrameLeft + forecastFrameWidth - x : metricWidth - 5;
+        putForecastParts(ctx, subtitles[index], x, 61, room, 9);
         ctx.fillStyle = index ? "#303030" : "#191919";
         setForecastFont(ctx, index ? 16 : 20, 700);
         putForecastText(ctx, value, x, 70, metricWidth - 5);
@@ -13600,7 +13634,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         syncPhotoStatus();
         const warm = photoControl("", index, "warm-hold", "rain-toggle");
         warm.innerHTML = renderWeatherHoldIcon("warming");
-        warm.setAttribute("aria-label", `${day} 기온 상승으로 양생 대기`);
+        warm.setAttribute("aria-label", `${day} 기온 상승으로 인한 양생 대기`);
         warm.setAttribute("aria-pressed", String(photo.warmHold === true));
         const warmHelp = element("div", "", "warm-hold-help");
         const warmHint = element("span", "일평균기온 4℃ 초과 시 적용", "warm-hold-hint");
@@ -13928,11 +13962,22 @@ if (document.documentElement.dataset.season === "hanjung") {
       return Boolean(board?.curingMethod && !(state.daySlotAdmin && canManageWinterDaySlots()) && board.photos.some(hasPhotoAttachment));
     }
 
+    // 양생 대기 is set per day and the method is one per board: only when every day waits is there no curing to name.
+    // Count the days the board shows: a new board keeps no record for untouched days, so its photos can be shorter.
+    function isWinterCuringAllOnHold(board) {
+      return Boolean(board) && visiblePhotoSlots(board).every(photo => photo?.warmHold === true);
+    }
+
     function applyWinterCuringMethodUi(board) {
       const group = byId("winter-curing-method");
       const locked = isWinterCuringMethodLocked(board);
+      const onHold = isWinterCuringAllOnHold(board);
       group.classList.toggle("is-locked", locked);
-      for (const input of group.querySelectorAll('input[name="curingMethod"]')) input.disabled = !board || locked;
+      group.classList.toggle("is-on-hold", onHold);
+      for (const input of group.querySelectorAll('input[name="curingMethod"]')) {
+        input.disabled = !board || locked || onHold;
+        if (onHold && input.checked) input.checked = false;
+      }
     }
 
     // A checked radio sends no change event, so a second tap on the chosen method clears it here.
@@ -13942,6 +13987,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (!board || !input) return;
       if (input.disabled) {
         if (isWinterCuringMethodLocked(board)) report("사진이 들어간 대지의 양생방법은 관리자 모드에서 바꿉니다.");
+        else if (isWinterCuringAllOnHold(board)) report("모든 일차가 양생 대기라 양생방법을 고르지 않습니다.");
         return;
       }
       if (event.target !== input || board.curingMethod !== input.value) return;
@@ -13964,7 +14010,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         return;
       }
       if (input.name === "curingMethod") {
-        if (isWinterCuringMethodLocked(board)) return renderForm();
+        if (isWinterCuringMethodLocked(board) || isWinterCuringAllOnHold(board)) return renderForm();
         if (!input.checked || !winterCuringMethods.has(input.value) || board.curingMethod === input.value) return;
         board.curingMethod = input.value;
         void updateBoard(board, { form: true, photos: true });
@@ -14320,7 +14366,10 @@ if (document.documentElement.dataset.season === "hanjung") {
           photo.warmHold = true;
           photo.warmHoldAt = new Date().toISOString();
         }
-        void updateBoard(board, { photos: true, holdIndex: index });
+        // The last day put on hold leaves no cured day, so the board's method goes with it.
+        const clearMethod = Boolean(board.curingMethod) && isWinterCuringAllOnHold(board);
+        if (clearMethod) board.curingMethod = "";
+        void updateBoard(board, { photos: true, form: clearMethod, holdIndex: index });
         byId("journal-slots").querySelector(`button[data-photo="${index}"][data-action="${action}"]`)?.focus();
         return;
       }
