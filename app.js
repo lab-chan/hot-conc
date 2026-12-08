@@ -7430,12 +7430,7 @@ function bindWorkspaceLibrary(season, render, createBoard, guardNavigation, init
   try {
     // 20261208-5~-7 folded the whole list under this key; that fold no longer exists.
     localStorage.removeItem("workspaceListFolded");
-    if (localStorage.getItem(foldKey) === "1") {
-      // A remembered fold is drawn shut at once instead of sliding shut on every start.
-      listSection?.classList.add("folders-instant");
-      setFoldersFolded(true, false);
-      requestAnimationFrame(() => requestAnimationFrame(() => listSection?.classList.remove("folders-instant")));
-    }
+    if (localStorage.getItem(foldKey) === "1") setFoldersFolded(true, false);
   } catch { /* Storage blocked: start open. */ }
   foldToggle?.addEventListener("click", () => setFoldersFolded(!listSection.classList.contains("folders-folded")));
   folders.addEventListener("click", event => {
@@ -7620,7 +7615,7 @@ function renderWorkspaceFolders(inventory, knownYears) {
   const signature = [year, currentYear, workspaceFolder.season, ...years].join("|");
   if (signature === renderedWorkspaceFolders) return;
 
-  // A folded folder column leaves the chosen folder's name in the heading (nothing for 전체).
+  // The heading carries the chosen folder's name for screen readers (nothing for 전체); it is not drawn.
   const folderButtonText = document.getElementById("boardFolderButtonText");
   if (folderButtonText) {
     const folderLabel = !year ? "" : workspaceFolder.season ? `${year} ${workspaceSeasonNames[workspaceFolder.season]}` : `${year}년`;

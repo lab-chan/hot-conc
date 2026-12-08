@@ -115,10 +115,14 @@ button:disabled {
   white-space: nowrap;
   cursor: pointer;
 }
-.winter-season-trigger:hover { background: var(--accent-soft); }
+@media (hover: hover) {
+  .winter-season-trigger:hover { background: var(--accent-soft); }
+}
 .winter-season-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .summer-season-range { cursor: default; }
-.small-button.summer-season-range:hover { border-color: var(--line); background: #fff; }
+@media (hover: hover) {
+  .small-button.summer-season-range:hover { border-color: var(--line); background: #fff; }
+}
 
 .season-switch {
   display: inline-flex;
@@ -463,10 +467,12 @@ textarea:focus {
   inset: -6px 0 -6px -8px;
 }
 
-.line-break-button:hover {
-  border-color: rgba(31, 122, 90, 0.4);
-  background: var(--accent-soft);
-  color: var(--accent-dark);
+@media (hover: hover) {
+  .line-break-button:hover {
+    border-color: rgba(31, 122, 90, 0.4);
+    background: var(--accent-soft);
+    color: var(--accent-dark);
+  }
 }
 
 #syncStatus:empty { margin: 0; }
@@ -501,9 +507,11 @@ textarea:focus-visible,
   line-height: 1;
 }
 
-.date-step-button:hover {
-  border-color: rgba(31, 122, 90, 0.38);
-  background: var(--surface-soft);
+@media (hover: hover) {
+  .date-step-button:hover {
+    border-color: rgba(31, 122, 90, 0.38);
+    background: var(--surface-soft);
+  }
 }
 
 .primary-button,
@@ -542,8 +550,10 @@ textarea:focus-visible,
   color: #fff;
 }
 
-.primary-button:hover {
-  background: var(--accent-dark);
+@media (hover: hover) {
+  .primary-button:hover {
+    background: var(--accent-dark);
+  }
 }
 
 .icon-button,
@@ -554,11 +564,13 @@ textarea:focus-visible,
   color: var(--ink);
 }
 
-.icon-button:hover,
-.ghost-button:hover,
-.small-button:hover {
-  border-color: rgba(31, 122, 90, 0.38);
-  background: var(--surface-soft);
+@media (hover: hover) {
+  .icon-button:hover,
+  .ghost-button:hover,
+  .small-button:hover {
+    border-color: rgba(31, 122, 90, 0.38);
+    background: var(--surface-soft);
+  }
 }
 
 .small-button.board-list-tool-button {
@@ -680,9 +692,11 @@ textarea:focus-visible,
   padding: 0;
 }
 
-.shortcut-guide-button:hover {
-  border-color: rgba(31, 122, 90, 0.52);
-  background: var(--accent-soft);
+@media (hover: hover) {
+  .shortcut-guide-button:hover {
+    border-color: rgba(31, 122, 90, 0.52);
+    background: var(--accent-soft);
+  }
 }
 
 .shortcut-guide-button .control-icon {
@@ -716,9 +730,11 @@ textarea:focus-visible,
   text-decoration: none;
 }
 
-.standard-block h2 a:hover {
-  color: var(--accent-dark);
-  text-decoration: underline;
+@media (hover: hover) {
+  .standard-block h2 a:hover {
+    color: var(--accent-dark);
+    text-decoration: underline;
+  }
 }
 
 .standard-block ul {
@@ -845,11 +861,17 @@ textarea:focus-visible,
   white-space: nowrap;
 }
 
-.board-result-tab:hover,
 .board-result-tab.active {
   border-color: rgba(31, 122, 90, 0.42);
   background: var(--accent-soft);
   color: var(--accent-dark);
+}
+@media (hover: hover) {
+  .board-result-tab:hover {
+    border-color: rgba(31, 122, 90, 0.42);
+    background: var(--accent-soft);
+    color: var(--accent-dark);
+  }
 }
 
 .board-result-tab.active {
@@ -943,11 +965,17 @@ textarea:focus-visible,
   color: rgba(31, 122, 90, 0.46);
 }
 
-.board-result-count-button:hover,
 .board-result-count-button:focus-visible {
   background: var(--accent-soft);
   outline: 3px solid var(--accent-dark);
   outline-offset: 2px;
+}
+@media (hover: hover) {
+  .board-result-count-button:hover {
+    background: var(--accent-soft);
+    outline: 3px solid var(--accent-dark);
+    outline-offset: 2px;
+  }
 }
 
 .board-result-empty {
@@ -1213,9 +1241,11 @@ textarea:focus-visible,
   cursor: pointer;
 }
 
-.weather-audit-record:hover {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+@media (hover: hover) {
+  .weather-audit-record:hover {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
 }
 
 .weather-audit-record span {
@@ -1281,11 +1311,6 @@ textarea:focus-visible,
   max-height: 180px;
   overflow: auto;
   padding-right: 2px;
-  transition: max-height 180ms ease;
-}
-
-.board-list-section.board-list-expanded .board-list {
-  max-height: min(62vh, 720px);
 }
 
 .board-list-item {
@@ -1327,10 +1352,15 @@ textarea:focus-visible,
   padding-bottom: 34px;
 }
 
-.board-list-item:hover,
 .board-list-item.active {
   border-color: rgba(31, 122, 90, 0.38);
   background: var(--accent-soft);
+}
+@media (hover: hover) {
+  .board-list-item:hover {
+    border-color: rgba(31, 122, 90, 0.38);
+    background: var(--accent-soft);
+  }
 }
 
 .board-list-item:focus-within {
@@ -1452,9 +1482,11 @@ textarea:focus-visible,
   z-index: 1;
 }
 
-.board-list-delete-button:hover {
-  border-color: rgba(180, 58, 51, 0.42);
-  background: #fbecea;
+@media (hover: hover) {
+  .board-list-delete-button:hover {
+    border-color: rgba(180, 58, 51, 0.42);
+    background: #fbecea;
+  }
 }
 
 .empty-list {
@@ -1514,9 +1546,11 @@ textarea:focus-visible,
   background: #eaf4ff;
 }
 
-.summary-item:hover {
-  border-color: rgba(31, 122, 90, 0.38);
-  background: var(--surface-soft);
+@media (hover: hover) {
+  .summary-item:hover {
+    border-color: rgba(31, 122, 90, 0.38);
+    background: var(--surface-soft);
+  }
 }
 
 .summary-item strong {
@@ -1638,9 +1672,11 @@ textarea:focus-visible,
   white-space: nowrap;
 }
 
-.rain-toggle:hover:not(:disabled) .weather-hold-icon {
-  border-color: var(--muted);
-  background: var(--surface-soft);
+@media (hover: hover) {
+  .rain-toggle:hover:not(:disabled) .weather-hold-icon {
+    border-color: var(--muted);
+    background: var(--surface-soft);
+  }
 }
 
 .rain-toggle[aria-pressed="true"] .weather-hold-icon {
@@ -1908,9 +1944,11 @@ body.admin-mode .photo-day-toggles .rain-toggle { flex: 1 0 auto; }
   outline-offset: -3px;
 }
 
-.file-control:hover:not(:disabled, :has(:disabled)) {
-  border-color: var(--muted);
-  background: var(--surface-soft);
+@media (hover: hover) {
+  .file-control:hover:not(:disabled, :has(:disabled)) {
+    border-color: var(--muted);
+    background: var(--surface-soft);
+  }
 }
 
 .uploaded-meta {
@@ -1974,8 +2012,6 @@ body.admin-mode .photo-day-toggles .rain-toggle { flex: 1 0 auto; }
   color: #fff;
   opacity: 0;
   pointer-events: none;
-  transform: translateY(8px);
-  transition: opacity 180ms ease, transform 180ms ease;
   z-index: 80;
 }
 
@@ -1985,7 +2021,6 @@ body.admin-mode .toast {
 
 .toast.show {
   opacity: 1;
-  transform: translateY(0);
 }
 
 .photo-viewer {
@@ -2168,10 +2203,12 @@ body.viewer-open {
   line-height: 1;
 }
 
-.standard-doc-tool:hover,
-.standard-doc-close:hover {
-  border-color: rgba(31, 122, 90, 0.38);
-  background: var(--surface-soft);
+@media (hover: hover) {
+  .standard-doc-tool:hover,
+  .standard-doc-close:hover {
+    border-color: rgba(31, 122, 90, 0.38);
+    background: var(--surface-soft);
+  }
 }
 
 .standard-doc-tool:disabled {
@@ -2412,10 +2449,6 @@ body.viewer-open {
     width: 34px;
     min-width: 34px;
     flex-basis: 34px;
-  }
-
-  .board-list-section.board-list-expanded .board-list {
-    max-height: 58vh;
   }
 
   .summary-list {
@@ -2711,8 +2744,10 @@ body:not(.admin-mode) .admin-only {
   cursor: pointer;
 }
 
-.add-slot-button:hover {
-  background: var(--accent-soft);
+@media (hover: hover) {
+  .add-slot-button:hover {
+    background: var(--accent-soft);
+  }
 }
 
 .add-slot-plus {
@@ -2949,7 +2984,9 @@ body:not(.admin-mode) .admin-only {
     border-color: var(--workspace-blue); background: var(--workspace-selected); color: var(--ink); font-weight: 800;
   }
   .winter-calendar button[aria-current="date"]:not(:focus-visible) { text-decoration: underline; text-underline-offset: 3px; }
-  .winter-calendar button:hover { border-color: var(--workspace-blue); }
+  @media (hover: hover) {
+    .winter-calendar button:hover { border-color: var(--workspace-blue); }
+  }
   .winter-season-dialog :is(button, select):focus-visible { outline: 2px solid var(--workspace-blue); outline-offset: -2px; }
   .winter-season-actions { display: flex; gap: 6px; justify-content: flex-end; margin-top: 10px; }
   .winter-season-actions .small-button { border-color: var(--workspace-border); border-radius: 8px; }
@@ -3190,8 +3227,10 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   .curing-workspace .topbar-actions .control-icon { display: block; }
   .curing-workspace #nativePrintButton .control-icon { width: 20px; height: 20px; }
   .curing-workspace #standardButton { min-width: 46px; }
-  .curing-workspace .topbar-actions .icon-button:not(:disabled):hover,
   .curing-workspace .topbar-actions .icon-button[aria-expanded="true"] { background: var(--workspace-selected); }
+  @media (hover: hover) {
+    .curing-workspace .topbar-actions .icon-button:not(:disabled):hover { background: var(--workspace-selected); }
+  }
 
   .workspace-list-actions #searchButton {
     width: 35px;
@@ -3203,8 +3242,10 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
     color: #253e55;
   }
   .workspace-list-actions #searchButton .control-icon { width: 19px; height: 19px; }
-  .workspace-list-actions #searchButton[aria-expanded="true"],
-  .workspace-list-actions #searchButton:hover { background: var(--workspace-selected); color: var(--ink); }
+  .workspace-list-actions #searchButton[aria-expanded="true"] { background: var(--workspace-selected); color: var(--ink); }
+  @media (hover: hover) {
+    .workspace-list-actions #searchButton:hover { background: var(--workspace-selected); color: var(--ink); }
+  }
 
   .workspace-list-actions #newBoardButton {
     min-height: 36px;
@@ -3216,7 +3257,9 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
     font-weight: 800;
     white-space: nowrap;
   }
-  .workspace-list-actions #newBoardButton:hover { border-color: var(--workspace-blue); }
+  @media (hover: hover) {
+    .workspace-list-actions #newBoardButton:hover { border-color: var(--workspace-blue); }
+  }
 
   .curing-workspace .topbar-meta {
     grid-area: 2 / 1 / 3 / -1;
@@ -3297,18 +3340,9 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
     overflow: hidden;
   }
   .workspace-filters { background: var(--surface); border-inline-end: 1px solid var(--workspace-border); padding-block: 5px; padding-inline: 4px 2px; min-width: 0; min-height: 0; }
-  /* The heading folds the folder column sideways (open by default); the list takes the freed width. */
-  .workspace-library { transition: grid-template-columns .18s ease; }
-  .workspace-filters { transition: visibility 0s; }
-  .board-list-section.folders-folded .workspace-library { grid-template-columns: 0px minmax(0, 1fr); }
-  .board-list-section.folders-folded .workspace-filters {
-    visibility: hidden;
-    overflow: hidden;
-    padding-inline: 0;
-    border-inline-end-width: 0;
-    transition: visibility 0s .18s;
-  }
-  .board-list-section.folders-instant :is(.workspace-library, .workspace-filters) { transition: none !important; }
+  /* The heading folds the folder column away (open by default); the list takes the freed width at once, no slide. */
+  .board-list-section.folders-folded .workspace-library { grid-template-columns: minmax(0, 1fr); }
+  .board-list-section.folders-folded .workspace-filters { display: none; }
   .workspace-years .workspace-folder {
     display: flex;
     align-items: center;
@@ -3329,7 +3363,9 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   .workspace-folder .control-icon { width: 15px; height: 15px; flex: 0 0 15px; }
   .workspace-folder[aria-expanded="true"] { color: var(--ink); background: #edf2f8; }
   .workspace-years .workspace-folder[aria-pressed="true"] { color: var(--ink); background: var(--workspace-selected); border-color: #cbdcf4; box-shadow: inset 3px 0 var(--workspace-blue); }
-  .workspace-years .workspace-folder:hover { color: var(--ink); background: var(--workspace-selected); }
+  @media (hover: hover) {
+    .workspace-years .workspace-folder:hover { color: var(--ink); background: var(--workspace-selected); }
+  }
   .workspace-years { display: grid; align-content: start; gap: 2px; height: 100%; overflow-y: auto; scrollbar-width: thin; }
   .workspace-folder-children { margin-inline-start: 10px; padding-inline-start: 4px; border-inline-start: 1px solid var(--workspace-border); }
 
@@ -3340,7 +3376,6 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
     max-height: none;
     padding: 0;
     scrollbar-gutter: stable;
-    transition: none;
   }
   .curing-workspace .board-list-item { min-height: 0; border: 0; border-bottom: 1px solid #e7ecf1; border-radius: 0; }
   .curing-workspace .board-list-item:last-child { border-bottom: 0; }
@@ -3369,7 +3404,10 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
     --season-icon-color: #c47a12;
   }
   .curing-workspace a.board-open-button { text-decoration: none; }
-  .curing-workspace .board-list-item:is(:hover, .active) { background: var(--workspace-selected); }
+  .curing-workspace .board-list-item.active { background: var(--workspace-selected); }
+  @media (hover: hover) {
+    .curing-workspace .board-list-item:hover { background: var(--workspace-selected); }
+  }
   .curing-workspace .board-list-item.active .board-open-button { border-inline-start-color: var(--workspace-blue); color: var(--ink); }
   .curing-workspace .board-list-item:focus-within { outline: 2px solid var(--workspace-blue); outline-offset: -2px; }
   .curing-workspace .board-date { display: flex; align-items: center; color: var(--muted); font-size: 12px; font-weight: 650; }
@@ -3403,7 +3441,7 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   }
   .board-curing-method.is-insulation { background: #fcede3; color: #a44818; }
   .board-curing-method.is-steam { background: #eeecfb; color: #5246b8; }
-  /* The faint triangle points the way the folder column will move; folded, the heading names a chosen folder. */
+  /* The faint triangle points the way the folder column will move. */
   .board-folder-toggle {
     display: inline-flex;
     align-items: center;
@@ -3417,10 +3455,17 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
     white-space: nowrap;
     cursor: pointer;
   }
-  .board-folder-toggle .fold-icon { flex: none; width: 12px; height: 12px; fill: #b5bfca; transition: transform .18s; }
+  .board-folder-toggle .fold-icon { flex: none; width: 12px; height: 12px; fill: #b5bfca; }
   .board-list-section.folders-folded .board-folder-toggle .fold-icon { transform: scaleX(-1); }
-  .board-folder-folded-name { display: none; margin-inline-start: 2px; color: var(--muted); font-size: .82em; font-weight: 700; }
-  .board-list-section.folders-folded .board-folder-folded-name:not(:empty) { display: inline; }
+  /* The chosen folder's name is read out with the heading but not drawn (사용자 지시 2026-12-08). */
+  .board-folder-folded-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
   .curing-workspace .empty-list { margin: 8px; min-height: 54px; border-style: solid; border-color: #e5eaf1; background: #f8fafc; padding: 10px; }
   .workspace-list-skeleton { padding-inline: 11px; }
   .workspace-list-skeleton i { display: block; height: 58px; border-bottom: 1px solid #e7ecf1; padding-top: 12px; }
@@ -3445,7 +3490,10 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
     width: 28px; min-height: 24px; padding: 0;
     border: 0; background: transparent; color: #8492a1;
   }
-  .board-date-heading #boardOverviewToggle:is(:hover, :focus-visible, [aria-expanded="true"]) { color: var(--muted); }
+  .board-date-heading #boardOverviewToggle:is(:focus-visible, [aria-expanded="true"]) { color: var(--muted); }
+  @media (hover: hover) {
+    .board-date-heading #boardOverviewToggle:hover { color: var(--muted); }
+  }
   #boardOverviewToggle .control-icon { width: 16px; height: 16px; }
   #boardOverviewToggle[aria-expanded="true"] .control-icon { transform: rotate(180deg); }
   .workspace-overview-content { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px 12px; margin-top: 10px; padding: 9px 10px; border-radius: 8px; background: var(--surface-soft); }
@@ -3582,7 +3630,9 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
   .day-workspace .day-section-actions .small-button { min-height: 32px; border-radius: var(--board-control-radius); font-size: 13px; }
   .day-workspace .curing-method-options span { min-height: 32px; padding-inline: 7px; }
   #add-photo-day { border-color: #cbdcf1; background: var(--workspace-selected); }
-  #add-photo-day:not(:disabled):hover { border-color: var(--workspace-blue); }
+  @media (hover: hover) {
+    #add-photo-day:not(:disabled):hover { border-color: var(--workspace-blue); }
+  }
   .day-workspace .summary-row { margin: 0 0 5px; }
   .day-workspace .summary-list {
     display: grid;
@@ -3617,9 +3667,12 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
     opacity: 0;
     pointer-events: none;
   }
-  .day-thumbnail-slot:is(:hover, :focus-within) .day-thumbnail-remove {
+  .day-thumbnail-slot:focus-within .day-thumbnail-remove {
     opacity: 1;
     pointer-events: auto;
+  }
+  @media (hover: hover) {
+    .day-thumbnail-slot:hover .day-thumbnail-remove { opacity: 1; pointer-events: auto; }
   }
   @media (hover: none) {
     .day-thumbnail-slot:has(.day-thumbnail[aria-pressed="true"]) .day-thumbnail-remove { opacity: 1; pointer-events: auto; }
@@ -3639,7 +3692,9 @@ html[data-season="hanjung"] .record-item img { max-width: 100%; max-height: 230p
     background: var(--surface);
     overflow: hidden;
   }
-  .day-workspace .day-thumbnail:hover { border-color: #759ac7; }
+  @media (hover: hover) {
+    .day-workspace .day-thumbnail:hover { border-color: #759ac7; }
+  }
   .day-workspace .day-thumbnail[aria-pressed="true"] { border-color: var(--workspace-blue); box-shadow: 0 0 0 1px var(--workspace-blue); background: var(--workspace-selected); color: var(--ink); }
   .day-workspace .day-thumbnail:focus-visible { outline: 2px solid #1b395f; outline-offset: -3px; }
   .day-thumbnail-media { display: grid; place-items: center; width: 100%; aspect-ratio: 4 / 3; max-height: 89px; background: #e7edf2; overflow: hidden; }
@@ -3958,21 +4013,11 @@ dialog:not([open]) { display: none; }
     inset-inline: min(0px, calc((100% - 46px) / 2));
   }
 
-  /* The column follows its own width, so folding slides it shut where the browser can animate "max-content". */
-  .workspace-library,
-  .board-list-section.folders-folded .workspace-library {
-    grid-template-columns: auto minmax(0, 1fr);
-    height: calc(6 * 53px + 2px);
-  }
-  .workspace-filters {
-    width: max-content;
-    max-width: 42vw;
-    padding-inline: 3px 5px;
-    overflow-x: hidden;
-    interpolate-size: allow-keywords;
-    transition: width .18s ease, padding .18s ease, visibility 0s;
-  }
-  .board-list-section.folders-folded .workspace-filters { width: 0; transition: width .18s ease, padding .18s ease, visibility 0s .18s; }
+  /* The column is as wide as its longest folder name. */
+  .workspace-library { grid-template-columns: auto minmax(0, 1fr); height: calc(6 * 53px + 2px); }
+  .workspace-filters { width: max-content; max-width: 42vw; padding-inline: 3px 5px; overflow-x: hidden; }
+  /* Until the folders are drawn the column keeps about their width, so the list does not narrow after loading. */
+  .workspace-filters:has(> .workspace-years:empty) { width: 86px; }
   .workspace-years .workspace-folder { padding-inline: 5px 8px; }
 
   @supports (contain-intrinsic-block-size: auto 53px) {
