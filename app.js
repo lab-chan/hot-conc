@@ -13974,9 +13974,10 @@ if (document.documentElement.dataset.season === "hanjung") {
       const onHold = isWinterCuringAllOnHold(board);
       group.classList.toggle("is-locked", locked);
       group.classList.toggle("is-on-hold", onHold);
+      // While every day waits no method shows; once a day is cured again the saved method (if any) shows again.
       for (const input of group.querySelectorAll('input[name="curingMethod"]')) {
         input.disabled = !board || locked || onHold;
-        if (onHold && input.checked) input.checked = false;
+        input.checked = !onHold && board?.curingMethod === input.value;
       }
     }
 
