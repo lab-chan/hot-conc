@@ -25,6 +25,7 @@
     --shadow: 0 1px 4px rgb(32 37 42 / 5%);
     --workspace-blue: #23599c;
     --workspace-selected: #e8f0fc;
+    --workspace-row-selected: #f1f6fd;
     --workspace-border: #d7e0e9;
   }
 }
@@ -2930,9 +2931,10 @@ body:not(.admin-mode) .admin-only {
     --season-icon-color: #c47a12;
   }
   .curing-workspace a.board-open-button { text-decoration: none; }
-  .curing-workspace .board-list-item.active { background: var(--workspace-selected); }
+  /* The chosen (or pointed-at) row takes a lighter tint than other selected controls, so the tags on it stay distinct. */
+  .curing-workspace .board-list-item.active { background: var(--workspace-row-selected); }
   @media (hover: hover) {
-    .curing-workspace .board-list-item:hover { background: var(--workspace-selected); }
+    .curing-workspace .board-list-item:hover { background: var(--workspace-row-selected); }
   }
   .curing-workspace .board-list-item.active .board-open-button { border-inline-start-color: var(--workspace-blue); color: var(--ink); }
   /* The ring marks keyboard focus only: a tap or a click leaves no border on the row. */
