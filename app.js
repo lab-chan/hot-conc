@@ -15619,27 +15619,41 @@ if (document.documentElement.dataset.season === "hanjung") {
     const forecastResultCache = new Map();
     const FORECAST_RESULT_FRESH_MS = 60_000;
 
+    function forecastWithLegacyFallback(board, forecast) {
+      if (hasOriginalForecastPair(forecast) || forecast.images[0]?.section === "three-hour" || forecast.reviewData) return forecast;
+      try {
+        const images = forecastImagesForOutput(board);
+        if (images.length > forecast.images.length) return { ...forecast, images };
+      } catch (error) {
+        return { ...forecast, error: forecast.error || error.message };
+      }
+      return forecast;
+    }
+
+    function forecastAssessmentForOutput(board, forecast) {
+      return forecast.chartAssessment || (hasOriginalForecastPair(forecast)
+        ? fieldAssessmentForImages(board.pourDate, forecast.images, forecast.temperatureForecast) : null);
+    }
+
+    // The verdict the evidence page would print: "applies" (적용), "review" (제외), or "" without a page or verdict.
+    function forecastVerdict(board, forecast) {
+      if (!hasOriginalForecastPair(forecast) && forecast.images[0]?.section !== "three-hour") return "";
+      return forecastAssessmentForOutput(board, forecast)?.status || "";
+    }
+
     // revalidate: always compare the database inventory before reusing a resolved result (PDF/print).
     // onInventory: called with the inventory rows of a new database lookup, before any record body arrives.
+    // The board's own area is read first. When its evidence would print 적용 or no verdict, the other collected areas
+    // are read in order and the first whose evidence prints 제외 is used; the page names that area (사용자 결정
+    // 2026-12-09 '자동 선택'). A failed or unverified read of the own area is returned as it is, so the choice never
+    // depends on the connection.
     function forecastForOutput(board, options = {}) {
-      const { refreshSupplement = false, revalidate = false, onInventory = null } = options;
-      const withLegacyFallback = (forecast) => {
-        if (hasOriginalForecastPair(forecast) || forecast.images[0]?.section === "three-hour" || forecast.reviewData) return forecast;
-        try {
-          const images = forecastImagesForOutput(board);
-          if (images.length > forecast.images.length) return { ...forecast, images };
-        } catch (error) {
-          return { ...forecast, error: forecast.error || error.message };
-        }
-        return forecast;
-      };
       const { pourDate } = board;
       if (!automaticForecastEvidence || (forecastEvidenceFrom && pourDate < forecastEvidenceFrom)) {
-        return withLegacyFallback({ images: [] });
+        return forecastWithLegacyFallback(board, { images: [] });
       }
-      const today = weather.dateKey();
-      if (pourDate > weather.addDate(today, 1)) {
-        return withLegacyFallback({ images: [], error: "타설 전날부터 기상청 예보 증빙을 출력할 수 있습니다." });
+      if (pourDate > weather.addDate(weather.dateKey(), 1)) {
+        return forecastWithLegacyFallback(board, { images: [], error: "타설 전날부터 기상청 예보 증빙을 출력할 수 있습니다." });
       }
       const area = localWeatherCaptureArea(board);
       if (!area) {
@@ -15647,10 +15661,28 @@ if (document.documentElement.dataset.season === "hanjung") {
         const error = stored ? "저장된 예보 지역이 수집 대상에 없습니다. 예보 지역을 다시 선택해 주세요."
           : weatherCaptureAreas.length > 1 ? "예보 지역을 선택해 주세요."
             : "현장 설정의 지역을 기상청 증빙 수집 지역과 동일하게 입력해 주세요.";
-        return withLegacyFallback({ images: [], error });
+        return forecastWithLegacyFallback(board, { images: [], error });
       }
+      const own = forecastForArea(board, area, options);
+      const others = weatherCaptureAreas.filter(value => value !== area);
+      if (!others.length) return own;
+      return own.then(async forecast => {
+        if (forecast.state === "unavailable" || forecast.state === "invalid" ||
+            forecastVerdict(board, forecast) === "review") return forecast;
+        for (const other of others) {
+          const candidate = await forecastForArea(board, other, options).catch(() => null);
+          if (candidate && forecastVerdict(board, candidate) === "review") return candidate;
+        }
+        return forecast;
+      });
+    }
+
+    function forecastForArea(board, area, options) {
+      const { refreshSupplement = false, revalidate = false, onInventory = null } = options;
+      const withLegacyFallback = forecast => forecastWithLegacyFallback(board, forecast);
+      const { pourDate } = board;
       // 전날에는 진행 중인 조회만 공유합니다. 다음 출력에서 새 보관본을 다시 확인합니다.
-      const isAdvanceLookup = pourDate > today;
+      const isAdvanceLookup = pourDate > weather.dateKey();
       const key = JSON.stringify([area, pourDate, isAdvanceLookup]);
       const settled = forecastResultCache.get(key);
       if (settled && !(refreshSupplement && localForecastEvidence && !completeHourlyForecast(settled.result.windowForecast))) {
@@ -15671,7 +15703,7 @@ if (document.documentElement.dataset.season === "hanjung") {
           return null;
         }).finally(() => { settled.check = null; });
         return settled.check.then(checked => checked?.result ? withLegacyFallback(checked.result)
-          : forecastForOutput(board, { ...options, inventoryRows: checked?.rows }));
+          : forecastForArea(board, area, { ...options, inventoryRows: checked?.rows }));
       }
       let entry = forecastEvidenceCache.get(key);
       const created = !entry;
@@ -15733,8 +15765,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (missingSharedPhoto >= 0) throw new Error(`${missingSharedPhoto + 1}일차 ${PHOTO_UNAVAILABLE_TEXT}`);
       const originalForecast = hasOriginalForecastPair(forecast);
       const standalone = forecast.images[0]?.section === "three-hour";
-      const forecastAssessment = forecast.chartAssessment || (originalForecast
-        ? fieldAssessmentForImages(board.pourDate, forecast.images, forecast.temperatureForecast) : null);
+      const forecastAssessment = forecastAssessmentForOutput(board, forecast);
       const pourPart = board.part?.trim() || "";
       return {
         projectName: board.site?.name, pourPart, pourDate: board.pourDate,
@@ -15811,9 +15842,10 @@ if (document.documentElement.dataset.season === "hanjung") {
       line.hidden = !text;
     }
 
-    function forecastStatusLabels(board) {
+    // A shown result names its own area, which can be another collected area than the board's (자동 선택).
+    function forecastStatusLabels(board, forecast = null) {
       const shortDate = date => date.slice(5).replace("-", ".");
-      const area = localWeatherCaptureArea(board);
+      const area = forecast?.images.find(image => image.area)?.area || localWeatherCaptureArea(board);
       return { D: shortDate(board.pourDate), S: shortDate(weather.addDate(board.pourDate, -1)), A: area.split(" ").pop() };
     }
 
@@ -15831,7 +15863,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (!automaticForecastEvidence || (forecastEvidenceFrom && board.pourDate < forecastEvidenceFrom)) return "";
       // Two or more days ahead the evidence cannot exist yet; tomorrow's stored records are still checked below.
       if (board.pourDate > weather.addDate(weather.dateKey(), 1)) return "";
-      const { A, S } = forecastStatusLabels(board);
+      const { A, S } = forecastStatusLabels(board, forecast);
       if (hasOriginalForecastPair(forecast) || forecast.images[0]?.section === "three-hour") {
         if (!forecast.selectionNote) return "";
         const issued = Date.parse(forecast.images.find(image => image.issuedAt)?.issuedAt);
