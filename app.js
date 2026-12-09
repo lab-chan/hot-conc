@@ -17115,6 +17115,7 @@ if (document.documentElement.dataset.season === "hanjung") {
           cloudCatalogError = false;
           lastCloudCatalogStarted = started;
           lastCloudCatalogRead = Date.now();
+          await markServerMissingCopies();
           return;
         }
         noteCloudActivity(false);
@@ -17154,11 +17155,11 @@ if (document.documentElement.dataset.season === "hanjung") {
       cloudCatalogError = false;
       lastCloudCatalogStarted = started;
       lastCloudCatalogRead = Date.now();
+      await markServerMissingCopies();
     }
 
     // The server removes a board 7 days after the delete mark (hanjung_room_private.purge_hidden_boards).
     // A synced copy on this device takes the mark now, so it does not come back once the server row is gone.
-    // Only the server's mark counts: a board merely missing from the list (another project, an older restore) is kept.
     // A copy with unsaved edits keeps them; its upload then meets the conflict path and is saved as a recovered copy.
     function markServerDeletedCopies() {
       const scope = accountScope();
@@ -17170,6 +17171,44 @@ if (document.documentElement.dataset.season === "hanjung") {
             [...state.busy].some(task => task.startsWith("photo:" + id + ":"))) continue;
         local.deletedAt = summary.deletedAt;
         updateBoard(local).catch(error => report(error.message, true));
+      }
+    }
+
+    // The purge keeps nothing of the board (user decision 2026-12-10: no marker is left on the server).
+    // A device that did not open the app during those 7 days still holds a synced copy. When the full list lacks it
+    // and the server returns no row for it, the copy is taken as deleted as well: the list drops it, its data stays in
+    // this browser. Server rows lost by accident would drop the copies the same way (accepted with that decision).
+    const missingCopyChecks = new Map();
+
+    function copyMayLeave(board, scope) {
+      const id = board.id;
+      return Boolean(scope && accessible(board) && !board.deletedAt && !board.recoveredFrom &&
+        board.cloudLink?.author === scope && Number(board.cloudLink.remoteRevision) > 0 &&
+        !sharedWinterCatalog.has(id) && !state.writes.get(id) && !state.failed.has(id) && !pendingCloudBoards.has(id) &&
+        cloudImportCommit !== id && ![...state.busy].some(task => task.startsWith("photo:" + id + ":")) &&
+        // An upload waiting to run goes first. One that stopped because the shared board was gone does not hold the copy.
+        (!board.cloudPending || haltedCloudWrites.get(id) === board.cloudPending.id));
+    }
+
+    async function markServerMissingCopies() {
+      const scope = accountScope();
+      const now = Date.now();
+      for (const board of [...state.boards.values()]) {
+        if (!copyMayLeave(board, scope) || now - (missingCopyChecks.get(board.id) || 0) < 60_000) continue;
+        missingCopyChecks.set(board.id, now);
+        let row;
+        try {
+          [row] = await winterRoomRpc(cloud, "get", { p_id: safeSegment(board.id) });
+        } catch {
+          return; // The next list read asks again.
+        }
+        const local = state.boards.get(board.id);
+        if (row || scope !== accountScope() || !local || !copyMayLeave(local, scope)) continue;
+        local.deletedAt = new Date().toISOString();
+        delete local.cloudPending;
+        if (state.active === local.id) setActive(null);
+        await updateBoard(local).catch(error => report(error.message, true));
+        scheduleWinterList();
       }
     }
 
