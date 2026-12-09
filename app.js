@@ -12138,9 +12138,11 @@ if (document.documentElement.dataset.season === "hanjung") {
       const scale = PRINT_MM_SCALE_EXPORT;
       const left = forecastFrameLeft;
       const width = forecastFrameWidth;
-      const { x, y, width: cropWidth, height: cropHeight } = crop ||
-        { x: 0, y: 0, width: image.naturalWidth, height: image.naturalHeight };
-      if (x + cropWidth > image.naturalWidth || y + cropHeight > image.naturalHeight) {
+      // A narrowed 7-day screen arrives as a canvas, which has no natural size.
+      const sourceWidth = image.naturalWidth || image.width;
+      const sourceHeight = image.naturalHeight || image.height;
+      const { x, y, width: cropWidth, height: cropHeight } = crop || { x: 0, y: 0, width: sourceWidth, height: sourceHeight };
+      if (x + cropWidth > sourceWidth || y + cropHeight > sourceHeight) {
         throw new Error("예보 원본의 표시 범위를 확인할 수 없습니다.");
       }
       const ratio = Math.min(width / cropWidth, height / cropHeight);
@@ -12179,6 +12181,109 @@ if (document.documentElement.dataset.season === "hanjung") {
       return whole;
     }
 
+    // 7-day screens captured wide (before the 2026-12-08 width pin) print far smaller than the 2026-12-02 page.
+    // They are narrowed to the frame by removing blank spacing only (사용자 지시 2026-12-09): inside each of the seven
+    // day columns, pixel columns equal to their left neighbour are dropped, the same number in every day, band by band
+    // (bands are split at rows with nothing drawn inside any day). Every drawn pixel is kept, and the whole original
+    // PNG is still attached to the PDF. Pixels are 32-bit RGBA words; null means nothing can be removed.
+    function narrowForecastWeeklyPixels(pixels, width, height, targetWidth) {
+      const margin = 8;
+      const edges = Array.from({ length: 8 }, (_, day) => Math.round(day * width / 7));
+      const inner = edges.slice(0, 7).map((left, day) => [left + margin, edges[day + 1] - margin]);
+      const same = (row, column) => pixels[row * width + column] === pixels[row * width + column - 1];
+      const plain = Array.from({ length: height }, (_, row) => inner.every(([left, right]) => {
+        for (let column = left + 1; column < right; column++) if (!same(row, column)) return false;
+        return true;
+      }));
+      const bands = [];
+      for (let row = 0; row < height;) {
+        if (plain[row]) { row++; continue; }
+        const top = row;
+        while (row < height && !plain[row]) row++;
+        bands.push([top, row]);
+      }
+      const blanks = bands.map(([top, bottom]) => inner.map(([left, right]) => {
+        const columns = [];
+        for (let column = left; column < right; column++) {
+          let blank = true;
+          for (let row = top; row < bottom && blank; row++) blank = same(row, column);
+          if (blank) columns.push(column);
+        }
+        return columns;
+      }));
+      const need = width - targetWidth;
+      const cap = Math.min(...blanks.flat().map(columns => columns.length));
+      const counts = inner.map((_, day) => Math.min(Math.floor(need / 7) + (day < need % 7 ? 1 : 0), cap));
+      const removed = counts.reduce((sum, count) => sum + count, 0);
+      if (removed <= 0) return null;
+      // Each blank run gives up columns in proportion to its length, so the spacing shrinks evenly.
+      const removeShare = (columns, count, keep) => {
+        if (!count) return;
+        const runs = [];
+        for (const column of columns) {
+          const run = runs.at(-1);
+          if (run && column === run.at(-1) + 1) run.push(column);
+          else runs.push([column]);
+        }
+        const exact = runs.map(run => run.length * count / columns.length);
+        const take = exact.map(value => Math.floor(value));
+        let rest = count - take.reduce((sum, value) => sum + value, 0);
+        const order = runs.map((_, index) => index).sort((a, b) => (exact[b] - take[b]) - (exact[a] - take[a]));
+        for (const index of order) {
+          if (rest <= 0) break;
+          take[index]++;
+          rest--;
+        }
+        runs.forEach((run, index) => { for (let at = run.length - take[index]; at < run.length; at++) keep[run[at]] = 0; });
+      };
+      const outWidth = width - removed;
+      const output = new Uint32Array(outWidth * height);
+      const copyRows = (top, bottom, keep) => {
+        const kept = [];
+        for (let column = 0; column < width; column++) if (keep[column]) kept.push(column);
+        for (let row = top; row < bottom; row++) {
+          const from = row * width;
+          const to = row * outWidth;
+          kept.forEach((column, index) => { output[to + index] = pixels[from + column]; });
+        }
+      };
+      // Rows with nothing drawn inside the days are the same colour there, so any interior columns may go.
+      const plainKeep = new Uint8Array(width).fill(1);
+      inner.forEach(([left], day) => plainKeep.fill(0, left + 1, left + 1 + counts[day]));
+      for (let row = 0; row < height; row++) if (plain[row]) copyRows(row, row + 1, plainKeep);
+      bands.forEach(([top, bottom], band) => {
+        const keep = new Uint8Array(width).fill(1);
+        inner.forEach((_, day) => removeShare(blanks[band][day], counts[day], keep));
+        copyRows(top, bottom, keep);
+      });
+      return { pixels: output, width: outWidth };
+    }
+
+    function forecastWeeklyNarrowed(image, crop) {
+      const { x, y, width, height } = crop || { x: 0, y: 0, width: image.naturalWidth, height: image.naturalHeight };
+      const targetWidth = Math.round(height * forecastFrameWidth / weeklyFrameHeight);
+      // Screens at the pinned width (1032 px, about 50.8 mm tall) are left exactly as captured.
+      if (!(width > targetWidth * 1.05)) return null;
+      try {
+        const source = document.createElement("canvas");
+        source.width = width;
+        source.height = height;
+        const sourceContext = source.getContext("2d", { willReadFrequently: true });
+        sourceContext.drawImage(image, x, y, width, height, 0, 0, width, height);
+        const pixels = new Uint32Array(sourceContext.getImageData(0, 0, width, height).data.buffer);
+        const narrowed = narrowForecastWeeklyPixels(pixels, width, height, targetWidth);
+        if (!narrowed) return null;
+        const canvas = document.createElement("canvas");
+        canvas.width = narrowed.width;
+        canvas.height = height;
+        canvas.getContext("2d").putImageData(
+          new ImageData(new Uint8ClampedArray(narrowed.pixels.buffer), narrowed.width, height), 0, 0);
+        return { image: canvas, crop: { x: 0, y: 0, width: narrowed.width, height } };
+      } catch {
+        return null; // Keep the verified screen as captured when its pixels cannot be read.
+      }
+    }
+
     function forecastSourceLine({ issuedAt, recordedAt, timeKind }, label) {
       const { labelTime, localTime } = global.HanjungWeather;
       const issued = issuedAt ? labelTime(issuedAt) : "";
@@ -12203,7 +12308,9 @@ if (document.documentElement.dataset.season === "hanjung") {
         // The 7-day table follows the 20 mm gap under the verdict; the hourly table ends at the 20 mm bottom margin.
         if (weekly) {
           drawForecastCaption(ctx, "7일 예보", weeklyTitleTop);
-          drawForecastFrame(ctx, weekly, weeklyFrameTop, weeklyFrameHeight, day.crop, false, true);
+          const narrowed = forecastWeeklyNarrowed(weekly, day.crop);
+          drawForecastFrame(ctx, narrowed?.image ?? weekly, weeklyFrameTop, weeklyFrameHeight,
+            narrowed?.crop ?? day.crop, false, true);
         }
         const crop = range.crop || forecastHourlyTableCrop(image);
         const room = forecastContentBottom - (weekly ? hourlyTitleTop : weeklyTitleTop) - 7;
@@ -15722,7 +15829,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (!automaticForecastEvidence || (forecastEvidenceFrom && board.pourDate < forecastEvidenceFrom)) return "";
       // Two or more days ahead the evidence cannot exist yet; tomorrow's stored records are still checked below.
       if (board.pourDate > weather.addDate(weather.dateKey(), 1)) return "";
-      const { A, D, S } = forecastStatusLabels(board);
+      const { A, S } = forecastStatusLabels(board);
       if (hasOriginalForecastPair(forecast) || forecast.images[0]?.section === "three-hour") {
         if (!forecast.selectionNote) return "";
         const issued = Date.parse(forecast.images.find(image => image.issuedAt)?.issuedAt);
@@ -15731,9 +15838,8 @@ if (document.documentElement.dataset.season === "hanjung") {
       }
       if (forecast.images.length) return forecast.error || "";
       if (forecast.state === "unavailable") return "기상증빙을 불러오지 못했습니다 · 연결을 확인한 뒤 다시 열어 주세요.";
-      if (forecast.state === "missing") {
-        return board.pourDate > weather.dateKey() ? "" : `기상증빙 없음 · ${A} ${D} 타설분 기상청 화면이 수집되지 않았습니다.`;
-      }
+      // A date without a collected screen shows no notice; the evidence page is simply absent (사용자 지시 2026-12-09).
+      if (forecast.state === "missing") return "";
       return forecast.error || "";
     }
 
