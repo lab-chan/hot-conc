@@ -13999,8 +13999,9 @@ if (document.documentElement.dataset.season === "hanjung") {
       field(byId("board-form"), "part").focus();
     }
 
-    // Admin delete hides the board. Its id, photos and history stay on the server, so it can be shown again,
-    // and the weekly backup still finds every board in the list RPC.
+    // Admin delete marks the board deleted on the server, and every device drops it from its list.
+    // The server removes the board, its history and photos 7 days later (hanjung_room_private.purge_hidden_boards),
+    // after the weekly backup has had a chance to keep one copy.
     async function hideWinterBoard(id) {
       if (!state.daySlotAdmin || !canManageWinterDaySlots()) return report("관리자 모드에서만 사진대지를 삭제할 수 있습니다.", true);
       const saved = state.boards.get(id);
@@ -14013,8 +14014,8 @@ if (document.documentElement.dataset.season === "hanjung") {
       }
       const confirmed = await confirmDangerousAction({
         title: "사진대지 삭제",
-        message: `${formatListDate(board.pourDate)} ${getPourPartInlineText(board.part, "작성 중인 대지")} 사진대지를 목록에서 지웁니다. ` +
-          "사진과 기록은 서버에 남아 필요하면 되살릴 수 있습니다.",
+        message: `${formatListDate(board.pourDate)} ${getPourPartInlineText(board.part, "작성 중인 대지")} 사진대지를 삭제합니다. ` +
+          "모든 기기의 목록에서 바로 빠지고, 사진과 기록은 7일 뒤 서버에서 완전히 지워집니다.",
         confirmLabel: "삭제",
       });
       if (!confirmed || !state.daySlotAdmin) return;
@@ -14029,6 +14030,7 @@ if (document.documentElement.dataset.season === "hanjung") {
             ...(summary || { id, summaryOnly: true, pourDate: board.pourDate, part: board.part, photos: [] }),
             remoteRevision: Number(updated?.revision) || remoteRevision + 1, deletedAt: new Date().toISOString(),
           });
+          markServerDeletedCopies();
         } catch (error) {
           report(error.status === 409 ? "다른 기기에서 이 대지가 바뀌었습니다. 목록을 다시 확인한 뒤 삭제하세요." : error.message, true);
           requestCloudRefresh();
@@ -17075,6 +17077,7 @@ if (document.documentElement.dataset.season === "hanjung") {
           if (rows.some(row => sharedWinterCatalog.get(row.id)?.remoteRevision !== row.revision)) changed = true;
         });
         if (!changed && count === sharedWinterCatalog.size) {
+          markServerDeletedCopies();
           if (cloudCatalogError) scheduleWinterList();
           settleWorkspaceHandoffSeason("hanjung", true);
           cloudCatalogError = false;
@@ -17106,6 +17109,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (state.active && sharedWinterCatalog.get(state.active)?.deletedAt && !hasUnsavedWinterEdits(state.boards.get(state.active))) {
         setActive(null);
       }
+      markServerDeletedCopies();
       for (const id of sharedWinterCatalog.keys()) {
         if (!seen.has(id)) {
           sharedWinterCatalog.delete(id);
@@ -17118,6 +17122,23 @@ if (document.documentElement.dataset.season === "hanjung") {
       cloudCatalogError = false;
       lastCloudCatalogStarted = started;
       lastCloudCatalogRead = Date.now();
+    }
+
+    // The server removes a board 7 days after the delete mark (hanjung_room_private.purge_hidden_boards).
+    // A synced copy on this device takes the mark now, so it does not come back once the server row is gone.
+    // Only the server's mark counts: a board merely missing from the list (another project, an older restore) is kept.
+    // A copy with unsaved edits keeps them; its upload then meets the conflict path and is saved as a recovered copy.
+    function markServerDeletedCopies() {
+      const scope = accountScope();
+      for (const [id, summary] of sharedWinterCatalog) {
+        if (!summary.deletedAt) continue;
+        const local = state.boards.get(id);
+        if (!local || local.deletedAt || !accessible(local) || local.recoveredFrom || local.cloudLink?.author !== scope ||
+            hasUnsavedWinterEdits(local) || cloudImportCommit === id ||
+            [...state.busy].some(task => task.startsWith("photo:" + id + ":"))) continue;
+        local.deletedAt = summary.deletedAt;
+        updateBoard(local).catch(error => report(error.message, true));
+      }
     }
 
     async function readChangedCloudBoards() {
