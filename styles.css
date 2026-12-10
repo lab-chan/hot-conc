@@ -3275,11 +3275,9 @@ body:not(.admin-mode) .admin-only {
     width: min(100%, 150cqh);
     height: auto;
     aspect-ratio: 3 / 2;
-    object-fit: contain;
-    background: center / 100% 100% no-repeat;
+    /* Same cut as the print: the middle of the photo fills the 3:2 box (사용자 결정 2026-12-11). */
+    object-fit: cover;
   }
-  /* Same box as the print: a landscape photo near 3:2 is stretched, others sit whole over their blurred copy (app.js). */
-  .day-workspace .photo-preview-button img[data-photo-fit="fill"] { object-fit: fill; }
   .day-workspace .day-card-body { padding: 7px; }
 
   .curing-workspace .preview-section { padding: 0; }

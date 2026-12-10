@@ -9935,136 +9935,19 @@ function drawPrintPhoto(
   ctx.restore();
 }
 
-// A photo fills its 120×80 box without being cut (사용자 결정 2026-12-10 '늘리기+흐린 배경'). A photo close to the box
-// shape (an ordinary landscape shot, width 1.2~1.875 times the height) is stretched to the box; any other shape, such
-// as a portrait or square photo, is fitted whole over a blurred copy of itself that fills the rest of the box.
-// The photo card on screen follows the same rule (applyPreviewPhotoFit).
-function photoFitMode(sourceWidth, sourceHeight, boxRatio) {
-  const cropWidth = Math.min(sourceWidth, sourceHeight * boxRatio);
-  const cropHeight = Math.min(sourceHeight, sourceWidth / boxRatio);
-  return cropWidth * cropHeight >= sourceWidth * sourceHeight * 0.8 ? "fill" : "fit";
-}
-
-// The blurred copy is the middle of the photo in the box shape, made tiny (72 pixels wide) and averaged there; the
-// caller stretches it to the box, so no browser filter support is needed. null when the pixels cannot be read, and
-// then the box stays plain behind the photo (never a sharp copy).
-function blurredPhotoBackdrop(image, boxRatio) {
-  try {
-    const sourceWidth = image.naturalWidth || image.width;
-    const sourceHeight = image.naturalHeight || image.height;
-    let sw = Math.min(sourceWidth, sourceHeight * boxRatio);
-    let sh = Math.min(sourceHeight, sourceWidth / boxRatio);
-    let sx = (sourceWidth - sw) / 2;
-    let sy = (sourceHeight - sh) / 2;
-    let source = image;
-    const width = 72;
-    const height = Math.max(1, Math.round(width / boxRatio));
-    // Halving step by step averages the whole photo instead of sampling a few of its pixels.
-    while (sw / 2 >= width * 2) {
-      const step = document.createElement("canvas");
-      step.width = Math.round(sw / 2);
-      step.height = Math.max(1, Math.round(sh / 2));
-      const stepContext = step.getContext("2d");
-      stepContext.imageSmoothingQuality = "high";
-      stepContext.drawImage(source, sx, sy, sw, sh, 0, 0, step.width, step.height);
-      source = step;
-      sx = 0;
-      sy = 0;
-      sw = step.width;
-      sh = step.height;
-    }
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const context = canvas.getContext("2d", { willReadFrequently: true });
-    context.imageSmoothingQuality = "high";
-    context.drawImage(source, sx, sy, sw, sh, 0, 0, width, height);
-    const pixels = context.getImageData(0, 0, width, height);
-    blurPhotoPixels(pixels.data, width, height, 2, 3);
-    context.putImageData(pixels, 0, 0);
-    return canvas;
-  } catch {
-    return null;
-  }
-}
-
-// Box blur on RGBA bytes, rows then columns, repeated; the border pixel stands in beyond the edges.
-function blurPhotoPixels(data, width, height, radius, passes) {
-  const line = new Float32Array(Math.max(width, height) * 4);
-  const blurLine = (count, offset, stride) => {
-    for (let index = 0; index < count; index++) {
-      for (let channel = 0; channel < 4; channel++) line[index * 4 + channel] = data[offset + index * stride + channel];
-    }
-    for (let index = 0; index < count; index++) {
-      for (let channel = 0; channel < 4; channel++) {
-        let sum = 0;
-        for (let step = -radius; step <= radius; step++) {
-          sum += line[Math.min(count - 1, Math.max(0, index + step)) * 4 + channel];
-        }
-        data[offset + index * stride + channel] = sum / (radius * 2 + 1);
-      }
-    }
-  };
-  for (let pass = 0; pass < passes; pass++) {
-    for (let row = 0; row < height; row++) blurLine(width, row * width * 4, 4);
-    for (let column = 0; column < width; column++) blurLine(height, column * 4, width * 4);
-  }
-}
-
+// A photo fills its 120×80 box cut at the middle to the box shape, so a portrait photo loses its top and bottom
+// (사용자 결정 2026-12-11 “흐리는거 하지말고 자르는걸로 하자, 자른 다음 사이즈 맞춰서 … 스케일 조정이든 하는걸로”:
+// the way before 2026-12-08, no stretching and no blurred fill). The photo card on screen shows the same cut
+// (styles.css: object-fit: cover in the 3:2 box).
 function drawCuringPrintPhoto(ctx, image, x, y, width, height) {
   const sourceWidth = image.naturalWidth;
   const sourceHeight = image.naturalHeight;
   if (!(sourceWidth > 0 && sourceHeight > 0)) throw new Error("출력 사진 크기를 확인하지 못했습니다.");
-  if (photoFitMode(sourceWidth, sourceHeight, width / height) === "fill") {
-    ctx.drawImage(image, x, y, width, height);
-    return;
-  }
-  const backdrop = blurredPhotoBackdrop(image, width / height);
-  if (backdrop) {
-    ctx.save();
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(backdrop, x, y, width, height);
-    ctx.restore();
-  }
-  drawContainedPrintImage(ctx, image, x, y, width, height);
-}
-
-// On screen the card shows the photo in the same 3:2 box as the print: stretched, or whole over its blurred copy.
-// The mark and the copy follow the image's current source; a failed image keeps neither.
-function applyPreviewPhotoFit(image) {
-  const width = image.naturalWidth;
-  const height = image.naturalHeight;
-  const mode = width > 0 && height > 0 ? photoFitMode(width, height, PRINT_PHOTO_WIDTH_MM / PRINT_PHOTO_HEIGHT_MM) : "";
-  let backdrop = "";
-  if (mode === "fit") {
-    try {
-      const canvas = blurredPhotoBackdrop(image, PRINT_PHOTO_WIDTH_MM / PRINT_PHOTO_HEIGHT_MM);
-      if (canvas) backdrop = `url("${canvas.toDataURL("image/png")}")`;
-    } catch { /* The box stays plain behind the photo. */ }
-  }
-  if (mode) image.dataset.photoFit = mode;
-  else delete image.dataset.photoFit;
-  if (backdrop) image.style.backgroundImage = backdrop;
-  else image.style.removeProperty("background-image");
-}
-
-// Both seasons' photo cards (서중 day grid and 한중 board), every time an image loads or fails.
-for (const eventName of ["load", "error"]) {
-  document.addEventListener(eventName, (event) => {
-    const image = event.target;
-    if (image instanceof HTMLImageElement && image.matches(".photo-preview-button img")) applyPreviewPhotoFit(image);
-  }, true);
-}
-
-function drawContainedPrintImage(ctx, image, x, y, width, height) {
-  const sourceWidth = Number(image.naturalWidth);
-  const sourceHeight = Number(image.naturalHeight);
-  if (!(sourceWidth > 0 && sourceHeight > 0)) throw new Error("출력 사진 크기를 확인하지 못했습니다.");
-  const scale = Math.min(width / sourceWidth, height / sourceHeight);
-  const targetWidth = sourceWidth * scale;
-  const targetHeight = sourceHeight * scale;
-  ctx.drawImage(image, x + (width - targetWidth) / 2, y + (height - targetHeight) / 2, targetWidth, targetHeight);
+  const targetRatio = width / height;
+  const cropWidth = Math.min(sourceWidth, sourceHeight * targetRatio);
+  const cropHeight = Math.min(sourceHeight, sourceWidth / targetRatio);
+  ctx.drawImage(image, (sourceWidth - cropWidth) / 2, (sourceHeight - cropHeight) / 2,
+    cropWidth, cropHeight, x, y, width, height);
 }
 
 function drawCenteredPrintText(ctx, text, x, y, width, height, fontPt, fontFamily) {
@@ -14322,12 +14205,15 @@ if (document.documentElement.dataset.season === "hanjung") {
 
     function setActive(id, explicit = true, { listSelection = false, created = false, imported = false } = {}) {
       const next = id && state.boards.has(id) && accessible(state.boards.get(id)) ? id : null;
+      const left = state.active;
       if (state.active !== next) {
         winterSelectionVersion++;
         pendingWinterBatchWrite?.controller.abort();
         byId("winter-cloud-error").textContent = "";
       }
       state.active = next;
+      if (next) leftWinterBoards.delete(next);
+      if (left && left !== next) sendLeftWinterBoard(left);
       if (state.draftDateBoard?.id !== state.active) state.draftDateBoard = null;
       clearPhotoPasteSlot();
       const activeBoard = current();
@@ -14391,7 +14277,8 @@ if (document.documentElement.dataset.season === "hanjung") {
       const summary = sharedWinterCatalog.get(id);
       const board = local || summary;
       if (!board || board.deletedAt) return;
-      if (hasUnsavedWinterEdits(local) || cloudImportCommit === id || [...state.busy].some(task => task.startsWith("photo:" + id + ":"))) {
+      if ((hasUnsavedWinterEdits(local) && !isUnsharedWinterBoard(local)) || cloudImportCommit === id ||
+          [...state.busy].some(task => task.startsWith("photo:" + id + ":"))) {
         return report("이 대지의 저장이 끝난 뒤 삭제하세요.", true);
       }
       const confirmed = await confirmDangerousAction({
@@ -14403,6 +14290,16 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (!confirmed || !state.daySlotAdmin) return;
       const remoteRevision = Math.max(Number(summary?.remoteRevision) || 0,
         local?.cloudLink?.author === accountScope() ? Number(local.cloudLink.remoteRevision) || 0 : 0);
+      if (!(cloud && remoteRevision > 0) && local?.cloudPending) {
+        // A board that has not gone up yet (it waits until it is set up) is deleted on this device alone,
+        // and its waiting upload with it. An upload that has started may reach the room, so the delete waits for it.
+        const stored = isUnsharedWinterBoard(local) ? await readStoredRecord("boards", id) : null;
+        if (!stored || stored.cloudLink || stored.cloudAttempt || !isUnsharedWinterBoard(local)) {
+          return report("이 대지의 저장이 끝난 뒤 삭제하세요.", true);
+        }
+        delete local.cloudPending;
+        pendingCloudBoards.delete(id);
+      }
       if (state.active === id) setActive(null);
       if (cloud && remoteRevision > 0) {
         try {
@@ -16742,6 +16639,13 @@ if (document.documentElement.dataset.season === "hanjung") {
       });
       on("board-form", "input", handleBoardInput);
       on("board-form", "change", handleBoardInput);
+      // Leaving the app sends the open new board, unless its part is still being typed (a word copied from another app).
+      document.addEventListener("visibilitychange", () => {
+        const focused = document.activeElement;
+        if (!document.hidden || !state.active || focused === field(byId("board-form"), "part") ||
+            focused === byId("pourPartLineBreakButton")) return;
+        sendLeftWinterBoard(state.active);
+      });
       on("forecastAreaInput", "change", handleBoardInput);
       on("winter-curing-method", "change", handleBoardInput);
       on("winter-curing-method", "click", handleCuringMethodClick);
@@ -17108,6 +17012,10 @@ if (document.documentElement.dataset.season === "hanjung") {
 
     const pendingCloudBoards = new Map();
     const newSharedWinterBoards = new WeakSet();
+    // New boards left in this tab before their first upload (sendLeftWinterBoard).
+    const leftWinterBoards = new Set();
+    // The board whose upload is running (one at a time), so deleting it waits for the upload.
+    let syncingWinterBoardId = null;
     let backgroundCloudTransfer = false;
     let cloudWorkTimer = null;
     let cloudRefreshDue = false;
@@ -17135,6 +17043,21 @@ if (document.documentElement.dataset.season === "hanjung") {
       skippedCloudRevisions.delete(id);
       pendingCloudBoards.set(id, { readyAt: Date.now() + delay, attempts: 0 });
       scheduleCloudWork();
+    }
+
+    // Leaving a new board that waits out its quiet minute (opening another board, or leaving the app) sends it now:
+    // its part and date are set. It stays marked as left in this tab until it is opened again, so a write still
+    // finishing does not hold it back. An upload that stopped (refused, or a conflict to resolve) is not tried again
+    // by leaving, as by polling.
+    function sendLeftWinterBoard(id) {
+      const board = state.boards.get(id);
+      const scope = accountScope();
+      const pendingId = board?.cloudPending?.scope === scope && !board.recoveredFrom ? board.cloudPending.id : null;
+      if (!pendingId || state.failed.has(id) || haltedCloudWrites.get(id) === pendingId || cloudDraftConflicts.get(id) === pendingId) return;
+      const heldUntil = winterShareHold(board);
+      if (!Number.isFinite(heldUntil) || heldUntil <= Date.now()) return;
+      leftWinterBoards.add(id);
+      enqueueCloudBoard(id, scope, 0);
     }
 
     function resumeCloudWrites() {
@@ -17239,7 +17162,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         }
         if (now - observed.since < 30_000 || pendingCloudBoards.has(board.id) || state.failed.has(board.id) ||
             state.writes.get(board.id) || haltedCloudWrites.get(board.id) === pendingId ||
-            cloudDraftConflicts.get(board.id) === pendingId) continue;
+            cloudDraftConflicts.get(board.id) === pendingId || winterShareHold(board) > now) continue;
         enqueueCloudBoard(board.id, scope);
       }
       for (const id of observedCloudPending.keys()) if (!seen.has(id)) observedCloudPending.delete(id);
@@ -17445,6 +17368,36 @@ if (document.documentElement.dataset.season === "hanjung") {
       return found;
     }
 
+    // A new board joins the shared list once it is set up (2026-12-11). Until 20261210-6 the 추가 button sent a blank board
+    // at once and every keystroke of its part followed: a blank board left behind showed on every device (타설일 12-11),
+    // and the check above never saw a new board's part. A board that has never reached the room now waits on this device
+    // while its part is blank, and for a minute after its last edit (the stored changedAt, so every tab agrees), so the
+    // first upload carries the finished part and date and meets that check. Opening another board or leaving the app
+    // (unless the part is still being typed) sends it at once, and so does anything recorded on it: a photo or day
+    // mark, the curing method, the pour time or a confirmed forecast. A board deleted before it went up never goes up.
+    const winterShareQuietMs = 60_000;
+
+    function hasWinterBoardRecord(board) {
+      return Boolean(board.lock || board.pendingCapture || board.pouredAt || board.curingMethod ||
+        (board.photos || []).some(hasWinterPhotoSlotRecord));
+    }
+
+    // 0 when the board may go up now; otherwise when it may (Infinity until its part is written).
+    function winterShareHold(board, leaving = false) {
+      if (board.cloudLink || board.cloudAttempt) return 0;
+      if (board.deletedAt) return Infinity;
+      if (hasWinterBoardRecord(board)) return 0;
+      if (!winterPourKey(board.pourDate, board.part, board.site?.name)) return Infinity;
+      const quietAt = Date.parse(board.changedAt) + winterShareQuietMs;
+      return !leaving && quietAt > Date.now() ? quietAt : 0;
+    }
+
+    // A board that never reached the room, with no upload running, can be deleted on this device alone.
+    function isUnsharedWinterBoard(board) {
+      return Boolean(board && !board.cloudLink && !board.cloudAttempt && syncingWinterBoardId !== board.id &&
+        !state.writes.get(board.id) && !state.failed.has(board.id));
+    }
+
     // The refused board stays a copy on this device with no upload waiting, so admin delete can remove it here.
     // Its next edit asks the room again.
     function keepWinterBoardOnDevice(id, pending) {
@@ -17465,6 +17418,7 @@ if (document.documentElement.dataset.season === "hanjung") {
     async function syncBoard(id, author) {
       backgroundCloudTransfer = true;
       state.busy.add("cloud");
+      syncingWinterBoardId = id;
       let sentMutation = null;
       let pendingId = null;
       try {
@@ -17472,11 +17426,17 @@ if (document.documentElement.dataset.season === "hanjung") {
         const pending = copy?.cloudPending;
         if (!copy || pending?.scope !== author || author !== accountScope() || copy.recoveredFrom) return false;
         pendingId = pending.id;
+        const heldUntil = winterShareHold(copy, leftWinterBoards.has(id));
+        if (heldUntil) {
+          // It waits on this device: the next edit, leaving the board, reopening the app or this timer asks again.
+          if (Number.isFinite(heldUntil) && !pendingCloudBoards.has(id)) enqueueCloudBoard(id, author, heldUntil - Date.now());
+          return false;
+        }
         if (copy.photos.some(hasUnavailablePhoto)) throw sharedBoardConflict("공유 사진의 원본을 확인한 뒤 저장하세요.");
         const localRevision = copy.revision;
         const rowId = safeSegment(id);
         const known = copy.cloudLink;
-        // A locally generated empty draft can be created with expected revision zero.
+        // A board made in this tab is created with expected revision zero without asking for it first.
         // The server rejects an ID collision. A retry must query the recorded mutation.
         const firstCreate = newSharedWinterBoards.delete(state.boards.get(id)) && !known && !copy.cloudAttempt &&
           !copy.lock && !copy.photos.some(hasPhotoAttachment);
@@ -17547,6 +17507,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         if (error.name === "CloudBoardConflict" && pendingId) haltedCloudWrites.set(id, pendingId);
         return error.name !== "CloudBoardConflict";
       } finally {
+        syncingWinterBoardId = null;
         state.busy.delete("cloud");
         backgroundCloudTransfer = false;
         scheduleStoredWinterBoardRefresh();
