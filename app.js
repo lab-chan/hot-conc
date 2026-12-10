@@ -17226,6 +17226,44 @@ if (document.documentElement.dataset.season === "hanjung") {
       });
     }
 
+    // Site name, pour date and part with all whitespace removed. Empty while the part is blank.
+    function winterPourKey(pourDate, part, siteName) {
+      const compact = value => String(value ?? "").replace(/\s+/gu, "");
+      const partKey = compact(part);
+      return partKey && pourDate ? [compact(siteName), String(pourDate), partKey].join("\n") : "";
+    }
+
+    // The room tells boards apart only by ID. On 2026-12-04 the same pours, entered separately in two browsers before
+    // sharing existed, went up twice. A board that has never reached the room is therefore not added while an active
+    // shared board has its site, pour date and part. A blank part (every new board starts blank) is not checked.
+    async function sharedPourExists(board) {
+      const key = winterPourKey(board.pourDate, board.part, board.site?.name);
+      if (!key) return false;
+      let found = false;
+      await visitSharedCatalog("summaries", rows => {
+        found ||= rows.some(row => !row.deleted_at && String(row.id) !== board.id &&
+          winterPourKey(row.pour_date, row.part, row.site_name) === key);
+      });
+      return found;
+    }
+
+    // The refused board stays a copy on this device with no upload waiting, so admin delete can remove it here.
+    // Its next edit asks the room again.
+    function keepWinterBoardOnDevice(id, pending) {
+      return queue(async () => {
+        const saved = await readStoredRecord("boards", id);
+        if (saved?.cloudPending?.id !== pending.id) return;
+        delete saved.cloudPending;
+        delete saved.cloudAttempt;
+        await write("boards", saved, saved.revision);
+        const opened = state.boards.get(id);
+        if (opened?.cloudPending?.id === pending.id) {
+          delete opened.cloudPending;
+          delete opened.cloudAttempt;
+        }
+      });
+    }
+
     async function syncBoard(id, author) {
       backgroundCloudTransfer = true;
       state.busy.add("cloud");
@@ -17246,6 +17284,10 @@ if (document.documentElement.dataset.season === "hanjung") {
           !copy.lock && !copy.photos.some(hasPhotoAttachment);
         const [remote] = firstCreate ? [] : await winterRoomRpc(cloud, "get", { p_id: rowId });
         if (!remote && known) throw sharedBoardConflict("연결했던 공유 대지를 찾을 수 없습니다. 이 기기의 변경본을 보관했습니다.");
+        if (!remote && await sharedPourExists(copy)) {
+          await keepWinterBoardOnDevice(id, pending);
+          throw sharedBoardConflict("같은 현장·타설일·부위의 대지가 이미 있어 이 대지는 이 기기에만 저장했습니다.");
+        }
         if (remote?.mutation_id === pending.id) {
           await acknowledgeCloudBoard(id, pending, localRevision, remote.revision);
           return false;
@@ -17692,35 +17734,8 @@ if (document.documentElement.dataset.season === "hanjung") {
       return refreshed;
     }
 
-    async function publishInstalledWinterBoards() {
-      if (location.protocol !== "file:" || !document.documentElement.hasAttribute("data-publish-existing-winter-boards")) return;
-      const scope = accountScope();
-      for (const board of state.boards.values()) {
-        if (!scope || board.cloudScope || board.cloudLink || board.recoveredFrom || !state.versions.has(board.id)) continue;
-        try {
-          await queue(async () => {
-            const saved = await readStoredRecord("boards", board.id);
-            if (!saved || saved.cloudScope || saved.cloudLink || saved.recoveredFrom || state.failed.has(board.id) ||
-                state.writes.get(board.id) || (saved.revision || 0) !== state.versions.get(board.id)) return;
-            const previous = saved.revision || 0;
-            saved.cloudScope = scope;
-            saved.cloudPending = { scope, id: newId() };
-            saved.revision = previous + 1;
-            // Modify the stored record in place so existing photo IDs, bytes and locked captures survive migration.
-            await write("boards", saved, previous, null, null, true);
-            board.cloudScope = scope;
-            board.cloudPending = saved.cloudPending;
-            board.revision = saved.revision;
-            state.versions.set(board.id, saved.revision);
-            enqueueCloudBoard(board.id, scope);
-            publishWorkspaceBoardChange(winterBoardChangeKey, board.id, saved.revision);
-          });
-        } catch {
-          report("기존 대지의 공유를 마치지 못했습니다. PC 원본을 다시 열면 이어서 반영합니다.", true);
-        }
-      }
-    }
-
+    // Boards kept only on a device before sharing began are not sent in bulk on opening (the PC copy did so until
+    // 2026-12-10 and sent the same pours twice). Such a board goes up when it is edited, through the check in syncBoard.
     async function initializeCloud(onSelectedReady) {
       if (!cloud) return;
       bindWorkspaceResume(requestCloudRefresh);
@@ -17730,7 +17745,6 @@ if (document.documentElement.dataset.season === "hanjung") {
       }
       scheduleCloudPoll();
       resumeCloudWrites();
-      void publishInstalledWinterBoards();
       await refreshCloudBoards(onSelectedReady);
     }
 
