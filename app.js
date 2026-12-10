@@ -12241,6 +12241,71 @@ if (document.documentElement.dataset.season === "hanjung") {
       return whole;
     }
 
+    // 3-hour screens collected before 2026-12-10 15:00 were taken while the site's hourly table was still sliding to
+    // the pour date, so 2–52 px of the day before show between the label column and the pour date (12 of the first 24
+    // originals). The user chose the look of a screen taken at rest for every page, earlier ones included (2026-12-10
+    // “시안 가운데처럼 한다는거지? 이전 파일들도 이렇게 고쳐”): the pour date's dotted line sits on the label column's
+    // rule, and the table ends inside the next day's 18시 column, before the 21시 column's icon. Three lines are the
+    // only columns dark in at least a third of the table rows (0.49–0.99 against at most 0.19 in those 24): the label
+    // rule L (solid), the next day's dotted line B2, and the pour date's B1, always B2 − 865 (eight 3-hour columns of
+    // the 1.5x capture). The page keeps [0, L + 2) and [B1 + 2, B2 + 618), ending 31 px before the 21시 column,
+    // between the 18시 text (−36) and the 21시 icon (−26). The blank rows under the table are left out so the table
+    // still prints at the full frame width. Anything unexpected keeps the screen as drawn before, and the whole
+    // original PNG is still attached to the PDF.
+    const forecastHourlyDaySpan = 865;
+
+    function forecastHourlyRested(image, crop) {
+      const width = image.naturalWidth;
+      const height = image.naturalHeight;
+      const top = crop.y;
+      const rows = height - top;
+      if (!(top > 0) || crop.x !== 0 || crop.width !== width || rows < 100) return null;
+      try {
+        const source = document.createElement("canvas");
+        source.width = width;
+        source.height = height;
+        const context = source.getContext("2d", { willReadFrequently: true });
+        context.drawImage(image, 0, 0);
+        const { data } = context.getImageData(0, 0, width, height);
+        const light = (x, y, limit) => {
+          const at = (y * width + x) * 4;
+          return data[at] * 0.299 + data[at + 1] * 0.587 + data[at + 2] * 0.114 >= limit;
+        };
+        const dark = Array.from({ length: width }, (_, x) => {
+          let count = 0;
+          for (let y = top; y < height; y++) if (!light(x, y, 200)) count++;
+          return count;
+        });
+        const isLine = x => dark[x] * 3 >= rows;
+        const rule = dark.findIndex((_, x) => isLine(x));
+        const nextLine = dark.findIndex((_, x) => x >= rule + forecastHourlyDaySpan && isLine(x));
+        const pourLine = nextLine - forecastHourlyDaySpan;
+        const end = Math.round(nextLine + forecastHourlyDaySpan * 6 / 8 - 31);
+        const lines = [rule, rule + 1, pourLine, pourLine + 1, nextLine, nextLine + 1];
+        if (rule < 0 || rule > width / 4 || dark[rule] < rows * 0.9 || dark[rule + 1] < rows * 0.9 || nextLine < 0 ||
+            pourLine >= rule + forecastHourlyDaySpan / 8 || end > width ||
+            dark.some((_, x) => x < end && isLine(x) !== lines.includes(x))) return null;
+        // Blank rows under the table's bottom rule (11 in every original so far).
+        const blankRow = y => {
+          for (let x = 0; x < end; x++) if (!light(x, y, 250)) return false;
+          return true;
+        };
+        let bottom = height;
+        while (bottom > top + 1 && blankRow(bottom - 1)) bottom--;
+        const keep = rule + 2;
+        const from = pourLine + 2;
+        const canvas = document.createElement("canvas");
+        canvas.width = keep + end - from;
+        canvas.height = bottom;
+        const output = canvas.getContext("2d");
+        output.drawImage(source, 0, 0, keep, bottom, 0, 0, keep, bottom);
+        output.drawImage(source, from, 0, end - from, bottom, keep, 0, end - from, bottom);
+        return { image: canvas, crop: { x: 0, y: top, width: canvas.width, height: bottom - top } };
+      } catch {
+        return null; // Keep the verified screen as captured when its pixels cannot be read.
+      }
+    }
+
     // 7-day screens captured wide (before the 2026-12-08 width pin) print far smaller than the 2026-12-02 page.
     // They are narrowed to the frame by removing blank spacing only (사용자 지시 2026-12-09): inside each of the seven
     // day columns, pixel columns equal to their left neighbour are dropped, the same number in every day, band by band
@@ -12444,13 +12509,15 @@ if (document.documentElement.dataset.season === "hanjung") {
           drawForecastFrame(ctx, narrowed?.image ?? weekly, weeklyFrameTop, weeklyFrameHeight,
             narrowed?.crop ?? day.crop, false, true);
         }
-        const crop = range.crop || forecastHourlyTableCrop(image);
+        const tableCrop = range.crop || forecastHourlyTableCrop(image);
+        const rested = range.crop ? null : forecastHourlyRested(image, tableCrop);
+        const crop = rested?.crop ?? tableCrop;
         const room = forecastContentBottom - (weekly ? hourlyTitleTop : weeklyTitleTop) - 7;
         const tableHeight = Math.min(room, forecastFrameWidth * crop.height / crop.width);
         const tableTop = weekly ? forecastContentBottom - tableHeight : weeklyFrameTop;
         const lastDate = formatPrintDate(addDate(pourDate, 1));
         drawForecastCaption(ctx, "시간별 예보", tableTop - 7, `${lastDate}${PRINT_DATE_TIME_GAP}18시까지`);
-        drawForecastFrame(ctx, image, tableTop, tableHeight, crop, false, true);
+        drawForecastFrame(ctx, rested?.image ?? image, tableTop, tableHeight, crop, false, true);
         return [await canvasToJpegDataUrl(canvas, PRINT_EXPORT_JPEG_QUALITY)];
       }
       if (!isValidDateKey(pourDate) || range.rangeEnd !== addDate(pourDate, 6) || sections.some(({ src }) => !src)) {
