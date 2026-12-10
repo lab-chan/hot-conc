@@ -104,6 +104,49 @@ const PRINT_PAGE_GROUP_SIZE = 2; // 사진대지 1페이지당 일차 수(2일�
 // 인쇄본(PDF)은 항상 6배 = 1260x1782px. 기존과 동일한 해상도입니다.
 const PRINT_MM_SCALE_EXPORT = 6;
 const PRINT_EXPORT_JPEG_QUALITY = 0.95;
+// 타설일 11-30·12-01은 당시 기상청 예보 화면 원본이 없어, 기상청 과거관측 일별자료 세종(무) 화면으로 대체 증빙
+// 쪽을 붙입니다(사용자 결정 2026-12-10, 승인본 `자료/운영기록/기상증빙-대체증빙-20261130-20261201.pdf`).
+// 화면은 덧칠 없이 자르기만 하고, 원본 PNG는 크기와 SHA-256을 대조한 뒤 PDF에 그대로 첨부합니다.
+const PAST_OBSERVATION_SCREENS_URL = "./assets/weather-past-obs-20261210.js";
+const PAST_OBSERVATION_SCREEN_LOAD_TIMEOUT_MS = 30_000;
+const PAST_OBSERVATION_STATION = "세종(무)";
+const PAST_OBSERVATION_LOOKUP_DATE = "2026-12-10";
+const PAST_OBSERVATION_SCREENS = Object.freeze({
+  "2026-11": Object.freeze({
+    name: "kma-past-obs-sejong-2026-11.png", bytes: 594468,
+    sha256: "488fb67f9be94d01e2c28195cd1cedbf6c587350867ab81fe720d281afd7d2de",
+    url: "https://www.weather.go.kr/w/weather/land/past-obs/obs-by-day.do?stn=239&yy=2026&mm=11&obs=1",
+    capturedAt: "2026-12-09T19:44:04.618Z",
+  }),
+  "2026-12": Object.freeze({
+    name: "kma-past-obs-sejong-2026-12.png", bytes: 372934,
+    sha256: "412768dbc1e46a4f214cd33f98bb53149318d54a76b6ac9db594226d379bf208",
+    url: "https://www.weather.go.kr/w/weather/land/past-obs/obs-by-day.do?stn=239&yy=2026&mm=12&obs=1",
+    capturedAt: "2026-12-09T19:44:11.651Z",
+  }),
+});
+// The verdict and the two values are read off the screens printed on the page (기준: 일평균 4℃ 이하, 최저 0℃ 이하).
+const PAST_OBSERVATION_EVIDENCE = Object.freeze({
+  "2026-11-30": Object.freeze({
+    verdict: "제외", average: 9.9, minimum: 0.9,
+    basis: "11-30 평균기온 9.9℃·최저기온 0.9℃, 12-01 최저기온 4.7℃",
+    // The November calendar and the first week of December, cut at the same width so both print at the same scale.
+    pieces: Object.freeze([
+      Object.freeze({ screen: "2026-11", crop: Object.freeze({ x: 78, y: 1659, width: 3084, height: 2325 }),
+        label: "기상청 과거관측 일별자료 세종(무) 2026년 11월" }),
+      Object.freeze({ screen: "2026-12", crop: Object.freeze({ x: 78, y: 1659, width: 3084, height: 636 }),
+        label: "기상청 과거관측 일별자료 세종(무) 2026년 12월 첫 주" }),
+    ]),
+  }),
+  "2026-12-01": Object.freeze({
+    verdict: "제외", average: 10.9, minimum: 1.2,
+    basis: "12-01 평균기온 10.9℃·최저기온 4.7℃, 12-02 최저기온 1.2℃",
+    // The whole December screen, the site's own header and selectors included, not cut.
+    pieces: Object.freeze([
+      Object.freeze({ screen: "2026-12", crop: null, label: "기상청 과거관측 일별자료 세종(무) 2026년 12월 화면 전체" }),
+    ]),
+  }),
+});
 const PRINT_POUR_DATE_KEY = "concrete-photo-board-ui:print-show-pour-date";
 const CLOUD_BOARD_READ_PENDING = "선택한 공유 대지를 확인하는 중입니다.";
 let printPourDateVisible = false;
@@ -11956,6 +11999,7 @@ if (document.documentElement.dataset.season === "hanjung") {
 
     function forecastImageSections(snapshot) {
       const [range, day, ...additional] = snapshot.forecastImages;
+      if (range?.section === "past-obs") return snapshot.forecastImages.filter(image => image.section === "past-obs");
       if (range?.section === "three-hour") return day?.section === "weekly" ? [range, day] : [range];
       if (range?.section !== "range" || day?.section !== "day") return [];
       if (day.hourlyDirectMissing) return [range, day];
@@ -12032,6 +12076,11 @@ if (document.documentElement.dataset.season === "hanjung") {
       ctx.imageSmoothingQuality = "high";
       ctx.fillStyle = "#fff";
       ctx.fillRect(0, 0, WIDTH, HEIGHT);
+      drawForecastHeader(ctx, pourDate, area, title, forecastLookupLabel(issuedAt));
+      return { canvas, ctx };
+    }
+
+    function drawForecastHeader(ctx, pourDate, area, title, lookupLabel) {
       ctx.fillStyle = "#191919";
       ctx.textBaseline = "top";
       ctx.textAlign = "left";
@@ -12047,9 +12096,8 @@ if (document.documentElement.dataset.season === "hanjung") {
       putForecastText(ctx, `타설일 ${formatPrintDate(pourDate)}`, right, forecastHeaderTop + 1, 76);
       ctx.fillStyle = "#646464";
       setForecastFont(ctx, 9);
-      putForecastText(ctx, forecastLookupLabel(issuedAt), right, forecastHeaderTop + 8.5, 76);
+      putForecastText(ctx, lookupLabel, right, forecastHeaderTop + 8.5, 76);
       ctx.textAlign = "left";
-      return { canvas, ctx };
     }
 
     function forecastMetrics({ status, average, minimum24 }) {
@@ -12073,6 +12121,23 @@ if (document.documentElement.dataset.season === "hanjung") {
         windowLabel ? [["(최저기온 0℃ 이하, ", subtitleColor], [windowLabel, "#9a9a9a"], [")", subtitleColor]]
           : [["(최저기온 0℃ 이하)", subtitleColor]],
       ];
+      drawForecastMetrics(ctx, metrics, subtitles);
+      const notes = [];
+      const { minimum24 } = assessment;
+      if (assessment.sampledThreeHour && Number.isFinite(minimum24) && minimum24 !== 0 && Math.abs(minimum24) < 0.05) {
+        notes.push(`최저 원값 ${minimum24}℃`);
+      }
+      if (Number.isFinite(assessment.minimum48)) notes.push(`48시간 참고 최저 ${forecastTemperatureText(assessment.minimum48)}`);
+      if (notes.length) {
+        ctx.fillStyle = "#555";
+        setForecastFont(ctx, 10);
+        putForecastText(ctx, notes.join(" · "), forecastFrameLeft, 79);
+      }
+      drawForecastRule(ctx, forecastAssessmentBottom);
+    }
+
+    // The verdict and two values in three columns under the strong rule: title, bracketed rule line, then the value.
+    function drawForecastMetrics(ctx, metrics, subtitles) {
       const metricWidth = forecastFrameWidth / metrics.length;
       const scale = PRINT_MM_SCALE_EXPORT;
       drawForecastRule(ctx, 52, true);
@@ -12097,18 +12162,6 @@ if (document.documentElement.dataset.season === "hanjung") {
         setForecastFont(ctx, index ? 16 : 20, 700);
         putForecastText(ctx, value, x, 70, metricWidth - 5);
       });
-      const notes = [];
-      const { minimum24 } = assessment;
-      if (assessment.sampledThreeHour && Number.isFinite(minimum24) && minimum24 !== 0 && Math.abs(minimum24) < 0.05) {
-        notes.push(`최저 원값 ${minimum24}℃`);
-      }
-      if (Number.isFinite(assessment.minimum48)) notes.push(`48시간 참고 최저 ${forecastTemperatureText(assessment.minimum48)}`);
-      if (notes.length) {
-        ctx.fillStyle = "#555";
-        setForecastFont(ctx, 10);
-        putForecastText(ctx, notes.join(" · "), forecastFrameLeft, 79);
-      }
-      drawForecastRule(ctx, forecastAssessmentBottom);
     }
 
     function drawForecastRule(ctx, y, strong = false) {
@@ -12294,11 +12347,83 @@ if (document.documentElement.dataset.season === "hanjung") {
         recordedLabel && `${timeKindLabel} ${recordedLabel}`, (issued || recordedLabel) && "KST"].filter(Boolean).join(" · ");
     }
 
+    // 11-30·12-01 대체 증빙 (PAST_OBSERVATION_EVIDENCE). The page follows the approved PDF (6판, 2026-12-10): the header
+    // sits 20 mm and the verdict block 17.25 mm higher than on the forecast page, the rule under them 21 mm higher, and
+    // the screens run down to a 12 mm bottom margin, so the calendar cells print at the approved size (6.4 pt on 11-30,
+    // 5.8 pt for the whole December screen on 12-01). That small text comes from 3x screens, so this page is drawn at
+    // twice the usual density; at 6 px/mm it printed soft next to the approved PDF.
+    const pastObservationHeaderShift = -20;
+    const pastObservationMetricsShift = -17.25;
+    const pastObservationRuleShift = -21;
+    const pastObservationDensity = 2;
+    const pastObservationBottom = 297 - 12;
+    const pastObservationGap = 8;
+
+    function pastObservationMetrics(evidence) {
+      return [
+        ["한중 적용여부 판정", evidence.verdict],
+        ["일평균기온", forecastTemperatureText(evidence.average)],
+        ["타설일·익일 최저기온", forecastTemperatureText(evidence.minimum)],
+      ];
+    }
+
+    function pastObservationLookupLabel() {
+      return `(조회일 : ${formatPrintDate(PAST_OBSERVATION_LOOKUP_DATE)}${PRINT_DATE_TIME_GAP}과거관측)`;
+    }
+
+    async function renderPastObservationPage(snapshot, sections, shouldAbort) {
+      const { pourDate } = snapshot;
+      const evidence = PAST_OBSERVATION_EVIDENCE[pourDate];
+      const screens = sections.map(({ imageSha256 }) =>
+        Object.values(PAST_OBSERVATION_SCREENS).find(screen => screen.sha256 === imageSha256));
+      if (!evidence || sections.length !== evidence.pieces.length || sections.some(({ src }) => !(src instanceof Blob)) ||
+          evidence.pieces.some((piece, index) => PAST_OBSERVATION_SCREENS[piece.screen] !== screens[index])) {
+        throw new Error("기상청 과거관측 화면 원본을 확인해 주세요.");
+      }
+      const images = await Promise.all(sections.map(({ src, label }) => loadImage(src, label)));
+      if (shouldAbort()) return null;
+      const canvas = document.createElement("canvas");
+      canvas.width = WIDTH * pastObservationDensity;
+      canvas.height = HEIGHT * pastObservationDensity;
+      const ctx = getExportCanvasContext(canvas);
+      // Everything below is laid out in the usual page units; the scale only adds pixels.
+      ctx.scale(pastObservationDensity, pastObservationDensity);
+      ctx.imageSmoothingQuality = "high";
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, WIDTH, HEIGHT);
+      const scale = PRINT_MM_SCALE_EXPORT;
+      ctx.save();
+      ctx.translate(0, pastObservationHeaderShift * scale);
+      drawForecastHeader(ctx, pourDate, `${sections[0].area} · 관측 지점 ${PAST_OBSERVATION_STATION}`, "한중 기상증빙",
+        pastObservationLookupLabel());
+      // Move on down to the verdict block without restoring: the header leaves the text set to the top line.
+      ctx.translate(0, (pastObservationMetricsShift - pastObservationHeaderShift) * scale);
+      const subtitleColor = "#626262";
+      drawForecastMetrics(ctx, pastObservationMetrics(evidence), [
+        [["(보온ㆍ증기 양생 적용여부)", subtitleColor]],
+        [["(기준 : 4℃ 이하)", subtitleColor]],
+        [["(최저기온 0℃ 이하)", subtitleColor]],
+      ]);
+      ctx.restore();
+      drawForecastRule(ctx, forecastAssessmentBottom + pastObservationRuleShift);
+      // Each screen keeps its proportions at the full frame width, one under another; a screen taller than the room
+      // left is drawn narrower and centred (the whole December screen on 12-01).
+      let top = forecastAssessmentBottom + pastObservationRuleShift + pastObservationGap;
+      images.forEach((image, index) => {
+        const crop = evidence.pieces[index].crop || { x: 0, y: 0, width: image.naturalWidth, height: image.naturalHeight };
+        const height = Math.min(forecastFrameWidth * crop.height / crop.width, pastObservationBottom - top);
+        drawForecastFrame(ctx, image, top, height, crop, false, true);
+        top += height + pastObservationGap;
+      });
+      return [await canvasToJpegDataUrl(canvas, PRINT_EXPORT_JPEG_QUALITY)];
+    }
+
     async function renderForecastPages(snapshot, sections, shouldAbort) {
       const [range, day, continuous] = sections;
       const { pourDate } = snapshot;
       const assessment = snapshot.forecastAssessment;
       const { addDate } = global.HanjungWeather;
+      if (range.section === "past-obs") return renderPastObservationPage(snapshot, sections, shouldAbort);
       if (range.section === "three-hour") {
         const [image, weekly] = await Promise.all(sections.map(item => loadImage(item.src, item.label)));
         if (shouldAbort()) return null;
@@ -12439,6 +12564,24 @@ if (document.documentElement.dataset.season === "hanjung") {
       return bytes;
     }
 
+    // The pixel size written in the JPEG frame header (SOFn). Pages are not all one size: the 11-30·12-01
+    // past-observation page is drawn at twice the density, and a PDF image must declare the size it really has.
+    function jpegSize(bytes) {
+      let index = 2;
+      while (index + 9 < bytes.length && bytes[index] === 255) {
+        const marker = bytes[index + 1];
+        if (marker === 255) { index += 1; continue; }
+        if (marker === 1 || (marker >= 0xd0 && marker <= 0xd8)) { index += 2; continue; }
+        if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+          return { height: (bytes[index + 5] << 8) | bytes[index + 6], width: (bytes[index + 7] << 8) | bytes[index + 8] };
+        }
+        const length = (bytes[index + 2] << 8) | bytes[index + 3];
+        if (marker === 0xda || length < 2) break;
+        index += 2 + length;
+      }
+      throw new Error("출력 이미지가 올바르지 않습니다.");
+    }
+
     function pdfBlob(pages, attachments, provenance) {
       if (!pages.length) throw new Error("출력할 페이지가 없습니다.");
       const chunks = [], offsets = [0];
@@ -12468,9 +12611,9 @@ if (document.documentElement.dataset.season === "hanjung") {
       object(1, `<< /Type /Catalog /Pages 2 0 R${embeddedFiles} >>`);
       object(2, `<< /Type /Pages /Count ${pages.length} /Kids [${pages.map((_, index) => `${3 + index * 3} 0 R`).join(" ")}] >>`);
       pages.forEach((page, index) => {
-        const id = 3 + index * 3, image = jpegBytes(page);
+        const id = 3 + index * 3, image = jpegBytes(page), { width, height } = jpegSize(image);
         object(id, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.2756 841.8898] /Resources << /XObject << /Im0 ${id + 1} 0 R >> >> /Contents ${id + 2} 0 R >>`);
-        object(id + 1, `<< /Type /XObject /Subtype /Image /Width ${WIDTH} /Height ${HEIGHT} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${image.length} >>`, image);
+        object(id + 1, `<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${image.length} >>`, image);
         const content = ascii("q\n595.2756 0 0 841.8898 0 0 cm\n/Im0 Do\nQ\n");
         object(id + 2, `<< /Length ${content.length} >>`, content);
       });
@@ -12543,9 +12686,47 @@ if (document.documentElement.dataset.season === "hanjung") {
       return entry.result;
     }
 
+    // 11-30·12-01: each original screen is attached once under its own ASCII name, and the page labels and the PDF
+    // properties describe observed values, not a forecast.
+    function pastObservationPackage(snapshot, evidence) {
+      const record = PAST_OBSERVATION_EVIDENCE[snapshot.pourDate];
+      const screens = new Map();
+      for (const { src, imageSha256 } of evidence) {
+        const screen = Object.values(PAST_OBSERVATION_SCREENS).find(item => item.sha256 === imageSha256);
+        if (screen && src instanceof Blob && src.type === "image/png" && !screens.has(screen.name)) screens.set(screen.name, { screen, src });
+      }
+      const attachments = Array.from(screens.values(), ({ screen, src }) => ({ name: screen.name, source: src }));
+      const metrics = pastObservationMetrics(record).map(([label, value]) => `${label} ${value}`);
+      const lookup = pastObservationLookupLabel().replaceAll(PRINT_DATE_TIME_GAP, " ");
+      const evidenceLabels = [["한중 기상증빙", ...metrics, lookup, `기상청 과거관측 일별자료 ${PAST_OBSERVATION_STATION}`].join(" · ")];
+      const { localTime } = global.HanjungWeather;
+      const provenance = [
+        `기상청 날씨누리 과거관측 일별자료 ${PAST_OBSERVATION_STATION} 239`,
+        ...Array.from(screens.values(), ({ screen }) =>
+          `${screen.name} · ${screen.url} · 열람 ${localTime(screen.capturedAt, true).replace("T", " ").slice(0, 19)} KST · 전체 화면 SHA-256 ${screen.sha256}`),
+        ...record.pieces.map(({ screen, crop }) => `${PAST_OBSERVATION_SCREENS[screen].name} 표시 범위 ${
+          crop ? `${crop.x},${crop.y},${crop.width},${crop.height}` : "전체"}`),
+        `${metrics.join(" · ")} (${record.basis})`,
+      ].join("\n");
+      return { attachments, evidenceLabels, provenance };
+    }
+
     function printPackage(pages, name, snapshot) {
       let pdf;
       const evidence = forecastImageSections(snapshot);
+      const { attachments, evidenceLabels, provenance } = evidence[0]?.section === "past-obs"
+        ? pastObservationPackage(snapshot, evidence) : forecastPackage(snapshot, evidence);
+      return Object.freeze({
+        snapshot, evidenceLabels: Object.freeze(evidenceLabels), pages: Object.freeze(pages), filename: name, pageCount: pages.length,
+        hasEmbeddedOriginals: attachments.length > 0,
+        get blob() {
+          if (!pdf) pdf = pdfBlob(pages, attachments, provenance);
+          return pdf;
+        },
+      });
+    }
+
+    function forecastPackage(snapshot, evidence) {
       const attachments = evidence.flatMap(({ section, src: source }) => {
         return source instanceof Blob && source.type === "image/png"
           ? [{ name: `weather-nuri-${snapshot.pourDate}-${section}.png`, source }]
@@ -12585,14 +12766,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         assessment.freezeNotice,
         note.split(" · ").filter(part => !part.includes("현장 확인")).join(" · "),
       ].filter(Boolean).join("\n") : "";
-      return Object.freeze({
-        snapshot, evidenceLabels: Object.freeze(evidenceLabels), pages: Object.freeze(pages), filename: name, pageCount: pages.length,
-        hasEmbeddedOriginals: attachments.length > 0,
-        get blob() {
-          if (!pdf) pdf = pdfBlob(pages, attachments, provenance);
-          return pdf;
-        },
-      });
+      return { attachments, evidenceLabels, provenance };
     }
 
     function cancelPendingDownload() {
@@ -15759,12 +15933,63 @@ if (document.documentElement.dataset.season === "hanjung") {
       return (entry.supplementRefresh || entry.request).then(withLegacyFallback);
     }
 
+    // The preview, print and PDF read their evidence here. A pour date in PAST_OBSERVATION_EVIDENCE that has no
+    // printable forecast page gets the past-observation page instead; the forecast lookup itself is unchanged.
+    function outputEvidence(board, options = {}) {
+      const forecast = forecastForOutput(board, options);
+      if (!PAST_OBSERVATION_EVIDENCE[board.pourDate]) return forecast;
+      return Promise.resolve(forecast).then(result => withPastObservation(board, result),
+        () => withPastObservation(board, { images: [], state: "unavailable" }));
+    }
+
+    async function withPastObservation(board, forecast) {
+      if (hasOriginalForecastPair(forecast) || forecast.images[0]?.section === "three-hour") return forecast;
+      const area = localWeatherCaptureArea(board);
+      if (!area) return forecast;
+      try {
+        return { images: await pastObservationImages(board.pourDate, area) };
+      } catch {
+        return { images: [], state: "unavailable", error: "기상증빙을 불러오지 못했습니다 · 연결을 확인한 뒤 다시 열어 주세요." };
+      }
+    }
+
+    // The two original screens arrive as bytes in a script (pages opened from file:// cannot export a canvas that drew
+    // an image read from a path), are checked against their recorded size and SHA-256, and become PNG Blobs.
+    const pastObservationBlobs = new Map();
+
+    function pastObservationScreen(key) {
+      let request = pastObservationBlobs.get(key);
+      if (request) return request;
+      const screen = PAST_OBSERVATION_SCREENS[key];
+      request = loadScript(PAST_OBSERVATION_SCREENS_URL, PAST_OBSERVATION_SCREEN_LOAD_TIMEOUT_MS).then(async () => {
+        const base64 = window.HANJUNG_PAST_OBSERVATION_SCREENS?.[key];
+        if (!screen || typeof base64 !== "string") throw new Error("기상청 과거관측 화면 원본이 없습니다.");
+        const bytes = decodeBase64Bytes(base64);
+        const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+        const hash = Array.from(digest, value => value.toString(16).padStart(2, "0")).join("");
+        if (bytes.length !== screen.bytes || hash !== screen.sha256) throw new Error("기상청 과거관측 화면 원본이 기록과 다릅니다.");
+        return new Blob([bytes], { type: "image/png" });
+      });
+      // A failed read is tried again on the next output.
+      request.catch(() => { if (pastObservationBlobs.get(key) === request) pastObservationBlobs.delete(key); });
+      pastObservationBlobs.set(key, request);
+      return request;
+    }
+
+    function pastObservationImages(pourDate, area) {
+      return Promise.all(PAST_OBSERVATION_EVIDENCE[pourDate].pieces.map(async ({ screen: key, crop, label }) => {
+        const screen = PAST_OBSERVATION_SCREENS[key];
+        return { src: await pastObservationScreen(key), section: "past-obs", label, area, sourceUrl: screen.url,
+          recordedAt: screen.capturedAt, timeKind: "observed", imageSha256: screen.sha256, crop };
+      }));
+    }
+
     function outputData(board, forecast) {
       const photos = visiblePhotoSlots(board);
       const missingSharedPhoto = photos.findIndex(photo => photo.asset && !photo.blob);
       if (missingSharedPhoto >= 0) throw new Error(`${missingSharedPhoto + 1}일차 ${PHOTO_UNAVAILABLE_TEXT}`);
       const originalForecast = hasOriginalForecastPair(forecast);
-      const standalone = forecast.images[0]?.section === "three-hour";
+      const standalone = ["three-hour", "past-obs"].includes(forecast.images[0]?.section);
       const forecastAssessment = forecastAssessmentForOutput(board, forecast);
       const pourPart = board.part?.trim() || "";
       return {
@@ -15797,6 +16022,7 @@ if (document.documentElement.dataset.season === "hanjung") {
     function forecastEvidenceExpected(board) {
       const key = board?.part?.trim() ? forecastLookupKey(board) : "";
       if (!key || board.pourDate > weather.addDate(weather.dateKey(), 1)) return false;
+      if (PAST_OBSERVATION_EVIDENCE[board.pourDate]) return true;
       const settled = forecastResultCache.get(key);
       if (settled) return settled.result.images.length > 0;
       return readForecastHints()[key] === 1;
@@ -15924,7 +16150,7 @@ if (document.documentElement.dataset.season === "hanjung") {
             area.append(createWorkspacePreviewSlot());
           };
           const proof = board.part?.trim()
-            ? forecastForOutput(board, { onInventory: reserveEvidence })
+            ? outputEvidence(board, { onInventory: reserveEvidence })
             : { images: forecastImagesForOutput(board) };
           Promise.resolve(proof).then(forecast => {
             if (!isCurrent()) return;
@@ -16016,7 +16242,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       state.busy.add("output");
       try {
         const token = state.previewToken;
-        const proof = forecastForOutput(board, { refreshSupplement: true, revalidate: true });
+        const proof = outputEvidence(board, { refreshSupplement: true, revalidate: true });
         const forecast = proof instanceof Promise ? await proof : proof;
         if (current() !== board || state.previewToken !== token || showPrintDialogBlock()) return;
         if (state.writes.get(board.id) || state.failed.has(board.id) ||
