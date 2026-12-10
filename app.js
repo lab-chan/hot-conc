@@ -6523,7 +6523,7 @@ function getSummerBoardListViewKey(today = getSeoulTodayDateKey()) {
 
 function getCurrentSummerBoardListView(today) {
   const view = renderedSummerBoardList;
-  if (boardListUnavailable || initialCloudListLoading || boardListRenderFrame || pendingWorkspaceListScroll !== null ||
+  if (boardListUnavailable || initialCloudListLoading || boardListRenderFrame || pendingWorkspaceListView !== null ||
       view?.inventory !== boardList || view.viewKey !== getSummerBoardListViewKey(today)) return null;
   return view;
 }
@@ -7196,7 +7196,12 @@ const workspaceFolder = {
 if (!workspaceFolder.year) workspaceFolder.season = "";
 const workspaceNewBoardKey = "concrete-photo-board-ui:new-board-request";
 const workspaceListViewKey = "concrete-photo-board-ui:next-list-view";
-let pendingWorkspaceListScroll = null;
+// The list view to restore when a list row opened the other season's page (사용자 지시 2026-12-10: the clicked row
+// stays where it was): {key, offset, scrollTop, settling}. It is applied after every list render and whenever a row
+// changes size, until 1.5 seconds after the list is final (both seasons' rows, no carried rows), until the person
+// scrolls, types or searches in the list, or at most 10 seconds.
+let pendingWorkspaceListView = null;
+let workspaceListViewWatch = null;
 let otherSeasonBoards = [];
 let otherSeasonListStatus = "loading";
 // A first launch draws the list once: other-season rows wait briefly for the current season's first rows.
@@ -7306,8 +7311,10 @@ function addWorkspaceHandoffRows(records, season, search, currentUnavailable, in
   }
 }
 
-function rememberWorkspaceListView(destination, keepListView = true) {
+function rememberWorkspaceListView(destination, keepListView = true, anchorRow = null) {
   try {
+    const list = elements.boardList;
+    const anchor = keepListView && anchorRow?.parentElement === list && anchorRow.dataset.listKey ? anchorRow : null;
     const toWinter = new URL(destination).searchParams.get("mode") === "hanjung";
     const localView = !canUseCloud() && !getWinterSharedRoom();
     const canCarrySummer = localView && keepListView && toWinter && document.documentElement.dataset.season !== "hanjung" &&
@@ -7328,7 +7335,9 @@ function rememberWorkspaceListView(destination, keepListView = true) {
       localView,
       checked: Date.now(),
       search: keepListView && !elements.boardSearchBar.hidden ? elements.boardSearchInput.value : null,
-      scrollTop: keepListView ? elements.boardList.scrollTop : 0,
+      scrollTop: keepListView ? list.scrollTop : 0,
+      anchorKey: anchor ? anchor.dataset.listKey : null,
+      anchorOffset: anchor ? anchor.getBoundingClientRect().top - list.getBoundingClientRect().top : null,
       summerBytes: workspaceStorageBytes.seojung ?? carriedStorageBytes.seojung,
       winterBytes: winterConfig?.supabaseUrl && winterConfig.supabasePublishableKey
         ? undefined : workspaceStorageBytes.hanjung ?? carriedStorageBytes.hanjung,
@@ -7366,7 +7375,51 @@ function restoreWorkspaceListView(season) {
     elements.boardSearchInput.value = view.search;
     if (season === "seojung") boardSearchQuery = view.search;
   }
-  if (Number.isFinite(view.scrollTop) && view.scrollTop > 0) pendingWorkspaceListScroll = view.scrollTop;
+  const anchored = typeof view.anchorKey === "string" && view.anchorKey.length <= 200 && Number.isFinite(view.anchorOffset);
+  const scrollTop = Number.isFinite(view.scrollTop) ? Math.max(0, view.scrollTop) : 0;
+  if (anchored || scrollTop > 0) {
+    const pending = { key: anchored ? view.anchorKey : "", offset: anchored ? view.anchorOffset : 0, scrollTop, settling: false };
+    pendingWorkspaceListView = pending;
+    window.setTimeout(() => releaseWorkspaceListView(pending), 10_000);
+  }
+}
+
+function releaseWorkspaceListView(view = pendingWorkspaceListView) {
+  if (!view || pendingWorkspaceListView !== view) return;
+  pendingWorkspaceListView = null;
+  workspaceListViewWatch?.disconnect();
+  workspaceListViewWatch = null;
+}
+
+// After a list render: the remembered row is put back, and again whenever a row changes size (text and icons settle
+// after the rows are drawn). Once the list is final, the view is kept 1.5 seconds more.
+function holdWorkspaceListView(final) {
+  const view = pendingWorkspaceListView;
+  if (!view) return;
+  applyWorkspaceListView(view);
+  if (typeof ResizeObserver === "function") {
+    workspaceListViewWatch ??= new ResizeObserver(() => {
+      if (pendingWorkspaceListView) applyWorkspaceListView(pendingWorkspaceListView);
+    });
+    for (const row of elements.boardList.children) workspaceListViewWatch.observe(row);
+  }
+  if (final && !view.settling) {
+    view.settling = true;
+    window.setTimeout(() => releaseWorkspaceListView(view), 1500);
+  }
+}
+
+// Puts the remembered row back at its offset in the list; without that row, the remembered scroll position.
+function applyWorkspaceListView(view) {
+  const list = elements.boardList;
+  let row = null;
+  if (view.key) {
+    for (const child of list.children) {
+      if (child.dataset.listKey === view.key) { row = child; break; }
+    }
+  }
+  const top = row ? list.scrollTop + row.getBoundingClientRect().top - list.getBoundingClientRect().top - view.offset : view.scrollTop;
+  if (Math.abs(list.scrollTop - top) > 1) list.scrollTop = top;
 }
 
 function prepareWorkspaceInventory(season) {
@@ -7437,7 +7490,6 @@ function bindWorkspaceLibrary(season, render, createBoard, guardNavigation, init
     document.getElementById("boardOverview").hidden = !open;
   });
   const folders = document.getElementById("boardYearFilters");
-  const openBoardFolder = document.getElementById("boardFolderLocationOpen");
   const add = elements.newBoardButton;
   syncStandardPanelSeason();
   renderNewBoardButton();
@@ -7457,7 +7509,7 @@ function bindWorkspaceLibrary(season, render, createBoard, guardNavigation, init
     const url = new URL(location.href);
     setWorkspaceFolderParams(url);
     try { history.replaceState(history.state, "", url); } catch { /* File navigation keeps its current in-memory folder. */ }
-    pendingWorkspaceListScroll = null;
+    releaseWorkspaceListView();
     elements.boardList.scrollTop = 0;
     const narrowing = year && workspaceFolder.year && (!previousYear || previousYear === year) &&
       (!previousSeason || previousSeason === leaf);
@@ -7488,14 +7540,6 @@ function bindWorkspaceLibrary(season, render, createBoard, guardNavigation, init
     if (!button) return;
     selectFolder(button.dataset.boardYear, button.dataset.boardSeason || "");
   });
-  openBoardFolder.addEventListener("click", () => {
-    const year = openBoardFolder.dataset.boardYear;
-    if (!year) return;
-    selectFolder(year, season);
-    const active = elements.boardList.querySelector('[aria-current="true"]');
-    if (active) active.focus();
-    else folders.querySelector(`[data-folder-key="${year}-${season}"]`)?.focus({ preventScroll: true });
-  });
   add.addEventListener("click", () => {
     const targetSeason = workspaceFolder.season || season;
     if (targetSeason === season) return createBoard();
@@ -7515,13 +7559,14 @@ function bindWorkspaceLibrary(season, render, createBoard, guardNavigation, init
     if (!link || event.defaultPrevented || event.button > 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     void guardNavigation(link, () => {
-      rememberWorkspaceListView(link.href);
+      rememberWorkspaceListView(link.href, true, link.closest("[data-list-key]"));
       location.assign(link.href);
     });
   });
-  const releaseListScroll = () => { pendingWorkspaceListScroll = null; };
+  const releaseListScroll = () => releaseWorkspaceListView();
   elements.boardList.addEventListener("wheel", releaseListScroll, { passive: true });
   elements.boardList.addEventListener("pointerdown", releaseListScroll);
+  elements.boardList.addEventListener("keydown", releaseListScroll);
   elements.searchButton.addEventListener("click", releaseListScroll, { capture: true });
   elements.boardSearchInput.addEventListener("input", releaseListScroll, { capture: true });
   elements.clearSearchButton.addEventListener("click", releaseListScroll, { capture: true });
@@ -7838,27 +7883,14 @@ function replaceWorkspaceBoardRow(container, record, season, activeBoard) {
   const scrollTop = elements.boardList.scrollTop;
   container.replaceWith(row);
   if (selectedWorkspaceRow === container) renderWorkspaceBoardSelection(season, activeBoard);
-  if (pendingWorkspaceListScroll === null && elements.boardList.scrollTop !== scrollTop) {
-    elements.boardList.scrollTop = scrollTop;
-  }
+  if (pendingWorkspaceListView) holdWorkspaceListView(false);
+  else if (elements.boardList.scrollTop !== scrollTop) elements.boardList.scrollTop = scrollTop;
   restoreWorkspaceRowFocus(focused, row);
 }
 
 function renderWorkspaceBoardSelection(season, activeBoard) {
   workspaceSelectionBoard = activeBoard || null;
-  const activeYear = getBoardYear(activeBoard);
-  const folderNotice = document.getElementById("boardFolderLocation");
-  const activeOutsideFolder = workspaceFolder.year && (activeYear !== workspaceFolder.year ||
-    (workspaceFolder.season && workspaceFolder.season !== season));
-  const hideNotice = !activeYear || !activeOutsideFolder;
-  if (folderNotice.hidden !== hideNotice) folderNotice.hidden = hideNotice;
-  if (!folderNotice.hidden) {
-    const text = document.getElementById("boardFolderLocationText");
-    const message = `열린 대지는 ${activeYear}년 ${workspaceSeasonNames[season]} 폴더에 있습니다.`;
-    if (text.textContent !== message) text.textContent = message;
-    const openFolder = document.getElementById("boardFolderLocationOpen");
-    if (openFolder.dataset.boardYear !== activeYear) openFolder.dataset.boardYear = activeYear;
-  }
+  // An open board outside the chosen folder is not announced (사용자 지시 2026-12-10: no in-between notice).
   const id = season === "seojung" ? activeBoard?.shareCode : activeBoard?.id;
   const row = id && renderedWorkspaceRows.get(`${season}:${id}`)?.element;
   const next = row?.parentElement === elements.boardList ? row : null;
@@ -8045,7 +8077,7 @@ function renderWorkspaceBoardRows(currentRows, season, search, {
   const changed = rows.length !== previous.length || rows.some((row, index) => row !== previous[index]);
   if (changed) {
     const focused = target.contains(document.activeElement) ? document.activeElement : null;
-    const scrollTop = pendingWorkspaceListScroll ?? target.scrollTop;
+    const scrollTop = target.scrollTop;
     const kept = new Set(rows);
     if (!previous.some(row => kept.has(row))) {
       const replacement = document.createDocumentFragment();
@@ -8072,7 +8104,7 @@ function renderWorkspaceBoardRows(currentRows, season, search, {
       }
       if (detached) target.append(detached);
     }
-    if (pendingWorkspaceListScroll === null && scrollTop > 0 && target.scrollTop !== scrollTop) {
+    if (pendingWorkspaceListView === null && scrollTop > 0 && target.scrollTop !== scrollTop) {
       target.scrollTop = scrollTop;
     }
     if (focused && document.activeElement !== focused) {
@@ -8080,13 +8112,10 @@ function renderWorkspaceBoardRows(currentRows, season, search, {
       restoreWorkspaceRowFocus(focused, rows.find(row => row.dataset.listKey === key));
     }
   }
-  if (pendingWorkspaceListScroll !== null) {
-    if (Math.abs(target.scrollTop - pendingWorkspaceListScroll) > 1) target.scrollTop = pendingWorkspaceListScroll;
-    if (target.scrollTop >= pendingWorkspaceListScroll - 1 ||
-        (!elements.mainLayout.inert && !waitingForCurrent && !waitingForOther)) {
-      pendingWorkspaceListScroll = null;
-    }
-  }
+  // Carried rows are replaced and rows of the other season arrive later, each moving the rows below them;
+  // the remembered row is put back after every render until the list is final.
+  holdWorkspaceListView(!elements.mainLayout.inert && !waitingForCurrent && !waitingForOther &&
+    !(hasWorkspaceHandoff && workspaceListPreview));
   renderWorkspaceBoardSelection(season, activeBoard);
 }
 
@@ -9906,21 +9935,126 @@ function drawPrintPhoto(
   ctx.restore();
 }
 
-// A photo close to the box shape (an ordinary landscape shot) fills the box and loses at most a fifth of one side;
-// any other shape, such as a portrait photo, fits whole so its top and bottom are not cut off.
+// A photo fills its 120×80 box without being cut (사용자 결정 2026-12-10 '늘리기+흐린 배경'). A photo close to the box
+// shape (an ordinary landscape shot, width 1.2~1.875 times the height) is stretched to the box; any other shape, such
+// as a portrait or square photo, is fitted whole over a blurred copy of itself that fills the rest of the box.
+// The photo card on screen follows the same rule (applyPreviewPhotoFit).
+function photoFitMode(sourceWidth, sourceHeight, boxRatio) {
+  const cropWidth = Math.min(sourceWidth, sourceHeight * boxRatio);
+  const cropHeight = Math.min(sourceHeight, sourceWidth / boxRatio);
+  return cropWidth * cropHeight >= sourceWidth * sourceHeight * 0.8 ? "fill" : "fit";
+}
+
+// The blurred copy is the middle of the photo in the box shape, made tiny (72 pixels wide) and averaged there; the
+// caller stretches it to the box, so no browser filter support is needed. null when the pixels cannot be read, and
+// then the box stays plain behind the photo (never a sharp copy).
+function blurredPhotoBackdrop(image, boxRatio) {
+  try {
+    const sourceWidth = image.naturalWidth || image.width;
+    const sourceHeight = image.naturalHeight || image.height;
+    let sw = Math.min(sourceWidth, sourceHeight * boxRatio);
+    let sh = Math.min(sourceHeight, sourceWidth / boxRatio);
+    let sx = (sourceWidth - sw) / 2;
+    let sy = (sourceHeight - sh) / 2;
+    let source = image;
+    const width = 72;
+    const height = Math.max(1, Math.round(width / boxRatio));
+    // Halving step by step averages the whole photo instead of sampling a few of its pixels.
+    while (sw / 2 >= width * 2) {
+      const step = document.createElement("canvas");
+      step.width = Math.round(sw / 2);
+      step.height = Math.max(1, Math.round(sh / 2));
+      const stepContext = step.getContext("2d");
+      stepContext.imageSmoothingQuality = "high";
+      stepContext.drawImage(source, sx, sy, sw, sh, 0, 0, step.width, step.height);
+      source = step;
+      sx = 0;
+      sy = 0;
+      sw = step.width;
+      sh = step.height;
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    context.imageSmoothingQuality = "high";
+    context.drawImage(source, sx, sy, sw, sh, 0, 0, width, height);
+    const pixels = context.getImageData(0, 0, width, height);
+    blurPhotoPixels(pixels.data, width, height, 2, 3);
+    context.putImageData(pixels, 0, 0);
+    return canvas;
+  } catch {
+    return null;
+  }
+}
+
+// Box blur on RGBA bytes, rows then columns, repeated; the border pixel stands in beyond the edges.
+function blurPhotoPixels(data, width, height, radius, passes) {
+  const line = new Float32Array(Math.max(width, height) * 4);
+  const blurLine = (count, offset, stride) => {
+    for (let index = 0; index < count; index++) {
+      for (let channel = 0; channel < 4; channel++) line[index * 4 + channel] = data[offset + index * stride + channel];
+    }
+    for (let index = 0; index < count; index++) {
+      for (let channel = 0; channel < 4; channel++) {
+        let sum = 0;
+        for (let step = -radius; step <= radius; step++) {
+          sum += line[Math.min(count - 1, Math.max(0, index + step)) * 4 + channel];
+        }
+        data[offset + index * stride + channel] = sum / (radius * 2 + 1);
+      }
+    }
+  };
+  for (let pass = 0; pass < passes; pass++) {
+    for (let row = 0; row < height; row++) blurLine(width, row * width * 4, 4);
+    for (let column = 0; column < width; column++) blurLine(height, column * 4, width * 4);
+  }
+}
+
 function drawCuringPrintPhoto(ctx, image, x, y, width, height) {
   const sourceWidth = image.naturalWidth;
   const sourceHeight = image.naturalHeight;
   if (!(sourceWidth > 0 && sourceHeight > 0)) throw new Error("출력 사진 크기를 확인하지 못했습니다.");
-  const targetRatio = width / height;
-  const cropWidth = Math.min(sourceWidth, sourceHeight * targetRatio);
-  const cropHeight = Math.min(sourceHeight, sourceWidth / targetRatio);
-  if (cropWidth * cropHeight < sourceWidth * sourceHeight * 0.8) {
-    drawContainedPrintImage(ctx, image, x, y, width, height);
+  if (photoFitMode(sourceWidth, sourceHeight, width / height) === "fill") {
+    ctx.drawImage(image, x, y, width, height);
     return;
   }
-  ctx.drawImage(image, (sourceWidth - cropWidth) / 2, (sourceHeight - cropHeight) / 2,
-    cropWidth, cropHeight, x, y, width, height);
+  const backdrop = blurredPhotoBackdrop(image, width / height);
+  if (backdrop) {
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(backdrop, x, y, width, height);
+    ctx.restore();
+  }
+  drawContainedPrintImage(ctx, image, x, y, width, height);
+}
+
+// On screen the card shows the photo in the same 3:2 box as the print: stretched, or whole over its blurred copy.
+// The mark and the copy follow the image's current source; a failed image keeps neither.
+function applyPreviewPhotoFit(image) {
+  const width = image.naturalWidth;
+  const height = image.naturalHeight;
+  const mode = width > 0 && height > 0 ? photoFitMode(width, height, PRINT_PHOTO_WIDTH_MM / PRINT_PHOTO_HEIGHT_MM) : "";
+  let backdrop = "";
+  if (mode === "fit") {
+    try {
+      const canvas = blurredPhotoBackdrop(image, PRINT_PHOTO_WIDTH_MM / PRINT_PHOTO_HEIGHT_MM);
+      if (canvas) backdrop = `url("${canvas.toDataURL("image/png")}")`;
+    } catch { /* The box stays plain behind the photo. */ }
+  }
+  if (mode) image.dataset.photoFit = mode;
+  else delete image.dataset.photoFit;
+  if (backdrop) image.style.backgroundImage = backdrop;
+  else image.style.removeProperty("background-image");
+}
+
+// Both seasons' photo cards (서중 day grid and 한중 board), every time an image loads or fails.
+for (const eventName of ["load", "error"]) {
+  document.addEventListener(eventName, (event) => {
+    const image = event.target;
+    if (image instanceof HTMLImageElement && image.matches(".photo-preview-button img")) applyPreviewPhotoFit(image);
+  }, true);
 }
 
 function drawContainedPrintImage(ctx, image, x, y, width, height) {
@@ -13404,7 +13538,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       const { year, season } = workspaceFolder;
       const row = renderedWorkspaceRows.get(`hanjung:${board.id}`);
       const view = renderedWinterListView;
-      if (winterCatalogLoading || pendingWorkspaceListScroll !== null || state.boards.get(board.id) !== board || !accessible(board) || board.deletedAt ||
+      if (winterCatalogLoading || pendingWorkspaceListView !== null || state.boards.get(board.id) !== board || !accessible(board) || board.deletedAt ||
           view?.keyword !== keyword || view.year !== year || view.season !== season || view.scope !== accountScope() ||
           row?.element?.parentElement !== elements.boardList || row.pourDate !== String(board.pourDate || "") ||
           !matchesWinterBoardSearch(board, createBoardSearch(keyword))) {
@@ -13424,7 +13558,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       const showWeatherStatus = state.daySlotAdmin && canManageWinterDaySlots();
       const today = getSeoulTodayDateKey();
       const weatherChecking = isSummerRainCheckInProgress();
-      if (winterListFrame || winterCatalogLoading || pendingWorkspaceListScroll !== null ||
+      if (winterListFrame || winterCatalogLoading || pendingWorkspaceListView !== null ||
           view?.keyword !== keyword || view.year !== year || view.season !== season || view.scope !== accountScope() ||
           view.summerLinkBase !== url.href || view.summerStatus !== "ready" || otherSeasonListStatus !== "ready" ||
           view.showWeatherStatus !== showWeatherStatus || view.today !== (previousDate || today) ||
@@ -14167,7 +14301,7 @@ if (document.documentElement.dataset.season === "hanjung") {
     function insertNewWinterListRow(board) {
       const view = renderedWinterListView, target = elements.boardList;
       // A new draft uses today's date, whose year is already present in the folder navigation.
-      if (!view || winterListFrame || pendingWorkspaceListScroll !== null || winterCatalogLoading ||
+      if (!view || winterListFrame || pendingWorkspaceListView !== null || winterCatalogLoading ||
           byId("board-filter").value || view.keyword || workspaceFolder.year || workspaceFolder.season ||
           view.year || view.season || view.scope !== accountScope() || view.today !== board.pourDate ||
           !target.firstElementChild?.classList.contains("board-list-item") ||
@@ -16123,7 +16257,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       return forecast?.inventorySignature ?? (forecast?.images || []).map(image => image.imageSha256 || "").join("|");
     }
 
-    // A quiet screen-only line under the preview pages: shown only while evidence is not attached, or when
+    // A quiet screen-only line under the preview pages: shown only when the evidence could not be loaded, or when
     // the morning and afternoon verdicts differed.
     // It sits right after the preview body, so the reserved page frames keep their height while it changes.
     function setPreviewEvidenceStatus(area, text) {
@@ -16149,32 +16283,29 @@ if (document.documentElement.dataset.season === "hanjung") {
       return { D: shortDate(board.pourDate), S: shortDate(weather.addDate(board.pourDate, -1)), A: area.split(" ").pop() };
     }
 
-    // Text before the lookup settles; null means no lookup is started for this board.
+    // Nothing is shown while the lookup runs (사용자 지시 2026-12-10: no in-between text); "" clears the line of the
+    // board shown before, null keeps it for a result that is already cached and is applied at once.
     function forecastStatusBefore(board) {
       if (!automaticForecastEvidence || (forecastEvidenceFrom && board.pourDate < forecastEvidenceFrom)) return "";
       if (!board.part?.trim() || board.pourDate > weather.addDate(weather.dateKey(), 1) || !localWeatherCaptureArea(board)) return "";
-      const key = forecastLookupKey(board);
-      if (forecastResultCache.has(key)) return null;
-      const { A, D } = forecastStatusLabels(board);
-      return `기상증빙 확인 중 · ${A} ${D} 타설분`;
+      return forecastResultCache.has(forecastLookupKey(board)) ? null : "";
     }
 
+    // Only a real problem is shown (사용자 지시 2026-12-08·12-10): the lookup failed, or the morning and afternoon
+    // releases disagreed. Any other date without usable evidence (none collected, numbers without the screens, a
+    // record that fails its checks) simply has no evidence page, with no text.
     function forecastStatusAfter(board, forecast) {
       if (!automaticForecastEvidence || (forecastEvidenceFrom && board.pourDate < forecastEvidenceFrom)) return "";
-      // Two or more days ahead the evidence cannot exist yet; tomorrow's stored records are still checked below.
+      // Two or more days ahead the evidence cannot exist yet; tomorrow's stored records are still checked.
       if (board.pourDate > weather.addDate(weather.dateKey(), 1)) return "";
-      const { A, S } = forecastStatusLabels(board, forecast);
-      if (hasOriginalForecastPair(forecast) || forecast.images[0]?.section === "three-hour") {
-        if (!forecast.selectionNote) return "";
-        const issued = Date.parse(forecast.images.find(image => image.issuedAt)?.issuedAt);
-        const time = Number.isFinite(issued) ? new Date(issued + 9 * 3_600_000).toISOString().slice(11, 16) + " " : "";
-        return `기상증빙 · ${S} ${time}발표 (${A}) · 오전·오후 발표의 판정이 달라 최신 발표를 적용했습니다`;
-      }
-      if (forecast.images.length) return forecast.error || "";
+      // A stored area that is not collected can never print evidence until another area is chosen.
+      if (!localWeatherCaptureArea(board)) return forecast.error || "";
       if (forecast.state === "unavailable") return "기상증빙을 불러오지 못했습니다 · 연결을 확인한 뒤 다시 열어 주세요.";
-      // A date without a collected screen shows no notice; the evidence page is simply absent (사용자 지시 2026-12-09).
-      if (forecast.state === "missing") return "";
-      return forecast.error || "";
+      if (!forecast.selectionNote || !(hasOriginalForecastPair(forecast) || forecast.images[0]?.section === "three-hour")) return "";
+      const { A, S } = forecastStatusLabels(board, forecast);
+      const issued = Date.parse(forecast.images.find(image => image.issuedAt)?.issuedAt);
+      const time = Number.isFinite(issued) ? new Date(issued + 9 * 3_600_000).toISOString().slice(11, 16) + " " : "";
+      return `기상증빙 · ${S} ${time}발표 (${A}) · 오전·오후 발표의 판정이 달라 최신 발표를 적용했습니다`;
     }
 
     function schedulePreview(delay = 0) {

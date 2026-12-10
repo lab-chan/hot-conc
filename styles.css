@@ -2702,19 +2702,6 @@ body:not(.admin-mode) .admin-only {
   white-space: nowrap;
 }
 
-.board-folder-location {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px 8px;
-  margin: 8px 10px;
-  padding: 6px 8px;
-  border: 1px solid var(--workspace-border);
-  border-radius: 8px;
-  color: var(--ink);
-  font-size: 13px;
-}
-
 @media screen {
   body:has(.curing-workspace) { background: #eef2f5; }
 
@@ -3289,7 +3276,10 @@ body:not(.admin-mode) .admin-only {
     height: auto;
     aspect-ratio: 3 / 2;
     object-fit: contain;
+    background: center / 100% 100% no-repeat;
   }
+  /* Same box as the print: a landscape photo near 3:2 is stretched, others sit whole over their blurred copy (app.js). */
+  .day-workspace .photo-preview-button img[data-photo-fit="fill"] { object-fit: fill; }
   .day-workspace .day-card-body { padding: 7px; }
 
   .curing-workspace .preview-section { padding: 0; }
