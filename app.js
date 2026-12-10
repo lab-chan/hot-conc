@@ -6787,11 +6787,18 @@ function getWinterSharedRoom() {
 async function winterRoomRpc(room, operation, parameters = {}) {
   const config = window.HANJUNG_CONFIG;
   if (!room || !config?.supabaseUrl || !config.supabasePublishableKey) throw new Error("현장 공유 주소를 확인하세요.");
-  const response = await fetch(config.supabaseUrl.replace(/\/$/, "") + "/rest/v1/rpc/hanjung_room_" + operation, {
-    method: "POST", credentials: "omit", redirect: "error", cache: "no-store", referrerPolicy: "no-referrer",
-    headers: { apikey: config.supabasePublishableKey, "Content-Type": "application/json" },
-    body: JSON.stringify({ ...parameters, p_key: room.key }), signal: requestTimeoutSignal(15_000),
-  });
+  let response;
+  try {
+    response = await fetch(config.supabaseUrl.replace(/\/$/, "") + "/rest/v1/rpc/hanjung_room_" + operation, {
+      method: "POST", credentials: "omit", redirect: "error", cache: "no-store", referrerPolicy: "no-referrer",
+      headers: { apikey: config.supabasePublishableKey, "Content-Type": "application/json" },
+      body: JSON.stringify({ ...parameters, p_key: room.key }), signal: requestTimeoutSignal(15_000),
+    });
+  } catch (error) {
+    // A dropped connection or the 15-second limit. The browser's own words ("Failed to fetch", "Load failed",
+    // "signal timed out") would otherwise reach the board screen as they are; the change stays on this device.
+    throw Object.assign(new Error("현장 공유 서버에 연결하지 못했습니다."), { cause: error });
+  }
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     throw winterRoomResponseError(response.status, body?.code);
