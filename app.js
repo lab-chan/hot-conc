@@ -16190,6 +16190,25 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (!available) setPreviewEvidenceStatus(area, "");
       area.toggleAttribute("aria-busy", Boolean(available));
       renderVisiblePreview();
+      scheduleEvidencePrefetch(board);
+    }
+
+    // On a phone the preview sits below the editor and is drawn only when it comes into view, so the evidence (two
+    // original records of about 0.5 MB each) was first requested when PDF was pressed: 2.7 s on a slow line
+    // (2026-12-11 측정). An opened board now reads it shortly after opening, through the same caches the preview and
+    // PDF use (사용자 결정 2026-12-11 ‘한중 PDF 미리 받기’: about 1 MB more data per opened date with evidence).
+    let evidencePrefetchTimer = 0;
+    function scheduleEvidencePrefetch(board) {
+      window.clearTimeout(evidencePrefetchTimer);
+      if (!board?.part?.trim() || !forecastLookupKey(board) || board.pourDate > weather.addDate(weather.dateKey(), 1) ||
+          navigator.connection?.saveData) return;
+      evidencePrefetchTimer = window.setTimeout(() => {
+        // The opened board's record object is replaced as its shared copy arrives; the date and area decide the read.
+        const now = current();
+        if (now?.id !== board.id || forecastLookupKey(now) !== forecastLookupKey(board) || !now.part?.trim() ||
+            document.hidden || navigator.onLine === false) return;
+        Promise.resolve(outputEvidence(now)).catch(() => {});
+      }, 800);
     }
 
     function renderVisiblePreview() {
