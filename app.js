@@ -6803,7 +6803,13 @@ async function winterRoomRpc(room, operation, parameters = {}) {
     const body = await response.json().catch(() => null);
     throw winterRoomResponseError(response.status, body?.code);
   }
-  return response.json();
+  try {
+    return await response.json();
+  } catch (error) {
+    // A body cut off on the way, or a site Wi-Fi sign-in page answering with its own HTML: the browser's JSON words
+    // ("Unexpected token '<'") stay off the board screen, as for a dropped connection; the change stays on this device.
+    throw Object.assign(new Error("현장 공유 서버에 연결하지 못했습니다."), { cause: error });
+  }
 }
 
 function winterRoomResponseError(status, code) {
@@ -6869,6 +6875,9 @@ async function readInactiveWinterBoardSummaries(sharedRows) {
     for (const { cloudScoped, cloudRevision, pendingEdit, ...row } of cached.value.boards) {
       if (cloudScoped && (!sameAccess || credentialsDenied)) continue;
       const server = rows.get(row.id);
+      // A copy that once reached the room and is missing from the full shared list was removed there (7 days after
+      // its delete). Only the list leaves it out; the 한중 season marks the copy after asking the room (20261210-1).
+      if (!server && sharedAvailable && cloudScoped && cloudRevision > 0 && !pendingEdit) continue;
       if (!server || pendingEdit || cloudRevision >= server.revision) rows.set(row.id, row);
       else if (server && Number.isFinite(row.deviceBytes)) server.deviceBytes = row.deviceBytes;
     }
@@ -14742,7 +14751,8 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (action === "delete") {
         if (!state.daySlotAdmin || !canManageWinterDaySlots() || !hasPhotoAttachment(previousPhoto)) return;
         const photos = board.photos.slice();
-        const { blob, takenAt, asset, ...slot } = previousPhoto;
+        // The camera time goes with the photo, so the day is empty again for photos placed without a chosen day.
+        const { blob, takenAt, asset, capturedAt, ...slot } = previousPhoto;
         photos[index] = index >= HANJUNG_DEFAULT_DAY_COUNT ? { ...slot, addedDay: true } : slot;
         void commitWinterPhotoDeletion(board, index, photos, "사진", "이 일차의 사진을 삭제할까요?");
         return;
@@ -15729,6 +15739,10 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (localForecastEvidence && !databaseRead) readers.push(readLocal);
       if (!readers.length) return { images: [], error: "공개 기상증빙 보관소가 아직 연결되지 않았습니다." };
       let unavailable = false;
+      // A round (or other record) that could not be read still lets the other round print as before, but the result
+      // keeps the failure (2026-12-11): it is not cached, the area stays the board's own, and the line under the
+      // preview says so. Until 20261211-2 such a result looked complete and was kept for later outputs.
+      const marked = result => unavailable && !result.state ? { ...result, state: "unavailable" } : result;
       let invalid = false;
       let singleImage = null;
       let dailyFallback = null;
@@ -15805,7 +15819,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         if (attached !== null) {
           const images = await forecastEvidenceImages(attached, area, targetDate, "manual");
           if (!scheduled.size && images.some(image => image.section === "hourly48")) {
-            return { images, ...await temperatureSources(attached, images) };
+            return marked({ images, ...await temperatureSources(attached, images) });
           }
           if (!dailyFallback || images.some(image => image.section === "hourly-prefix")) manualFallback = { record: attached, images };
         }
@@ -15833,16 +15847,16 @@ if (document.documentElement.dataset.season === "hanjung") {
       // Prefer scheduled originals. The previous-day preview retains its own capture time.
       for (const [slot, slotTime] of [...forecastSlots, ["preview", null]]) {
         if (slot === "preview") {
-          if (scheduled.size) return weather.selectFieldForecast([...scheduled.values()]);
+          if (scheduled.size) return marked(weather.selectFieldForecast([...scheduled.values()]));
           if (manualFallback) {
             const { record, images } = manualFallback;
-            return { images, ...await temperatureSources(record, images) };
+            return marked({ images, ...await temperatureSources(record, images) });
           }
           if (dailyFallback) {
             const { record, images, preferred } = dailyFallback;
             const nativeHourly = record.threeHourArchiveVersion === 1 || record.hourlyCoverage?.intervalMinutes === 60;
-            return { images: nativeHourly ? [images[0], { ...images[1], hourlyDirectMissing: true }] : images,
-              ...await temperatureSources(record, images), preferred };
+            return marked({ images: nativeHourly ? [images[0], { ...images[1], hourlyDirectMissing: true }] : images,
+              ...await temperatureSources(record, images), preferred });
           }
         }
         if (scheduled.get(slot)?.chartAssessment?.status && scheduled.get(slot).chartAssessment.status !== "insufficient") continue;
@@ -15867,7 +15881,7 @@ if (document.documentElement.dataset.season === "hanjung") {
             }
             const candidate = { images, chartAssessment: standaloneForecastAssessment(record, chart, targetDate) ||
               weather.fieldForecastAssessment(targetDate, null) };
-            if (slot === "preview") return candidate;
+            if (slot === "preview") return marked(candidate);
             scheduled.set(slot, candidate);
             break;
           } catch { invalid = true; }
@@ -15992,7 +16006,8 @@ if (document.documentElement.dataset.season === "hanjung") {
           if (reader?.listed() && !result.images.length && await reader.inventory().then(() => false, () => true)) {
             result = { ...result, state: "unavailable" };
           }
-          if (reader?.listed() && (result.images.length || result.state === "missing")) {
+          // A result with a failed read is not kept: the next output reads again (2026-12-11).
+          if (reader?.listed() && result.state !== "unavailable" && (result.images.length || result.state === "missing")) {
             const signature = await reader.inventory().then(forecastInventorySignature, () => null);
             if (signature !== null && forecastEvidenceCache.get(key) === entry) {
               forecastEvidenceCache.delete(key);
@@ -16004,7 +16019,8 @@ if (document.documentElement.dataset.season === "hanjung") {
             }
           }
           // Only keep the preferred afternoon record after resolving a request.
-          if ((isAdvanceLookup || !result.preferred || !result.images.some(image => image.section === "hourly48")) &&
+          if ((isAdvanceLookup || result.state === "unavailable" || !result.preferred ||
+              !result.images.some(image => image.section === "hourly48")) &&
               forecastEvidenceCache.get(key) === entry) forecastEvidenceCache.delete(key);
           return result;
         }, error => {
@@ -17372,9 +17388,10 @@ if (document.documentElement.dataset.season === "hanjung") {
     // mark, the curing method, the pour time or a confirmed forecast. A board deleted before it went up never goes up.
     const winterShareQuietMs = 60_000;
 
+    // An added day alone is no record (it only keeps the day count), so a blank board with one stays on this device.
     function hasWinterBoardRecord(board) {
       return Boolean(board.lock || board.pendingCapture || board.pouredAt || board.curingMethod ||
-        (board.photos || []).some(hasWinterPhotoSlotRecord));
+        (board.photos || []).some(photo => !availableForWinterPhotoBatch(photo)));
     }
 
     // 0 when the board may go up now; otherwise when it may (Infinity until its part is written).
@@ -17475,6 +17492,15 @@ if (document.documentElement.dataset.season === "hanjung") {
         const stillCurrent = await queue(async () => {
           const saved = await readStoredRecord("boards", id);
           if (saved?.cloudPending?.id !== pending.id) return false;
+          // The earlier attempt reached the server though its reply was lost. Record that revision before the attempt
+          // is replaced, or a failed send of this edit makes the retry read the board as changed on another device
+          // (2026-12-11). The local revision of that attempt is unknown; the old one never matches a newer draft.
+          if (previousAttemptCommitted && (!saved.cloudLink || Number(saved.cloudLink.remoteRevision) < Number(remote.revision))) {
+            const link = { author, remoteRevision: remote.revision, localRevision: saved.cloudLink?.localRevision ?? 0 };
+            saved.cloudLink = link;
+            const opened = state.boards.get(id);
+            if (opened && opened.cloudScope === author) opened.cloudLink = link;
+          }
           saved.cloudAttempt = { scope: author, id: pending.id };
           await write("boards", saved, saved.revision);
           return true;
