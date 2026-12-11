@@ -9900,33 +9900,9 @@ function drawPrintPhoto(
     const entry = printContext ? printContext.entries?.[day] : undefined;
     const sourceEntry = printContext ? entry : getEntry(day);
     if (normalizePhotoType(photoType) === PHOTO_TYPES.CURING && isRainHoldEntry(sourceEntry)) {
-      const statuses = getPrintRainAuditStatuses(
-        { [day]: sourceEntry },
-        [day],
-        printContext?.pourDate ?? state.pourDate,
-        photoType,
-        printContext?.rainAuditStatuses,
-      );
-      const statusLabels = {
-        confirmed: "",
-        mismatch: "우천 현장확인",
-        "no-data": "우천 자료없음",
-        future: "우천예정·미집계",
-        pending: "우천 확인중",
-      };
-      const evidenceNotice = (printContext?.rainEvidenceNotices ??
-        getPrintRainEvidenceNotices({ [day]: sourceEntry }, [day], printContext?.pourDate ?? state.pourDate, photoType))[day];
-      const statusLabel = statusLabels[statuses[day]] ?? statusLabels.pending;
-      const lines = [
-        [RAIN_HOLD_TEXT, 13],
-        [statusLabel, 11],
-        [evidenceNotice, 10],
-      ].filter(([text]) => Boolean(text));
-      const lineHeight = printMm(7);
-      const textY = photoY + (photoH - lineHeight * lines.length) / 2;
-      lines.forEach(([text, size], index) => {
-        drawCenteredPrintText(ctx, text, photoX, textY + lineHeight * index, photoW, lineHeight, size, "Batang, serif");
-      });
+      // Only the hold text is printed (사용자 지시 2026-12-11 “문구 찍지 말라고”): until 20261211-3 the cell also printed
+      // the weather check state (‘우천 현장확인’, ‘우천 자료없음’, ‘우천예정·미집계’, ‘우천 확인중’) and an older-data note.
+      drawCenteredPrintText(ctx, RAIN_HOLD_TEXT, photoX, photoY, photoW, photoH, 13, "Batang, serif");
     } else {
       drawCenteredPrintText(
         ctx,
