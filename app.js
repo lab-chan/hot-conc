@@ -7288,6 +7288,12 @@ function recentWorkspaceRows(destination) {
       destination.origin !== location.origin || destination.pathname !== location.pathname ||
       destination.searchParams.get("mode") === document.documentElement.dataset.season ||
       weatherMismatchFilterActive || elements.boardList.children.length > 400) return null;
+  const rows = workspaceRowSnapshot();
+  return rows.length ? { scope, checked, rows } : null;
+}
+
+// The rows on screen in the handoff form [season, id, pourDate, title, dateText, count]; device-only rows are left out.
+function workspaceRowSnapshot() {
   const rows = [];
   for (const element of elements.boardList.children) {
     const key = element.dataset.listKey;
@@ -7300,7 +7306,29 @@ function recentWorkspaceRows(destination) {
       element.querySelector(".board-date")?.textContent || "",
       element.querySelector(".board-primary-count > .board-count")?.textContent || ""]);
   }
-  return rows.length ? { scope, checked, rows } : null;
+  return rows;
+}
+
+// index.html shows these rows on the next normal open until the shared lists are read (2026-12-11). Saved only for a
+// final list: both seasons confirmed from the server, no search or weather filter, nothing still loading.
+const workspaceSavedListKey = "concrete-photo-board-ui:startup-list";
+let workspaceStartupListTimer = 0;
+function scheduleWorkspaceStartupListSave() {
+  if (!hasWorkspaceHandoff || workspaceStartupListTimer) return;
+  workspaceStartupListTimer = window.setTimeout(() => {
+    workspaceStartupListTimer = 0;
+    try {
+      const scope = workspaceHandoffScope();
+      if (!scope || !workspaceLastConfirmed.seojung || !workspaceLastConfirmed.hanjung || workspaceListPreview ||
+          weatherMismatchFilterActive || (!elements.boardSearchBar.hidden && elements.boardSearchInput.value) ||
+          elements.boardList.children.length > 400) return;
+      const rows = workspaceRowSnapshot();
+      if (!rows.length || rows.length !== elements.boardList.children.length) return;
+      const value = JSON.stringify({ scope, saved: Date.now(), year: workspaceFolder.year || "",
+        folder: workspaceFolder.season || "", rows });
+      localStorage.setItem(workspaceSavedListKey, value);
+    } catch { /* A full or blocked storage only means the next open waits for the shared lists. */ }
+  }, 1000);
 }
 
 function addWorkspaceHandoffRows(records, season, search, currentUnavailable, includeOther) {
@@ -8126,6 +8154,7 @@ function renderWorkspaceBoardRows(currentRows, season, search, {
   holdWorkspaceListView(!elements.mainLayout.inert && !waitingForCurrent && !waitingForOther &&
     !(hasWorkspaceHandoff && workspaceListPreview));
   renderWorkspaceBoardSelection(season, activeBoard);
+  if (!waitingForCurrent && !waitingForOther && !messages.length && !search && records.length) scheduleWorkspaceStartupListSave();
 }
 
 function renderSelectedBoardOverview(season, board, progress, showWeatherStatus = false) {
@@ -9038,25 +9067,14 @@ function setPrintPreviewUpdating(updating) {
 
 let renderedSummerPrintWeather = null;
 
-function getSummerPrintRainKey() {
-  if (activePhotoType !== PHOTO_TYPES.CURING || !state.shareCode) return "";
-  const slots = getPrintSlots();
-  if (!slots.some(day => isRainHoldEntry(state.entries[day]))) return "";
-  return JSON.stringify([
-    getPrintRainAuditStatuses(state.entries, slots, state.pourDate),
-    getPrintRainEvidenceNotices(state.entries, slots, state.pourDate),
-  ]);
-}
-
+// The rain-hold cell prints only the hold text since 20261211-4, so arriving rain data no longer changes the print and
+// no longer redraws it (until then each weather arrival rebuilt the preview of a board with a rain hold).
 function updateSummerPrintWeather(view) {
-  const key = getSummerPrintRainKey();
-  if (!matchesSummerEditorWeatherView(renderedSummerPrintWeather?.view, view) || renderedSummerPrintWeather.key !== key) {
-    renderPrintArea({ weather: { view, key } });
-  }
+  if (!matchesSummerEditorWeatherView(renderedSummerPrintWeather?.view, view)) renderPrintArea({ weather: { view } });
 }
 
 function renderPrintArea({ typing = false, weather } = {}) {
-  renderedSummerPrintWeather = weather || { view: getSummerEditorWeatherView(), key: getSummerPrintRainKey() };
+  renderedSummerPrintWeather = weather || { view: getSummerEditorWeatherView() };
   const dateIssue = getCurrentCloudBoardDateIssueReason();
   const checkingSharedBoard = currentCloudRead?.status === "pending" && isCurrentCloudRead(currentCloudRead);
   if (dateIssue || checkingSharedBoard || !state.shareCode || (dbClient && !state.boardId)) {
@@ -9352,8 +9370,6 @@ function createPrintRenderContext(photoType = activePhotoType) {
     entries,
     settings,
     slots,
-    rainAuditStatuses: getPrintRainAuditStatuses(entries, slots, pourDate, normalizedType),
-    rainEvidenceNotices: getPrintRainEvidenceNotices(entries, slots, pourDate, normalizedType),
   };
 }
 
@@ -9375,34 +9391,6 @@ function createPrintEntriesSnapshot(entries) {
     };
   });
   return snapshot;
-}
-
-function getPrintRainAuditStatuses(entries, slots, pourDate, photoType = activePhotoType, capturedStatuses = null) {
-  const statuses = {};
-  if (normalizePhotoType(photoType) !== PHOTO_TYPES.CURING) return statuses;
-  slots.forEach((day) => {
-    if (!isRainHoldEntry(entries?.[day])) return;
-    statuses[day] = capturedStatuses && Object.prototype.hasOwnProperty.call(capturedStatuses, day)
-      ? capturedStatuses[day]
-      : getRainAuditStatus(pourDate, day);
-  });
-  return statuses;
-}
-
-function getPrintRainEvidenceNotices(entries, slots, pourDate, photoType = activePhotoType) {
-  const notices = {};
-  if (!weatherHasSuccessfulLoad || normalizePhotoType(photoType) !== PHOTO_TYPES.CURING) return notices;
-  const previousSnapshot = weatherLoadState !== "loaded" || Boolean(weatherLiveWarning);
-  slots.forEach((day) => {
-    if (!isRainHoldEntry(entries?.[day])) return;
-    const previous = getWeatherRecord(getDateKeyForPourDay(pourDate, day));
-    if (!previous || (!previousSnapshot && !previous.retained)) return;
-    const fetchedAt = previous.fetchedAt || (previous.retained ? "" : weatherFetchedAt);
-    notices[day] = Number.isFinite(Date.parse(fetchedAt))
-      ? `이전 기상자료 · ${formatDateTime(fetchedAt)} 조회`
-      : "이전 기상자료 · 조회 시각 미확인";
-  });
-  return notices;
 }
 
 function getPrintImageSignature(printContext = null, exportSignature = false) {
@@ -9437,15 +9425,6 @@ function getPrintImageSignature(printContext = null, exportSignature = false) {
     showPourDate: exportSignature && (printContext?.showPourDate ?? printPourDateVisible),
     printSlots,
     entries,
-    rainAuditStatuses: getPrintRainAuditStatuses(
-      entriesSource,
-      printSlots,
-      printContext?.pourDate ?? state.pourDate,
-      photoType,
-      printContext?.rainAuditStatuses,
-    ),
-    rainEvidenceNotices: printContext?.rainEvidenceNotices ??
-      getPrintRainEvidenceNotices(entriesSource, printSlots, printContext?.pourDate ?? state.pourDate, photoType),
     dayLabels: getNormalizedBoardSettings(printContext?.settings || state.settings).dayLabels,
     // 브라우저 확대/모니터 이동으로 화소 밀도가 바뀌면 미리보기를 다시 그립니다.
     previewScale: getPrintPreviewScale(),
@@ -9545,7 +9524,7 @@ const summerPrintPageCacheLengthLimit = 1_000_000;
 function planSummerPrintPage(group, options) {
   const { scale, quality, printContext } = options;
   const { projectName, pourPart, pourDate, showPourDate, photoType, entries, settings,
-    rainAuditStatuses, rainEvidenceNotices, dayContent, dayPlaceholder } = printContext;
+    dayContent, dayPlaceholder } = printContext;
   const records = group.map(day => day ? getTypedPhoto(entries?.[day], photoType) : null);
   const canReuse = records.every(photo => {
     if (!photo?.photoUrl) return !photo?.photoPath;
@@ -9554,7 +9533,7 @@ function planSummerPrintPage(group, options) {
   if (!canReuse) return { group };
   const sources = records.map(photo => photo?.photoUrl || "");
   const labels = group.map(day => day ? [day, getPhotoSlotLabel(day, photoType, settings),
-    isRainHoldEntry(entries?.[day]), rainAuditStatuses?.[day], rainEvidenceNotices?.[day], dayContent?.[day], dayPlaceholder?.[day]] : null);
+    isRainHoldEntry(entries?.[day]), dayContent?.[day], dayPlaceholder?.[day]] : null);
   const key = JSON.stringify([scale, quality, photoType, projectName, pourPart, pourDate, showPourDate, labels]);
   const cached = summerPrintPageCache.get(key);
   const image = cached && sources.every((source, index) => source === cached.sources[index]) ? cached.image : undefined;

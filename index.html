@@ -102,17 +102,46 @@
         releasePreviewControls();
       }
 
-      function openWorkspacePreview() {
+      // A normal open shows the list this device last confirmed (both seasons, no search) until the app has read the
+      // shared lists, instead of an empty list while app.js loads (2026-12-11, 사용자 지시 ‘대기 줄이고 속도 5배’).
+      // The rows are replaced season by season as each shared list arrives, exactly as after a season handoff.
+      const workspaceStartupListKey = "concrete-photo-board-ui:startup-list";
+      const workspaceStartupListTtl = 14 * 24 * 60 * 60 * 1000;
+
+      function savedWorkspaceList() {
+        try {
+          if (params.has("newBoardRequest")) return null;
+          const saved = JSON.parse(localStorage.getItem(workspaceStartupListKey));
+          const age = Date.now() - saved?.saved;
+          if (!saved || !(age >= 0 && age < workspaceStartupListTtl) || saved.year !== (params.get("listYear") || "") ||
+              saved.folder !== (params.get("listSeason") || "")) return null;
+          // Expiry counts from now: the rows only stand in until this page has read the shared lists.
+          return { view: { search: "" }, recent: { scope: saved.scope, checked: Date.now(), rows: saved.rows }, quiet: true };
+        } catch { return null; }
+      }
+
+      // early: called while the page is still being read, before config.js; only the saved list can open then, and its
+      // scope is checked as soon as config.js has run (workspaceStartupReady below).
+      function openWorkspacePreview(early = false) {
         try {
           const storageKey = "concrete-photo-board-ui:next-list-view";
-          const view = JSON.parse(sessionStorage.getItem(storageKey));
-          const recent = view?.recent;
-          if (!recent) return;
-          delete view.recent;
-          sessionStorage.setItem(storageKey, JSON.stringify(view));
+          let view = JSON.parse(sessionStorage.getItem(storageKey));
+          let recent = view?.recent;
+          let quiet = false;
+          if (recent && early) return;
+          if (recent) {
+            delete view.recent;
+            sessionStorage.setItem(storageKey, JSON.stringify(view));
+            if (view.destination !== location.href) return;
+          } else {
+            if (view?.destination === location.href) return;
+            const saved = savedWorkspaceList();
+            if (!saved) return;
+            ({ view, recent, quiet } = saved);
+          }
           const age = Date.now() - recent.checked;
-          if (view.destination !== location.href || !(age >= 0 && age < workspaceHandoffTtl) || !navigator.onLine ||
-              !recent.scope || recent.scope !== workspaceHandoffScope() || !Array.isArray(recent.rows) ||
+          if (!(age >= 0 && age < workspaceHandoffTtl) || !navigator.onLine ||
+              !recent.scope || (!early && recent.scope !== workspaceHandoffScope()) || !Array.isArray(recent.rows) ||
               !recent.rows.length || recent.rows.length > 400) return;
           const target = document.getElementById("boardList"), layout = target.closest("main.layout");
           if (!layout?.inert || !("inert" in layout)) return;
@@ -151,11 +180,12 @@
             element.append(link);
             rows.push({ key, season, pourDate: date, href: url.href, element });
           }
-          const notice = make("p", "empty-list", "직전 목록입니다. 공유본을 확인하고 있습니다.");
-          notice.setAttribute("role", "status");
+          const notice = make("p", "empty-list", quiet ? "" : "직전 목록입니다. 공유본을 확인하고 있습니다.");
+          if (quiet) notice.hidden = true;
+          else notice.setAttribute("role", "status");
           notice.dataset.listKey = "handoff-check";
           const skeleton = target.querySelector(".workspace-list-skeleton");
-          workspaceListPreview = { rows, target, notice, skeleton, scope: recent.scope, search: view.search || "",
+          workspaceListPreview = { rows, target, notice, skeleton, scope: recent.scope, quiet, search: view.search || "",
             year: params.get("listYear") || "", folder: params.get("listSeason") || "",
             pending: new Set(["seojung","hanjung"]), timer: setTimeout(clearWorkspacePreview, workspaceHandoffTtl - age) };
           // Only these read-through links work until the editor has completed its normal startup checks.
@@ -169,7 +199,8 @@
           layout.inert = false;
           const expires = recent.checked + workspaceHandoffTtl;
           const check = event => {
-            if (!workspaceListPreview || (Date.now() < expires && navigator.onLine && recent.scope === workspaceHandoffScope())) return;
+            if (!workspaceListPreview || (Date.now() < expires && navigator.onLine &&
+                ((quiet && !window.HANJUNG_CONFIG) || recent.scope === workspaceHandoffScope()))) return;
             if (event.type === "click" && event.target.closest?.("[data-workspace-provisional]")) {
               event.preventDefault();
               event.stopImmediatePropagation();
@@ -414,8 +445,8 @@
     </script>
     <script async src="./config.js?v=20261204-12" onload="finishWorkspaceConfig()" onerror="finishWorkspaceConfig()"></script>
     <style>html:not([data-season="hanjung"]) [data-season-only="hanjung"],html[data-season="hanjung"] [data-season-only="seojung"]{display:none!important}</style>
-  <link rel="stylesheet" href="./styles.css?v=20261211-4">
-    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261211-4">
+  <link rel="stylesheet" href="./styles.css?v=20261211-5">
+    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261211-5">
   </head>
   <body>
     <div class="app curing-workspace">
@@ -796,8 +827,10 @@
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
     <script>
+      openWorkspacePreview(true);
       workspaceStartupReady.then(() => {
-        openWorkspacePreview();
+        if (!workspaceListPreview) openWorkspacePreview();
+        else if (workspaceListPreview.quiet && workspaceListPreview.scope !== workspaceHandoffScope()) clearWorkspacePreview();
         const appScript = document.createElement("script");
         appScript.src = document.getElementById("workspaceAppPreload").href;
         document.body.append(appScript);
