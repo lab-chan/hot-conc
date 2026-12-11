@@ -9935,19 +9935,14 @@ function drawPrintPhoto(
   ctx.restore();
 }
 
-// A photo fills its 120×80 box cut at the middle to the box shape, so a portrait photo loses its top and bottom
-// (사용자 결정 2026-12-11 “흐리는거 하지말고 자르는걸로 하자, 자른 다음 사이즈 맞춰서 … 스케일 조정이든 하는걸로”:
-// the way before 2026-12-08, no stretching and no blurred fill). The photo card on screen shows the same cut
-// (styles.css: object-fit: cover in the 3:2 box).
+// The whole photo is stretched to its 120×80 box, as when a photo is given the size 120×80 in the 한글 photo sheet:
+// nothing is cut and nothing is added, so a portrait photo looks wider (사용자 결정 2026-12-11 “한글에서 사진대지에 사진
+// 넣었을 때 120x80” → ‘자르지 않고 늘리기’). The photo card on screen shows the same (styles.css: object-fit: fill).
 function drawCuringPrintPhoto(ctx, image, x, y, width, height) {
   const sourceWidth = image.naturalWidth;
   const sourceHeight = image.naturalHeight;
   if (!(sourceWidth > 0 && sourceHeight > 0)) throw new Error("출력 사진 크기를 확인하지 못했습니다.");
-  const targetRatio = width / height;
-  const cropWidth = Math.min(sourceWidth, sourceHeight * targetRatio);
-  const cropHeight = Math.min(sourceHeight, sourceWidth / targetRatio);
-  ctx.drawImage(image, (sourceWidth - cropWidth) / 2, (sourceHeight - cropHeight) / 2,
-    cropWidth, cropHeight, x, y, width, height);
+  ctx.drawImage(image, 0, 0, sourceWidth, sourceHeight, x, y, width, height);
 }
 
 function drawCenteredPrintText(ctx, text, x, y, width, height, fontPt, fontFamily) {

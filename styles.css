@@ -3275,8 +3275,8 @@ body:not(.admin-mode) .admin-only {
     width: min(100%, 150cqh);
     height: auto;
     aspect-ratio: 3 / 2;
-    /* Same cut as the print: the middle of the photo fills the 3:2 box (사용자 결정 2026-12-11). */
-    object-fit: cover;
+    /* Same as the print: the whole photo is stretched to the 3:2 box, nothing cut (사용자 결정 2026-12-11 ‘자르지 않고 늘리기’). */
+    object-fit: fill;
   }
   .day-workspace .day-card-body { padding: 7px; }
 
