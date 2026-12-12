@@ -162,6 +162,16 @@ const PRINT_PREVIEW_EDIT_DELAY_MS = 180;
 let printMmScale = PRINT_MM_SCALE_EXPORT;
 let printTextMeasureContext = null;
 let exportCanvasReadHint;
+// Body text of the photo pages (사진대지 쪽): measured and drawn with this one family. A device without 바탕체 (phones)
+// draws it with 고운바탕 shipped in assets/fonts (OFL, common 2,350 Hangul + Latin + symbols, 199,100 bytes) instead of
+// its own serif. 바탕체 stays first, so a PC that has it prints as before and never requests the file (2026-12-12).
+const PRINT_BODY_FONT_ALIAS = "HotConc Gowun Batang";
+const PRINT_BODY_FONT_FAMILY = `"Batang", "HCR Batang", "${PRINT_BODY_FONT_ALIAS}", serif`;
+const PRINT_BODY_FONT_URL = "./assets/fonts/GowunBatang-B1.woff2";
+const PRINT_BODY_FONT_TIMEOUT_MS = 10000;
+const PRINT_BODY_FONT_PREFETCH_DELAY_MS = 800;
+let printBodyFontPromise = null;
+let printBodyFontPrefetchTimer = 0;
 const PRINT_PAGE_WIDTH_MM = 210;
 const PRINT_PAGE_HEIGHT_MM = 297;
 const PRINT_TABLE_WIDTH_MM = 152.02;
@@ -8155,6 +8165,8 @@ function renderWorkspaceBoardRows(currentRows, season, search, {
     !(hasWorkspaceHandoff && workspaceListPreview));
   renderWorkspaceBoardSelection(season, activeBoard);
   if (!waitingForCurrent && !waitingForOther && !messages.length && !search && records.length) scheduleWorkspaceStartupListSave();
+  // The print font follows the first final list, not the page load, so it never competes with reading the list.
+  if (!waitingForCurrent && !waitingForOther) schedulePrintBodyFontPrefetch();
 }
 
 function renderSelectedBoardOverview(season, board, progress, showWeatherStatus = false) {
@@ -9084,6 +9096,7 @@ function renderPrintArea({ typing = false, weather } = {}) {
     showPrintPreviewMessage(dateIssue || (pending ? "미리보기 준비 중" : PHOTO_PREVIEW_EMPTY_TEXT), { pending });
     return;
   }
+  schedulePrintBodyFontPrefetch();
   const hasCurrentPreview = displayedPrintImages && displayedPrintBoardKey === state.shareCode &&
     displayedPrintPhotoType === activePhotoType && displayedPrintPourDate === state.pourDate;
   const countUnavailable = countObservedPrintPhotoFailures();
@@ -9650,8 +9663,68 @@ async function createPrintPageImage(group, photos, photoType = activePhotoType, 
   const scale = options.scale || PRINT_MM_SCALE_EXPORT;
   const quality = options.quality || PRINT_EXPORT_JPEG_QUALITY;
 
+  await ensurePrintBodyFont();
   const canvas = drawPrintPage(group, photos, true, photoType, scale, options.printContext || null);
   return await canvasToJpegDataUrl(canvas, quality);
+}
+
+// The body font is settled once per page session, before the first photo page is drawn, so every page of the
+// session (preview and PDF, and the page caches that serve both) has the same face. The shipped file is added to
+// document.fonts only after it has fully loaded within the time limit: a face still loading would hold
+// document.fonts.ready, which the 한중 output awaits, and could arrive between the pages of one PDF. On a timeout or a
+// failure the device font is kept for the rest of the session, as before 20261212-1.
+function ensurePrintBodyFont() {
+  printBodyFontPromise ||= loadPrintBodyFont();
+  return printBodyFontPromise;
+}
+
+async function loadPrintBodyFont() {
+  let face;
+  try {
+    if (hasLocalPrintBodyFont() || typeof FontFace !== "function" || !document.fonts?.add) return;
+    face = new FontFace(PRINT_BODY_FONT_ALIAS, `url(${PRINT_BODY_FONT_URL}) format("woff2")`);
+  } catch {
+    return;
+  }
+  let timer = 0;
+  try {
+    const loaded = await Promise.race([
+      face.load(),
+      new Promise((resolve) => { timer = window.setTimeout(resolve, PRINT_BODY_FONT_TIMEOUT_MS, null); }),
+    ]);
+    if (loaded) document.fonts.add(loaded);
+    else console.warn("인쇄 글꼴을 제한 시간 안에 받지 못해 기기 글꼴로 그립니다.");
+  } catch (error) {
+    console.warn("인쇄 글꼴을 불러오지 못해 기기 글꼴로 그립니다.", error);
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+// 바탕체 or 함초롬바탕 is on the device when naming it changes the width of a Hangul+Latin line against two different
+// generic families. document.fonts.check() cannot tell: it answers true for any installed-or-not local name.
+function hasLocalPrintBodyFont() {
+  const ctx = document.createElement("canvas").getContext("2d");
+  if (!ctx) return true;
+  const sample = "사진대지 위치 내용 양생 대기 일차 Batang WMwil 0123";
+  return ["monospace", "serif"].some((generic) => {
+    ctx.font = `40px ${generic}`;
+    const plain = ctx.measureText(sample).width;
+    ctx.font = `40px "Batang", "HCR Batang", ${generic}`;
+    return ctx.measureText(sample).width !== plain;
+  });
+}
+
+// The final list and an opened board start the font early, so a phone's first preview or PDF does not wait for it. Same rule as the
+// 한중 evidence prefetch: not with data saver on, offline, or in a background tab (a failed try would settle the
+// session on the device font).
+function schedulePrintBodyFontPrefetch() {
+  if (printBodyFontPromise || printBodyFontPrefetchTimer || navigator.connection?.saveData) return;
+  printBodyFontPrefetchTimer = window.setTimeout(() => {
+    printBodyFontPrefetchTimer = 0;
+    if (document.hidden || navigator.onLine === false) return;
+    void ensurePrintBodyFont();
+  }, PRINT_BODY_FONT_PREFETCH_DELAY_MS);
 }
 
 async function canvasToJpegDataUrl(canvas, quality) {
@@ -9754,7 +9827,7 @@ function drawPrintProjectName(ctx, printContext = null) {
 
   ctx.save();
   ctx.fillStyle = "#000000";
-  ctx.font = `${fontPx}px "Batang", "HCR Batang", serif`;
+  ctx.font = `${fontPx}px ${PRINT_BODY_FONT_FAMILY}`;
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
   const { text, date, maxWidth, siteWidth } = getPrintProjectNameLine(
@@ -9822,7 +9895,7 @@ function drawPrintBlockCanvas(ctx, day, x, y, photos, allowPhotos, photoType = a
 
   const photoInfo = photos[day] || { image: null, failed: false };
   drawPrintPhoto(ctx, day, x, y, tableW, photoH, photoInfo, allowPhotos, photoType, printContext);
-  drawCenteredPrintText(ctx, "위  치", x, infoY, labelW, infoH, 13, "Batang, serif");
+  drawCenteredPrintText(ctx, "위  치", x, infoY, labelW, infoH, 13, PRINT_BODY_FONT_FAMILY);
   drawPrintMainTextCanvas(ctx, printContext?.pourPart ?? state.pourPart ?? "", x + labelW, infoY, mainW, infoH);
   drawCenteredPrintText(
     ctx,
@@ -9832,9 +9905,9 @@ function drawPrintBlockCanvas(ctx, day, x, y, photos, allowPhotos, photoType = a
     dayW,
     infoH,
     13,
-    "Batang, serif"
+    PRINT_BODY_FONT_FAMILY
   );
-  drawCenteredPrintText(ctx, "내  용", x, contentY, labelW, contentH, 13, "Batang, serif");
+  drawCenteredPrintText(ctx, "내  용", x, contentY, labelW, contentH, 13, PRINT_BODY_FONT_FAMILY);
   const content = printContext?.dayContent?.[day] ?? getPhotoTypeConfig(photoType).contentText;
   drawPrintMainTextCanvas(ctx, content, x + labelW, contentY, mainW + dayW, contentH);
 }
@@ -9874,14 +9947,14 @@ function drawPrintPhoto(
   if (allowPhotos && info.image) {
     drawCuringPrintPhoto(ctx, info.image, photoX, photoY, photoW, photoH);
   } else if (info.failed) {
-    drawCenteredPrintText(ctx, "사진 불러오기 실패", photoX, photoY, photoW, photoH, 13, "Batang, serif");
+    drawCenteredPrintText(ctx, "사진 불러오기 실패", photoX, photoY, photoW, photoH, 13, PRINT_BODY_FONT_FAMILY);
   } else {
     const entry = printContext ? printContext.entries?.[day] : undefined;
     const sourceEntry = printContext ? entry : getEntry(day);
     if (normalizePhotoType(photoType) === PHOTO_TYPES.CURING && isRainHoldEntry(sourceEntry)) {
       // Only the hold text is printed (사용자 지시 2026-12-11 “문구 찍지 말라고”): until 20261211-3 the cell also printed
       // the weather check state (‘우천 현장확인’, ‘우천 자료없음’, ‘우천예정·미집계’, ‘우천 확인중’) and an older-data note.
-      drawCenteredPrintText(ctx, RAIN_HOLD_TEXT, photoX, photoY, photoW, photoH, 13, "Batang, serif");
+      drawCenteredPrintText(ctx, RAIN_HOLD_TEXT, photoX, photoY, photoW, photoH, 13, PRINT_BODY_FONT_FAMILY);
     } else {
       drawCenteredPrintText(
         ctx,
@@ -9891,7 +9964,7 @@ function drawPrintPhoto(
         photoW,
         photoH,
         13,
-        "Batang, serif"
+        PRINT_BODY_FONT_FAMILY
       );
     }
   }
@@ -9948,7 +10021,7 @@ function drawPrintMainTextCanvas(ctx, text, x, y, width, height) {
   ctx.rect(x + clipInsetX, y + clipInsetY, width - clipInsetX * 2, height - clipInsetY * 2);
   ctx.clip();
   ctx.fillStyle = "#000000";
-  ctx.font = `${fontPx}px "Batang", "HCR Batang", serif`;
+  ctx.font = `${fontPx}px ${PRINT_BODY_FONT_FAMILY}`;
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
 
@@ -9962,7 +10035,7 @@ function drawPrintMainTextCanvas(ctx, text, x, y, width, height) {
   ctx.restore();
 }
 
-function getPrintTextMeasureContext(fontPt, fontFamily = '"Batang", "HCR Batang", serif') {
+function getPrintTextMeasureContext(fontPt, fontFamily = PRINT_BODY_FONT_FAMILY) {
   if (!printTextMeasureContext) {
     printTextMeasureContext = getExportCanvasContext(document.createElement("canvas"));
   }
@@ -16191,6 +16264,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       area.toggleAttribute("aria-busy", Boolean(available));
       renderVisiblePreview();
       scheduleEvidencePrefetch(board);
+      if (available) schedulePrintBodyFontPrefetch();
     }
 
     // On a phone the preview sits below the editor and is drawn only when it comes into view, so the evidence (two
