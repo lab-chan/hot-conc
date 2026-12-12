@@ -2647,6 +2647,39 @@ body:not(.admin-mode) .admin-only {
   .winter-season-actions #winter-season-save { border-color: var(--workspace-blue); background: var(--workspace-selected); color: var(--ink); }
   #winter-season-status { margin: 8px 0; color: var(--danger); font-size: 12px; }
   #winter-season-status:empty { display: none; }
+
+  /* 한중 온도 집계 (2026-12-12): the counts by part on top, one row per pour date below, latest first. */
+  .winter-tally-dialog { width: min(480px, calc(100% - 20px)); max-height: calc(100% - 20px); padding: 14px; }
+  .winter-tally-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+  .winter-tally-head h2 { font-size: 17px; font-weight: 850; }
+  #winterTallyScope { margin-inline-start: 4px; color: var(--muted); font-size: 13px; font-weight: 600; }
+  #winterTallyClose { min-width: 36px; min-height: 36px; padding: 0; border-color: var(--workspace-border); border-radius: 8px; font-size: 20px; line-height: 1; }
+  .winter-tally-summary {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin-bottom: 10px;
+    font-size: 15px; font-variant-numeric: tabular-nums;
+  }
+  .winter-tally-summary:empty { display: none; }
+  .winter-tally-summary b { margin-inline-end: 4px; font-weight: 800; }
+  .winter-tally-summary small { margin-inline-start: auto; color: var(--muted); font-size: 12px; }
+  .winter-tally-table tr.winter-tally-day[aria-expanded] { cursor: pointer; }
+  .winter-tally-table tr.winter-tally-day[aria-expanded="true"] td { border-bottom: 0; padding-bottom: 2px; }
+  .winter-tally-table tr.winter-tally-day:focus-visible { outline: 2px solid var(--accent, #1f4fa3); outline-offset: -2px; }
+  .winter-tally-table tr.winter-tally-parts td {
+    padding: 0 6px 7px; color: var(--muted); font-size: 12px; text-align: start; white-space: normal; word-break: keep-all;
+  }
+  .winter-tally-table-wrap { overflow-x: auto; }
+  .winter-tally-table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+  .winter-tally-table th {
+    position: sticky; top: 0; padding: 6px; border-bottom: 1px solid var(--workspace-border);
+    background: var(--surface); color: var(--muted); font-size: 12px; font-weight: 700; text-align: center; white-space: nowrap;
+  }
+  .winter-tally-table td { padding: 7px 6px; border-bottom: 1px solid #eef1f5; text-align: center; white-space: nowrap; }
+  .winter-tally-date { font-weight: 700; }
+  .winter-tally-verdict.is-applies { color: #1f4fa3; font-weight: 800; }
+  .winter-tally-verdict.is-review, .winter-tally-method.is-none { color: var(--muted); }
+  .winter-tally-verdict.is-none { color: var(--muted); font-size: 12px; }
+  #winterTallyStatus { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
+  #winterTallyStatus:empty { display: none; }
 }
 
 @media screen and (max-width: 500px) {
@@ -2747,6 +2780,7 @@ body:not(.admin-mode) .admin-only {
     .curing-workspace .topbar-actions .icon-button:not(:disabled):hover { background: var(--workspace-selected); }
   }
 
+  .workspace-list-actions #tallyButton,
   .workspace-list-actions #searchButton {
     width: 35px;
     min-width: 35px;
@@ -2756,10 +2790,11 @@ body:not(.admin-mode) .admin-only {
     background: transparent;
     color: #253e55;
   }
-  .workspace-list-actions #searchButton .control-icon { width: 19px; height: 19px; }
+  .workspace-list-actions :is(#tallyButton, #searchButton) .control-icon { width: 19px; height: 19px; }
+  .workspace-list-actions #tallyButton .control-icon { fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; }
   .workspace-list-actions #searchButton[aria-expanded="true"] { background: var(--workspace-selected); color: var(--ink); }
   @media (hover: hover) {
-    .workspace-list-actions #searchButton:hover { background: var(--workspace-selected); color: var(--ink); }
+    .workspace-list-actions :is(#tallyButton, #searchButton):hover { background: var(--workspace-selected); color: var(--ink); }
   }
 
   .workspace-list-actions #newBoardButton {
@@ -3455,6 +3490,7 @@ dialog:not([open]) { display: none; }
 
 @media screen and (pointer: coarse) {
   .curing-workspace .topbar-actions .icon-button,
+  .workspace-list-actions #tallyButton,
   .workspace-list-actions #searchButton,
   .workspace-list-actions #newBoardButton,
   #add-photo-day {
@@ -3524,11 +3560,11 @@ dialog:not([open]) { display: none; }
   .curing-workspace .board-list-section .panel-heading { display: flex; flex-wrap: wrap; justify-content: flex-start; align-items: center; gap: 0 8px; }
   .curing-workspace .board-list-section .workspace-list-actions { margin-inline-start: auto; }
   .curing-workspace .board-folder-toggle { position: relative; height: 34px; padding: 0 2px 0 1px; color: var(--ink); }
-  .curing-workspace .workspace-list-actions :is(#searchButton, #newBoardButton) { position: relative; min-height: 34px; height: 34px; }
+  .curing-workspace .workspace-list-actions :is(#tallyButton, #searchButton, #newBoardButton) { position: relative; min-height: 34px; height: 34px; }
   /* Drawn 34px wide like the other heading buttons so the heading stays on one line on a 344px Fold cover screen. */
-  .curing-workspace .workspace-list-actions #searchButton { width: 34px; min-width: 34px; }
+  .curing-workspace .workspace-list-actions :is(#tallyButton, #searchButton) { width: 34px; min-width: 34px; }
   /* The drawn buttons are 34px; the touch area stays 46px. */
-  .curing-workspace :is(.workspace-list-actions #searchButton, .workspace-list-actions #newBoardButton, .board-folder-toggle)::before {
+  .curing-workspace :is(.workspace-list-actions #tallyButton, .workspace-list-actions #searchButton, .workspace-list-actions #newBoardButton, .board-folder-toggle)::before {
     content: "";
     position: absolute;
     inset-block: -6px;

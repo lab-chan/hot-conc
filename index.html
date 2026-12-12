@@ -445,8 +445,8 @@
     </script>
     <script async src="./config.js?v=20261204-12" onload="finishWorkspaceConfig()" onerror="finishWorkspaceConfig()"></script>
     <style>html:not([data-season="hanjung"]) [data-season-only="hanjung"],html[data-season="hanjung"] [data-season-only="seojung"]{display:none!important}</style>
-  <link rel="stylesheet" href="./styles.css?v=20261212-2">
-    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261212-2">
+  <link rel="stylesheet" href="./styles.css?v=20261212-3">
+    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261212-3">
   </head>
   <body>
     <div class="app curing-workspace">
@@ -595,6 +595,9 @@
           <div class="panel-heading">
             <h2 id="board-list-heading"><button id="boardFolderToggle" class="board-folder-toggle" type="button" aria-controls="boardYearFilters" aria-expanded="true" title="폴더 접기"><svg class="fold-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M16 5.5 7.5 12l8.5 6.5z"/></svg>사진대지 목록 <span id="boardFolderButtonText" class="board-folder-folded-name"></span></button></h2>
             <div class="workspace-list-actions">
+              <button id="tallyButton" class="icon-button" type="button" title="온도 집계" aria-label="온도 집계" aria-haspopup="dialog" aria-controls="winterTallyDialog" data-season-only="hanjung">
+                <svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 20h16"/><path d="M7 16v-5"/><path d="M12 16V6"/><path d="M17 16v-8"/></svg>
+              </button>
               <button id="searchButton" class="icon-button" type="button" title="사진대지 검색" aria-label="검색" aria-controls="boardSearchBar" aria-expanded="false">
                 <svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg>
               </button>
@@ -786,6 +789,21 @@
           <button id="winter-season-save" class="small-button" type="submit">적용기간 저장</button>
         </div>
       </form>
+    </dialog>
+
+    <dialog id="winterTallyDialog" class="winter-season-dialog winter-tally-dialog" data-season-only="hanjung" aria-labelledby="winterTallyTitle">
+      <div class="winter-tally-head">
+        <h2 id="winterTallyTitle">온도 집계 <span id="winterTallyScope"></span></h2>
+        <button id="winterTallyClose" class="small-button" type="button" aria-label="닫기">×</button>
+      </div>
+      <div id="winterTallySummary" class="winter-tally-summary"></div>
+      <div class="winter-tally-table-wrap">
+        <table id="winterTallyTable" class="winter-tally-table" hidden>
+          <thead><tr><th scope="col">날짜</th><th scope="col">판정</th><th scope="col">일평균</th><th scope="col">타설 후 최저</th><th scope="col">양생</th></tr></thead>
+          <tbody id="winterTallyRows"></tbody>
+        </table>
+      </div>
+      <p id="winterTallyStatus" role="status"></p>
     </dialog>
 
     <div id="photoViewer" class="photo-viewer" role="dialog" aria-modal="true" aria-label="사진 크게 보기" tabindex="-1" hidden>

@@ -15683,6 +15683,13 @@ if (document.documentElement.dataset.season === "hanjung") {
     }
 
     async function standaloneForecastChart(record, area, targetDate, slot, slotTime) {
+      const chart = standaloneForecastMeta(record, area, targetDate, slot, slotTime);
+      return { src: await forecastPng(record, 10 * 1024 * 1024), ...chart };
+    }
+
+    // Every check of a three-hour screen record except the PNG itself. The temperature tally uses it on records read
+    // without their image (hanjung_weather_evidence_numbers), so its verdict is the one the evidence page prints.
+    function standaloneForecastMeta(record, area, targetDate, slot, slotTime) {
       const sourceUrl = officialLink(record?.sourceUrl, "");
       const code = /^https:\/\/(?:www\.)?weather\.go\.kr\/w\/forecast\/overall\/short-term\.do#dong\/(\d{10})\//.exec(sourceUrl)?.[1];
       if (record?.schema !== 1 || record.kind !== "weather-nuri-three-hour-screen" ||
@@ -15705,8 +15712,10 @@ if (document.documentElement.dataset.season === "hanjung") {
           issued > captured || weather.dateKey(issued) !== previousDay) {
         throw new Error("기상청 3시간 예보의 발표·수집 시각을 확인할 수 없습니다.");
       }
-      const src = await forecastPng(record, 10 * 1024 * 1024);
-      return { src, section: "three-hour", area, sourceUrl, issuedAt: record.issuedAt,
+      if (!/^[a-f0-9]{64}$/i.test(record.imageSha256 || "")) {
+        throw new Error("보관한 기상청 화면 파일의 형식을 확인할 수 없습니다.");
+      }
+      return { section: "three-hour", area, sourceUrl, issuedAt: record.issuedAt,
         recordedAt: record.capturedAt, timeKind: "captured", imageSha256: record.imageSha256.toLowerCase(),
         label: `기상청 3시간 예보${preview ? " · 추가 확인" : ""} · ${targetDate} ~ ${weather.addDate(targetDate, 1)} 18시` };
     }
@@ -16095,6 +16104,292 @@ if (document.documentElement.dataset.season === "hanjung") {
       } catch {
         return { images: [], state: "unavailable", error: "기상증빙을 불러오지 못했습니다 · 연결을 확인한 뒤 다시 열어 주세요." };
       }
+    }
+
+    // ── 한중 온도 집계 (2026-12-12) ──
+    // One line per board of the open folder: the verdict, daily mean and post-pour minimum its evidence page prints.
+    // Three-hour screen records are read without their PNGs through hanjung_weather_evidence_numbers and judged with
+    // the same checks as the print path (standaloneForecastMeta, standaloneForecastAssessment, selectFieldForecast,
+    // the area auto-pick of forecastForOutput). A date stored in an older format, or every date while that function
+    // is missing, goes through outputEvidence itself.
+    async function readTallyEvidenceNumbers(from, to) {
+      if (!evidenceDatabase?.supabaseUrl || !evidenceDatabase.supabaseAnonKey) return null;
+      const url = new URL("/rest/v1/rpc/hanjung_weather_evidence_numbers", evidenceDatabase.supabaseUrl);
+      if (url.protocol !== "https:" || url.username || url.password) return null;
+      const response = await fetch(url, { method: "POST", credentials: "omit", redirect: "error",
+        headers: { apikey: evidenceDatabase.supabaseAnonKey, "Content-Type": "application/json" },
+        body: JSON.stringify({ p_from: from, p_to: to }), signal: requestTimeoutSignal(8000) });
+      if (response.status === 404) return null;
+      const data = await readForecastResponse(response, 8 * 1024 * 1024);
+      const rows = data && parseForecastRecord(data, false);
+      if (!Array.isArray(rows)) throw new Error("기상증빙 집계 자료를 확인해 주세요.");
+      const index = new Map();
+      for (const row of rows) {
+        if (typeof row?.target_date !== "string" || typeof row.area_code !== "string" || typeof row.slot !== "string") continue;
+        const key = row.target_date + "|" + row.area_code;
+        if (!index.has(key)) index.set(key, new Map());
+        index.get(key).set(row.slot, row.record && typeof row.record === "object" ? row.record : null);
+      }
+      return index;
+    }
+
+    // The verdict of one area from records without images, or null when that date needs the usual reads.
+    function tallyAssessmentFromNumbers(index, area, targetDate) {
+      const slots = index.get(targetDate + "|" + forecastArchiveAreaCodes.get(area)) || new Map();
+      if ([...slots].some(([slot, record]) => !slot.endsWith("-three-hour") || !record)) return null;
+      let invalid = false;
+      const candidate = (slot, slotTime) => {
+        const record = slots.get(slot + "-three-hour");
+        if (!record) return null;
+        try {
+          const chart = standaloneForecastMeta(record, area, targetDate, slot, slotTime);
+          return { images: [chart], chartAssessment: standaloneForecastAssessment(record, chart, targetDate) ||
+            weather.fieldForecastAssessment(targetDate, null) };
+        } catch {
+          invalid = true;
+          return null;
+        }
+      };
+      const scheduled = [candidate("pm13", "13:00"), candidate("am07", "07:00")].filter(Boolean);
+      const chosen = scheduled.length ? weather.selectFieldForecast(scheduled) : candidate("preview", null);
+      if (!chosen) return { area, state: invalid ? "invalid" : "missing", assessment: null };
+      return { area, state: "", assessment: chosen.chartAssessment };
+    }
+
+    function tallyFromForecast(board, forecast, ownArea) {
+      if (forecast.images?.[0]?.section === "past-obs") return tallyPastObservation(board, ownArea);
+      const verdict = forecastVerdict(board, forecast);
+      return { area: forecast.images?.[0]?.area || ownArea, state: forecast.state || "",
+        assessment: verdict ? forecastAssessmentForOutput(board, forecast) : null };
+    }
+
+    function tallyPastObservation(board, area) {
+      const past = PAST_OBSERVATION_EVIDENCE[board.pourDate];
+      return { area, state: "", past: true,
+        assessment: { status: "review", average: past.average, minimum24: past.minimum, windowScope: "full" } };
+    }
+
+    async function tallyBoardEvidence(board, index) {
+      const date = board.pourDate;
+      if (!date || weather.parseLocal(date + "T00:00") === null) return { state: "nodate", assessment: null };
+      if (date > weather.addDate(weather.dateKey(), 1)) return { state: "future", assessment: null };
+      if (board.tallyUnreadable) return { state: "unavailable", assessment: null };
+      const area = localWeatherCaptureArea(board);
+      const usual = async () => {
+        try { return tallyFromForecast(board, await outputEvidence(board), area); }
+        catch { return { area, state: "unavailable", assessment: null }; }
+      };
+      if (!index || !area || !automaticForecastEvidence || (forecastEvidenceFrom && date < forecastEvidenceFrom)) return usual();
+      // forecastForOutput: the own area first; while it prints 적용 or no verdict, the first other area that prints 제외.
+      const own = tallyAssessmentFromNumbers(index, area, date);
+      if (!own) return usual();
+      if (own.state !== "invalid" && own.assessment?.status !== "review") {
+        for (const other of weatherCaptureAreas.filter(value => value !== area)) {
+          const candidate = tallyAssessmentFromNumbers(index, other, date);
+          if (!candidate) return usual();
+          if (candidate.assessment?.status === "review") return candidate;
+        }
+      }
+      // withPastObservation: a date of PAST_OBSERVATION_EVIDENCE without a three-hour page prints the past observation.
+      if (!own.assessment && PAST_OBSERVATION_EVIDENCE[date]) return tallyPastObservation(board, area);
+      return own;
+    }
+
+    // Summaries from the shared list carry no forecastArea: one hanjung_room_forecast_areas call gives every board's
+    // area, and while that function is missing each board is read whole. A board whose area could not be read is
+    // marked, so its line says 불러오지 못함 instead of 증빙 없음.
+    async function readTallyAreas() {
+      if (!cloud) return null;
+      try {
+        const rows = await winterRoomRpc(cloud, "forecast_areas");
+        return Array.isArray(rows) ? new Map(rows.map(row => [row.id, row])) : null;
+      } catch {
+        return null;
+      }
+    }
+
+    async function tallyFullBoard(board, areas) {
+      if (!board.summaryOnly) return board;
+      const known = areas?.get(board.id);
+      if (known) {
+        return { ...board, forecastArea: known.forecast_area || "",
+          site: { ...board.site, id: known.site_id || "", area: known.site_area || board.site?.area || "" } };
+      }
+      if (cloud) {
+        try {
+          const [row] = await winterRoomRpc(cloud, "get", { p_id: board.id });
+          const full = row?.id === board.id && row.payload?.schema === 1 && row.payload.board?.id === board.id ? row.payload.board : null;
+          if (full) return full;
+        } catch { /* marked below */ }
+      }
+      return { ...board, tallyUnreadable: true };
+    }
+
+    async function tallyInPool(items, limit, work) {
+      const results = new Array(items.length);
+      let next = 0;
+      await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (next < items.length) {
+          const position = next++;
+          results[position] = await work(items[position], position);
+        }
+      }));
+      return results;
+    }
+
+    function tallyBoards() {
+      const { year, season } = workspaceFolder;
+      if (season === "seojung") return [];
+      return winterListInventory().filter(board => !year || getBoardYear(board) === year)
+        .sort((a, b) => String(a.pourDate || "").localeCompare(String(b.pourDate || "")) ||
+          String(a.part || "").localeCompare(String(b.part || ""), "ko"));
+    }
+
+    async function collectWinterTally() {
+      const listed = tallyBoards();
+      const areas = listed.some(board => board.summaryOnly) ? await readTallyAreas() : null;
+      const boards = await tallyInPool(listed, 6, board => tallyFullBoard(board, areas));
+      const dates = boards.map(board => board.pourDate).filter(date => weather.parseLocal(date + "T00:00") !== null).sort();
+      const index = dates.length
+        ? await readTallyEvidenceNumbers(dates[0], dates[dates.length - 1]).catch(() => null) : null;
+      // The usual reads download whole records; two at a time.
+      const evidence = await tallyInPool(boards, index ? 6 : 2, board => tallyBoardEvidence(board, index));
+      return boards.map((board, position) => ({ board, ...evidence[position] }));
+    }
+
+    function tallyVerdict(row) {
+      const status = row.assessment?.status;
+      return status === "applies" ? "applies" : status === "review" ? "review" : "";
+    }
+
+    // The counts on top are by part (one board, one part); the table has one row per pour date.
+    function tallySummary(rows) {
+      const counts = { all: rows.length, applies: 0, insulation: 0, steam: 0 };
+      for (const row of rows) {
+        if (tallyVerdict(row) === "applies") counts.applies += 1;
+        const method = row.board.curingMethod;
+        if (method === "insulation" || method === "steam") counts[method] += 1;
+      }
+      return counts;
+    }
+
+    // A date is 적용 when any of its boards is. Its numbers are those of the coldest board (lowest 타설 후 최저) among
+    // the boards of that verdict: boards of one date can read different areas. Its 양생 lists the methods of all its boards.
+    function tallyDays(rows) {
+      const days = new Map();
+      for (const row of rows) {
+        const date = row.board.pourDate || "";
+        if (!days.has(date)) days.set(date, { date, rows: [] });
+        days.get(date).rows.push(row);
+      }
+      return [...days.values()].sort((a, b) => (b.date || "").localeCompare(a.date || "")).map(day => {
+        const verdict = day.rows.some(row => tallyVerdict(row) === "applies") ? "applies"
+          : day.rows.some(row => tallyVerdict(row) === "review") ? "review" : "";
+        const minimum = row => Number.isFinite(row.assessment?.minimum24) ? row.assessment.minimum24 : Infinity;
+        const shown = verdict ? day.rows.filter(row => tallyVerdict(row) === verdict).reduce((a, b) => minimum(b) < minimum(a) ? b : a)
+          : day.rows[0];
+        const methods = ["insulation", "steam"].filter(method => day.rows.some(row => row.board.curingMethod === method));
+        const parts = [...new Set(day.rows.flatMap(row => tallyStructures(row.board.part)))];
+        return { date: day.date, row: shown, methods, parts };
+      });
+    }
+
+    function tallyTemperature(value) {
+      return Number.isFinite(value) ? `${(Math.round(value * 10) / 10).toFixed(1)}℃` : "";
+    }
+
+    // Structure and member read from the 타설부위 text, e.g. "STA.9+600~9+740(포천) 소단측구 기초" → "측구 기초".
+    // Each line or comma part is read alone. The structure is the last structure word before the first member word;
+    // a part with no structure word is shown as written, without its station and brackets.
+    const TALLY_STRUCTURES = ["방음벽", "옹벽", "암거", "측구", "배수시설", "배수관", "도수로", "침전조", "집수정", "맨홀",
+      "교대", "교각", "기둥", "날개벽", "교량"];
+    const TALLY_MEMBERS = /기초|벽체|버림|덮개|관보호공|슬래브|상판|저판|코핑|거더|\d+\s*단/g;
+    function tallyStructures(part) {
+      const labels = [];
+      for (const piece of String(part || "").split(/[\n,，]+/)) {
+        const text = piece.replace(/STA\.?\s*[\d+.~\s-]+/gi, " ").replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+        if (!text) continue;
+        const members = [...text.matchAll(TALLY_MEMBERS)];
+        const end = members.length ? members[0].index : text.length;
+        let structure = "";
+        let at = -1;
+        for (const word of TALLY_STRUCTURES) {
+          const index = text.lastIndexOf(word, end);
+          if (index >= 0 && index < end && index > at) { structure = word; at = index; }
+        }
+        if (!structure && /\d*교(?![대각])/.test(text.slice(0, end))) structure = "교량";
+        const member = members.map(match => match[0].replace(/\s+/g, "")).filter((value, index, all) => all.indexOf(value) === index).join(" ");
+        const label = structure ? [structure, member].filter(Boolean).join(" ") : text;
+        if (!labels.includes(label)) labels.push(label);
+      }
+      return labels;
+    }
+
+    function renderWinterTally(rows) {
+      const counts = tallySummary(rows);
+      byId("winterTallySummary").innerHTML = `<span><b>전체</b>${counts.all}</span><span><b>적용</b>${counts.applies}</span>` +
+        `<span>(<b>보온</b>${counts.insulation} <b>증기</b>${counts.steam})</span><small>타설부위 기준</small>`;
+      byId("winterTallyRows").innerHTML = tallyDays(rows).map(({ date, row, methods, parts }) => {
+        const verdict = tallyVerdict(row);
+        const day = date ? `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}` : "";
+        const method = methods.map(value => winterCuringMethods.get(value).replace("양생", "")).join("·");
+        // No evidence reads "-" like 제외; only a board that could not be read says so, since that is a real failure.
+        const label = verdict === "applies" ? "적용" : row.state === "unavailable" ? "불러오지 못함" : "-";
+        const temperature = value => tallyTemperature(value) || "-";
+        // The structures of the date stay folded; tapping the date row (or Enter on it) shows them.
+        const fold = parts.length ? ' tabindex="0" aria-expanded="false"' : "";
+        return `<tr class="winter-tally-day"${fold}><td class="winter-tally-date">${escapeHtml(day)}</td>` +
+          `<td class="winter-tally-verdict ${verdict === "applies" ? "is-applies" : label === "-" ? "is-review" : "is-none"}">${label}</td>` +
+          `<td>${temperature(row.assessment?.average)}</td><td>${temperature(row.assessment?.minimum24)}</td>` +
+          `<td class="winter-tally-method ${method ? "is-set" : "is-none"}">${method ? escapeHtml(method) : "-"}</td></tr>` +
+          (parts.length ? `<tr class="winter-tally-parts" hidden><td colspan="5">${escapeHtml(parts.join(", "))}</td></tr>` : "");
+      }).join("");
+      byId("winterTallyTable").hidden = !rows.length;
+    }
+
+    function bindWinterTally() {
+      const dialog = byId("winterTallyDialog");
+      const open = byId("tallyButton");
+      if (!dialog || !open) return;
+      let run = 0;
+      open.addEventListener("click", async () => {
+        const current = ++run;
+        const status = byId("winterTallyStatus");
+        const { year } = workspaceFolder;
+        byId("winterTallyScope").textContent = year ? `${year}년` : "";
+        byId("winterTallySummary").textContent = "";
+        byId("winterTallyRows").textContent = "";
+        byId("winterTallyTable").hidden = true;
+        status.textContent = "불러오는 중…";
+        if (!dialog.open) dialog.showModal();
+        byId("winterTallyClose").focus();
+        try {
+          const rows = await collectWinterTally();
+          if (current !== run || !dialog.open) return;
+          renderWinterTally(rows);
+          status.textContent = rows.length ? "" : "이 폴더에 한중 사진대지가 없습니다.";
+        } catch {
+          if (current === run) status.textContent = "집계를 불러오지 못했습니다. 연결을 확인한 뒤 다시 열어 주세요.";
+        }
+      });
+      byId("winterTallyClose").addEventListener("click", () => dialog.close());
+      const unfold = event => {
+        const row = event.target.closest?.("tr.winter-tally-day[aria-expanded]");
+        const parts = row?.nextElementSibling;
+        if (!row || !parts?.classList.contains("winter-tally-parts")) return;
+        if (event.type === "keydown") {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+        }
+        parts.hidden = !parts.hidden;
+        row.setAttribute("aria-expanded", String(!parts.hidden));
+      };
+      byId("winterTallyRows").addEventListener("click", unfold);
+      byId("winterTallyRows").addEventListener("keydown", unfold);
+      dialog.addEventListener("close", () => { run += 1; });
+      dialog.addEventListener("keydown", event => {
+        if (event.key === "Tab") trapDialogFocus(dialog, event);
+      });
     }
 
     // The two original screens arrive as bytes in a script (pages opened from file:// cannot export a canvas that drew
@@ -16631,6 +16926,7 @@ if (document.documentElement.dataset.season === "hanjung") {
     function bind() {
       const on = (id, type, handler) => byId(id)?.addEventListener(type, handler);
       bindSeasonPeriod();
+      bindWinterTally();
       const search = event => {
         if (event.isComposing) return;
         const input = event.currentTarget;
