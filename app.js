@@ -10434,6 +10434,28 @@ function prependCreatedSummerBoard(board, view) {
   return true;
 }
 
+// 서중 boards are made on the server at the 추가 press (a blank part is refused before this, in bindEvents). Until
+// 20261213-2 nothing checked for one already there; none was doubled on 2026-12-13, but nothing stopped it. As for
+// 한중 (20261210-4), a live board of the same site, pour date and part (spaces ignored) is opened instead of a second one. A failed read does not
+// stop the new board: making it needs the same connection, and a refused board would lose what was typed.
+async function findSameSummerBoard(meta) {
+  const part = normalizePourPartValue(meta.pourPart).replace(/\s+/gu, "");
+  if (!dbClient || !part || !isValidDateKey(meta.pourDate)) return "";
+  try {
+    const { data, error } = await readSharedBoardQuery(dbClient.from("photo_boards")
+      .select("share_code, project_name, pour_part").eq("pour_date", meta.pourDate).is("deleted_at", null).limit(500));
+    if (error || !Array.isArray(data)) return "";
+    const hidden = loadHiddenBoardCodes();
+    const match = data.find(row => row?.share_code && !hidden.has(String(row.share_code)) &&
+      normalizeProjectName(row.project_name) === meta.projectName &&
+      normalizePourPartValue(row.pour_part).replace(/\s+/gu, "") === part);
+    return match ? String(match.share_code) : "";
+  } catch (error) {
+    console.warn(error);
+    return "";
+  }
+}
+
 async function createNewBoard() {
   if (isCreatingBoard) return;
   if (activePhotoMutationCount > 0) {
@@ -10476,6 +10498,24 @@ async function createNewBoard() {
     pourPart: normalizePourPartValue(state.pourPart),
     pourDate: state.pourDate || getSeoulTodayDateKey(),
   };
+
+  if (dbClient && pendingCloudBoardDraft?.state !== state) {
+    isCreatingBoard = true;
+    elements.newBoardButton.setAttribute("aria-busy", "true");
+    let existing = "";
+    try {
+      existing = await findSameSummerBoard(newBoardMeta);
+    } finally {
+      isCreatingBoard = false;
+      elements.newBoardButton.removeAttribute("aria-busy");
+    }
+    if (token !== boardLoadToken) return;
+    if (existing) {
+      showToast("같은 타설일·타설부위 사진대지가 있어 그 대지를 엽니다.");
+      await openBoard(existing);
+      return;
+    }
+  }
 
   const draftState = state;
   const draftSyncedMeta = lastSyncedMeta;
