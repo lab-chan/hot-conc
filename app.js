@@ -16328,19 +16328,22 @@ if (document.documentElement.dataset.season === "hanjung") {
     function renderWinterTally(rows) {
       const counts = tallySummary(rows);
       byId("winterTallySummary").innerHTML = `<span><b>전체</b>${counts.all}</span><span><b>적용</b>${counts.applies}</span>` +
-        `<span>(<b>보온</b>${counts.insulation} <b>증기</b>${counts.steam})</span><small>타설부위 기준</small>`;
+        `<span>(<b>보온</b>${counts.insulation} <b>증기</b>${counts.steam})</span>`;
       byId("winterTallyRows").innerHTML = tallyDays(rows).map(({ date, row, methods, parts }) => {
         const verdict = tallyVerdict(row);
         const day = date ? `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}` : "";
         const method = methods.map(value => winterCuringMethods.get(value).replace("양생", "")).join("·");
-        // No evidence reads "-" like 제외; only a board that could not be read says so, since that is a real failure.
-        const label = verdict === "applies" ? "적용" : row.state === "unavailable" ? "불러오지 못함" : "-";
+        // 제외 in light grey; no evidence (or not yet forecast) reads "-"; only a board that could not be read says so,
+        // since that is a real failure.
+        const label = verdict === "applies" ? "적용" : verdict === "review" ? "제외" : row.state === "unavailable" ? "불러오지 못함" : "-";
+        const kind = verdict === "applies" ? "is-applies" : verdict === "review" ? "is-review" : label === "-" ? "is-none" : "is-failed";
         const temperature = value => tallyTemperature(value) || "-";
         // The structures of the date stay folded; tapping the date row (or Enter on it) shows them.
         const fold = parts.length ? ' tabindex="0" aria-expanded="false"' : "";
         return `<tr class="winter-tally-day"${fold}><td class="winter-tally-date">${escapeHtml(day)}</td>` +
-          `<td class="winter-tally-verdict ${verdict === "applies" ? "is-applies" : label === "-" ? "is-review" : "is-none"}">${label}</td>` +
-          `<td>${temperature(row.assessment?.average)}</td><td>${temperature(row.assessment?.minimum24)}</td>` +
+          `<td class="winter-tally-verdict ${kind}">${label}</td>` +
+          `<td class="winter-tally-number">${temperature(row.assessment?.average)}</td>` +
+          `<td class="winter-tally-number">${temperature(row.assessment?.minimum24)}</td>` +
           `<td class="winter-tally-method ${method ? "is-set" : "is-none"}">${method ? escapeHtml(method) : "-"}</td></tr>` +
           (parts.length ? `<tr class="winter-tally-parts" hidden><td colspan="5">${escapeHtml(parts.join(", "))}</td></tr>` : "");
       }).join("");
