@@ -6649,7 +6649,7 @@ function getSummerBoardListRow(board, { curingRecords = getBoardCuringRecords(bo
   if (weatherMismatch) badges.push(["weather-mismatch", `우천 ${weatherMismatch}건 확인`]);
   const row = renderWorkspaceBoardRow({
     id: board.shareCode, season: "seojung", pourDate: board.pourDate,
-    title: getPourPartInlineText(board.pourPart), details: board.projectName,
+    title: getPourPartInlineText(board.pourPart), details: "", // 목록 안내에 현장명은 쓰지 않음(사용자 지시 2026-12-14)
     ...progress, badges, canDelete: isAdminMode, weatherMismatch,
     showWeatherStatus: isAdminMode,
   });
@@ -9836,9 +9836,10 @@ function drawPrintProjectName(ctx, printContext = null) {
 
   ctx.save();
   ctx.fillStyle = "#000000";
-  ctx.font = `${fontPx}px ${PRINT_BODY_FONT_FAMILY}`;
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
+  // 공사명 줄은 예전 모양(바탕체 작은 크기 글자) 그대로 그립니다(사용자 지시 2026-12-14 ‘원래 모양으로’). 부위 글자만 큰 모양으로 맞춤.
+  ctx.font = `${fontPx}px ${PRINT_BODY_FONT_FAMILY}`;
   const { text, date, maxWidth, siteWidth } = getPrintProjectNameLine(
     ctx, printContext?.projectName ?? state.projectName ?? DEFAULT_PROJECT_NAME,
     printContext?.pourDate ?? state.pourDate, printContext?.showPourDate ?? printPourDateVisible, printMmScale,
@@ -10004,10 +10005,9 @@ function drawCenteredPrintText(ctx, text, x, y, width, height, fontPt, fontFamil
   ctx.rect(x + horizontalInset, y + verticalInset, width - horizontalInset * 2, height - verticalInset * 2);
   ctx.clip();
   ctx.fillStyle = "#000000";
-  ctx.font = `${printPt(fontPt)}px ${fontFamily}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(fittedText, x + width / 2, y + height / 2);
+  fillPrintBodyText(ctx, fittedText, x + width / 2, y + height / 2, printPt(fontPt), fontFamily);
   ctx.restore();
 }
 
@@ -10030,7 +10030,6 @@ function drawPrintMainTextCanvas(ctx, text, x, y, width, height) {
   ctx.rect(x + clipInsetX, y + clipInsetY, width - clipInsetX * 2, height - clipInsetY * 2);
   ctx.clip();
   ctx.fillStyle = "#000000";
-  ctx.font = `${fontPx}px ${PRINT_BODY_FONT_FAMILY}`;
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
 
@@ -10038,20 +10037,50 @@ function drawPrintMainTextCanvas(ctx, text, x, y, width, height) {
   const startY = y + height / 2 - ((lines.length - 1) * lineHeight) / 2;
 
   lines.forEach((line, index) => {
-    ctx.fillText(line, textX, startY + index * lineHeight);
+    fillPrintBodyText(ctx, line, textX, startY + index * lineHeight, fontPx);
   });
 
   ctx.restore();
+}
+
+// Windows 바탕체는 약 25px 이하에서 작은 크기용 글자(획이 굵고 영문·기호 폭이 좁은 다른 모양)로 그려집니다. 그래서 PDF에서
+// 13pt(27.6px)만 원래 모양이고 11.5·10·9pt 타설부위와 11pt 현장명은 다른 글꼴처럼 보였습니다(사용자 지적 2026-12-14).
+// 작은 글자도 이 크기 이상으로 재고 그린 뒤 줄여, 모든 크기를 같은 모양으로 씁니다. 고운바탕(휴대폰)에는 영향이 없습니다.
+const PRINT_TEXT_OUTLINE_MIN_PX = 32;
+
+function getPrintTextRenderFactor(fontPx) {
+  return fontPx > 0 && fontPx < PRINT_TEXT_OUTLINE_MIN_PX ? PRINT_TEXT_OUTLINE_MIN_PX / fontPx : 1;
+}
+
+function fillPrintBodyText(ctx, text, x, y, fontPx, fontFamily = PRINT_BODY_FONT_FAMILY) {
+  const factor = getPrintTextRenderFactor(fontPx);
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(1 / factor, 1 / factor);
+  ctx.font = `${fontPx * factor}px ${fontFamily}`;
+  ctx.fillText(text, 0, 0);
+  ctx.restore();
+}
+
+function getPrintTextMeasurer(ctx, fontPx, fontFamily = PRINT_BODY_FONT_FAMILY) {
+  const factor = getPrintTextRenderFactor(fontPx);
+  const font = `${fontPx * factor}px ${fontFamily}`;
+  return {
+    measureText(text) {
+      // 측정 캔버스는 여럿이 함께 쓰므로 잴 때마다 글꼴을 다시 맞춥니다.
+      ctx.font = font;
+      return { width: ctx.measureText(text).width / factor };
+    },
+  };
 }
 
 function getPrintTextMeasureContext(fontPt, fontFamily = PRINT_BODY_FONT_FAMILY) {
   if (!printTextMeasureContext) {
     printTextMeasureContext = getExportCanvasContext(document.createElement("canvas"));
   }
-  printTextMeasureContext.font = `${printPtAtScale(fontPt, PRINT_MM_SCALE_EXPORT)}px ${fontFamily}`;
   printTextMeasureContext.textAlign = "left";
   printTextMeasureContext.textBaseline = "middle";
-  return printTextMeasureContext;
+  return getPrintTextMeasurer(printTextMeasureContext, printPtAtScale(fontPt, PRINT_MM_SCALE_EXPORT), fontFamily);
 }
 
 function getPrintCanvasFontPt(text, maxWidth = Infinity) {
@@ -12656,10 +12685,85 @@ if (document.documentElement.dataset.season === "hanjung") {
       return [await canvasToJpegDataUrl(canvas, PRINT_EXPORT_JPEG_QUALITY)];
     }
 
+    // 그린 증빙 쪽을 기기에도 둡니다(2026-12-14): 앱을 다시 열어 같은 대지를 볼 때 원본 그림을 다시 그리지 않아,
+    // 휴대폰 조건에서 약 1.5초·멈춤 0.3초이던 것을 줄입니다. 열쇠는 앱 판 번호와, 원본 SHA-256으로 적은 그리기 입력
+    // 전체(타설일·판정·각 그림의 범위·지역·발표 시각)입니다. 해시를 모르는 그림이 있으면 두지 않습니다.
+    const forecastPageDeviceCache = (() => {
+      const build = (document.querySelector('script[src*="app.js"]')?.getAttribute("src") || "").split("v=")[1] || "";
+      const name = "hanjung-forecast-pages";
+      const limit = 12;
+      let opening = null;
+      const open = () => {
+        if (!build || typeof indexedDB === "undefined") return Promise.resolve(null);
+        opening ??= new Promise(resolve => {
+          try {
+            const request = indexedDB.open(name, 1);
+            request.onupgradeneeded = () => request.result.createObjectStore("pages", { keyPath: "key" });
+            request.onsuccess = () => {
+              const db = request.result;
+              db.onversionchange = () => { db.close(); opening = null; };
+              resolve(db);
+            };
+            request.onerror = () => resolve(null);
+            request.onblocked = () => resolve(null);
+          } catch { resolve(null); }
+        });
+        return opening;
+      };
+      const run = async (mode, work) => {
+        const db = await open();
+        if (!db) return null;
+        return new Promise(resolve => {
+          try {
+            const transaction = db.transaction("pages", mode);
+            let result = null;
+            work(transaction.objectStore("pages"), value => { result = value; });
+            transaction.oncomplete = () => resolve(result);
+            transaction.onerror = transaction.onabort = () => resolve(null);
+          } catch { resolve(null); }
+        });
+      };
+      const keyOf = async signature => {
+        if (!build || signature.includes('"imageId"')) return "";
+        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(build + "\n" + signature));
+        return Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, "0")).join("");
+      };
+      return {
+        async read(signature) {
+          const key = await keyOf(signature).catch(() => "");
+          if (!key) return null;
+          const entry = await run("readonly", (store, done) => {
+            const request = store.get(key);
+            request.onsuccess = () => done(request.result ?? null);
+          });
+          const pages = Array.isArray(entry?.pages) && entry.pages.length &&
+            entry.pages.every(page => typeof page === "string" && page.startsWith("data:image/jpeg;base64,")) ? entry.pages : null;
+          if (pages) void run("readwrite", store => store.put({ ...entry, usedAt: Date.now() }));
+          return pages;
+        },
+        async store(signature, pages) {
+          const key = await keyOf(signature).catch(() => "");
+          if (!key) return;
+          await run("readwrite", store => store.put({ key, pages, usedAt: Date.now() }));
+          await run("readwrite", store => {
+            const request = store.getAll();
+            request.onsuccess = () => {
+              const entries = request.result.sort((left, right) => right.usedAt - left.usedAt);
+              entries.slice(limit).forEach(entry => store.delete(entry.key));
+            };
+          });
+        },
+      };
+    })();
+
     async function getForecastPages(snapshot, sections, shouldAbort) {
       if (!sections.every(section => section.src instanceof Blob)) return renderForecastPages(snapshot, sections, shouldAbort);
       const key = imageSignature([snapshot.pourDate, snapshot.forecastAssessment, sections], true);
-      const pages = forecastPageCache.get(key) ?? await renderForecastPages(snapshot, sections, shouldAbort);
+      let pages = forecastPageCache.get(key) ?? await forecastPageDeviceCache.read(key);
+      if (!pages) {
+        pages = await renderForecastPages(snapshot, sections, shouldAbort);
+        if (pages) void forecastPageDeviceCache.store(key, pages);
+      }
       if (pages) {
         forecastPageCache.delete(key);
         forecastPageCache.set(key, pages);
@@ -12690,7 +12794,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       return page;
     }
 
-    async function renderPages(snapshot, shouldAbort, onFirstPhotoPage) {
+    async function renderPages(snapshot, shouldAbort, onPhotoPages) {
       if (document.fonts?.ready) await document.fonts.ready;
       const slots = snapshot.photos.map((_, index) => index + 1);
       if (!slots.length) throw new Error("출력할 양생사진 일차가 없습니다.");
@@ -12717,7 +12821,9 @@ if (document.documentElement.dataset.season === "hanjung") {
         const page = await getPhotoPage(snapshot, group, printContext, shouldAbort, cachedPages);
         if (!page) return null;
         pages.push(page);
-        if (pages.length === 1 && onFirstPhotoPage && !shouldAbort()) onFirstPhotoPage(page);
+        // 사진대지 쪽은 기상증빙을 기다리지 않고 그려지는 대로 보여 줍니다. 20261214-1까지는 첫 쪽만 먼저 보이고 2쪽부터는
+        // 증빙 원본(약 0.4~1MB)을 받을 때까지 비어 있어, 휴대폰 조건에서 대지를 바꾸면 5~7초 기다렸습니다(2026-12-14 측정).
+        if (onPhotoPages && !shouldAbort()) onPhotoPages(pages.slice());
       }
       const evidence = forecastImageSections(snapshot);
       if (evidence.length) {
@@ -12813,13 +12919,13 @@ if (document.documentElement.dataset.season === "hanjung") {
       return photoPdfFilename(snapshot.pourPart, suffix, snapshot.projectName || "한중");
     }
 
-    function build(input, { isPreviewCurrent = null, forecastSnapshot = null, onFirstPhotoPage = null } = {}) {
+    function build(input, { isPreviewCurrent = null, forecastSnapshot = null, onPhotoPages = null } = {}) {
       let snapshot;
       try { snapshot = normalizeSnapshot(input); } catch (error) { return Promise.reject(error); }
       if (forecastSnapshot) {
         const shouldAbort = () => !isPreviewCurrent();
         // Photo pages depend only on the board. The evidence page uses the independently verified forecast.
-        return Promise.all([renderPages(snapshot, shouldAbort, onFirstPhotoPage), forecastSnapshot])
+        return Promise.all([renderPages(snapshot, shouldAbort, onPhotoPages), forecastSnapshot])
           .then(async ([pages, finalInput]) => {
             if (!pages || !finalInput || shouldAbort()) return null;
             const finalSnapshot = normalizeSnapshot(finalInput);
@@ -13485,7 +13591,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       const row = renderWorkspaceBoardRow({
         id: board.id, season: "hanjung", pourDate: board.pourDate,
         title: getPourPartInlineText(board.part, "작성 중인 대지"),
-        details: [board.site?.name, method].filter(Boolean).join(" · "),
+        details: method || "", // 현장명은 안내에 쓰지 않음(사용자 지시 2026-12-14)
         method,
         // The × is drawn only in admin mode (admin-only); the click handler checks the mode again.
         canDelete: true,
@@ -15312,9 +15418,9 @@ if (document.documentElement.dataset.season === "hanjung") {
       url.searchParams.set("target_date", "eq." + targetDate);
       url.searchParams.set("area_code", "eq." + areaCode);
       let inventory;
-      async function rows(query, limit) {
+      async function rows(query, limit, timeoutMs = 6000) {
         const response = await fetch(query, { credentials: "omit", redirect: "error",
-          headers: { apikey: evidenceDatabase.supabaseAnonKey }, signal: requestTimeoutSignal(6000) });
+          headers: { apikey: evidenceDatabase.supabaseAnonKey }, signal: requestTimeoutSignal(timeoutMs) });
         if (!response.ok) throw new Error("공유 기상증빙 저장소에 연결하지 못했습니다.");
         const data = await readForecastResponse(response, limit);
         const records = parseForecastRecord(data, false);
@@ -15355,7 +15461,9 @@ if (document.documentElement.dataset.season === "hanjung") {
           query.searchParams.set("slot", "eq." + slot);
           query.searchParams.set("sha256", "eq." + meta.sha256);
           query.searchParams.set("select", "record_json");
-          const records = await rows(query, meta.bytes * 2 + 256);
+          // 원본 크기에 맞춰 기다립니다(6초 + 50KB당 1초). 20261214-1까지는 6초 고정이라 느린 망(약 1.6Mbps)에서
+          // 2MB인 12-02·03 수동 증빙을 끝까지 받지 못해 증빙 쪽이 빠졌습니다(2026-12-14 측정).
+          const records = await rows(query, meta.bytes * 2 + 256, 6000 + Math.ceil(meta.bytes / 51200) * 1000);
           json = records.length === 1 && records[0].record_json;
           if (typeof json !== "string") throw new Error("공유 기상증빙이 갱신되었습니다.");
           const verified = await matchingBytes(json);
@@ -15827,6 +15935,50 @@ if (document.documentElement.dataset.season === "hanjung") {
 
     // hooks.onInventory receives the database inventory rows as soon as they arrive; hooks.reader is set to the
     // database reader so the caller can sign the result with the inventory it was built from.
+    // 회차를 고르는 숫자(서버의 그림 뺀 사본, hanjung_weather_evidence_numbers)를 날짜별로 한 번 읽습니다(두 지역 함께).
+    // 읽지 못하면 null이고, 그때는 예전처럼 두 회차 원본을 다 받습니다.
+    const evidenceNumbersByDate = new Map();
+    function evidenceNumbersForDate(targetDate) {
+      const cached = evidenceNumbersByDate.get(targetDate);
+      if (cached && Date.now() - cached.at < 60_000) return cached.request;
+      const request = (async () => {
+        if (!evidenceDatabase?.supabaseUrl || !evidenceDatabase.supabaseAnonKey) return null;
+        const url = new URL("/rest/v1/rpc/hanjung_weather_evidence_numbers", evidenceDatabase.supabaseUrl);
+        if (url.protocol !== "https:" || url.username || url.password) return null;
+        const response = await fetch(url, { method: "POST", credentials: "omit", redirect: "error",
+          headers: { apikey: evidenceDatabase.supabaseAnonKey, "Content-Type": "application/json" },
+          body: JSON.stringify({ p_from: targetDate, p_to: targetDate }), signal: requestTimeoutSignal(8000) });
+        if (!response.ok) return null;
+        const data = await readForecastResponse(response, 2 * 1024 * 1024);
+        const rows = data && parseForecastRecord(data, false);
+        return Array.isArray(rows) ? rows : null;
+      })().catch(() => null);
+      evidenceNumbersByDate.set(targetDate, { at: Date.now(), request });
+      if (evidenceNumbersByDate.size > 16) evidenceNumbersByDate.delete(evidenceNumbersByDate.keys().next().value);
+      return request;
+    }
+
+    // 두 정규 회차(오후·오전) 3시간 화면 행의 숫자로, 예전과 같은 선택(selectFieldForecast)을 미리 해 고를 회차를 정합니다.
+    // 숫자 사본은 원본 행과 SHA-256이 같을 때만 쓰고, 하나라도 없거나 맞지 않으면 null입니다.
+    async function plannedThreeHourRound(read, area, targetDate) {
+      const [inventory, numbers] = await Promise.all([read.inventory(), evidenceNumbersForDate(targetDate)]);
+      if (!numbers) return null;
+      const code = forecastArchiveAreaCodes.get(area);
+      const stubs = new Map();
+      for (const [slot, slotTime] of [["pm13", "13:00"], ["am07", "07:00"]]) {
+        const name = slot + "-three-hour";
+        const listed = inventory.find(row => row.slot === name);
+        const row = numbers.find(value => value?.target_date === targetDate && value.area_code === code && value.slot === name);
+        if (!listed || !row?.record || typeof row.record !== "object" || row.sha256 !== listed.sha256) return null;
+        const chart = standaloneForecastMeta(row.record, area, targetDate, slot, slotTime);
+        stubs.set(slot, { images: [chart], numbersOnly: true,
+          chartAssessment: standaloneForecastAssessment(row.record, chart, targetDate) || weather.fieldForecastAssessment(targetDate, null) });
+      }
+      const chosen = weather.selectFieldForecast([...stubs.values()]);
+      const keep = [...stubs].find(([, stub]) => stub.images[0] === chosen.images[0])?.[0];
+      return keep ? { keep, stubs } : null;
+    }
+
     async function loadForecastEvidence(area, targetDate, localOnly = false, readLocal = loadLocalForecastRecord, hooks = null) {
       const areaKey = forecastAreaArchiveKey(area);
       const localRecords = !localOnly && evidenceDatabase && localForecastEvidence ? new Map() : null;
@@ -15953,10 +16105,32 @@ if (document.documentElement.dataset.season === "hanjung") {
           }
         } catch { /* Keep the verified primary images when the shared chart is incomplete or invalid. */ }
       }
+      // 두 정규 회차가 모두 3시간 화면 행이면 서버의 숫자 사본(그림 없음)으로 회차를 먼저 고르고, 고른 회차의 원본만
+      // 받습니다(2026-12-14). 고르지 않은 회차는 숫자만 든 후보로 마지막 선택에 넣습니다. 받은 원본의 판정이 숫자와
+      // 다르거나 받지 못하면 예전처럼 다른 회차 원본도 받습니다. 20261214-1까지는 두 회차 원본(합 약 1MB)을 다 받았습니다.
+      const plan = databaseRead && !scheduled.size && !dailyFallback && !manualFallback && !sharedThreeHour.length
+        ? await plannedThreeHourRound(databaseRead, area, targetDate).catch(() => null) : null;
+      let planConfirmed = false;
+      const roundOrder = plan ? [forecastSlots.find(([key]) => key === plan.keep), forecastSlots.find(([key]) => key !== plan.keep)]
+        : forecastSlots;
       // Prefer scheduled originals. The previous-day preview retains its own capture time.
-      for (const [slot, slotTime] of [...forecastSlots, ["preview", null]]) {
+      for (const [slot, slotTime] of [...roundOrder, ["preview", null]]) {
+        if (plan && slot !== "preview" && slot !== plan.keep && planConfirmed) {
+          scheduled.set(slot, plan.stubs.get(slot));
+          continue;
+        }
         if (slot === "preview") {
-          if (scheduled.size) return marked(weather.selectFieldForecast([...scheduled.values()]));
+          if (scheduled.size) {
+            const ordered = forecastSlots.map(([key]) => scheduled.get(key)).filter(Boolean);
+            const chosen = weather.selectFieldForecast(ordered);
+            if (!chosen.numbersOnly) return marked(chosen);
+            // 숫자 후보가 뽑히는 일은 없어야 하지만, 그때는 그 회차 원본을 받아 다시 고릅니다.
+            const [skipSlot, skipTime] = forecastSlots.find(([key]) => scheduled.get(key)?.numbersOnly);
+            scheduled.delete(skipSlot);
+            const full = await readThreeHourCandidate(skipSlot, skipTime);
+            if (full) scheduled.set(skipSlot, full);
+            return marked(weather.selectFieldForecast(forecastSlots.map(([key]) => scheduled.get(key)).filter(Boolean)));
+          }
           if (manualFallback) {
             const { record, images } = manualFallback;
             return marked({ images, ...await temperatureSources(record, images) });
@@ -15969,6 +16143,17 @@ if (document.documentElement.dataset.season === "hanjung") {
           }
         }
         if (scheduled.get(slot)?.chartAssessment?.status && scheduled.get(slot).chartAssessment.status !== "insufficient") continue;
+        const candidate = await readThreeHourCandidate(slot, slotTime);
+        if (!candidate) continue;
+        if (slot === "preview") return marked(candidate);
+        scheduled.set(slot, candidate);
+        if (plan && slot === plan.keep) {
+          const expected = plan.stubs.get(slot);
+          planConfirmed = candidate.images[0].issuedAt === expected.images[0].issuedAt &&
+            JSON.stringify(candidate.chartAssessment) === JSON.stringify(expected.chartAssessment);
+        }
+      }
+      async function readThreeHourCandidate(slot, slotTime) {
         for (const read of readers) {
           // This archive has separate manifest/PNG files, already verified above.
           if (read === loadSharedForecastRecord && (scheduled.size || dailyFallback || manualFallback || sharedThreeHour.length)) continue;
@@ -15988,13 +16173,11 @@ if (document.documentElement.dataset.season === "hanjung") {
                   rangeEnd: weekly.endDate, label: `7일 예보 · ${targetDate} ~ ${weekly.endDate}` });
               } catch { /* Keep the verified hourly chart if the weekly screen cannot be verified. */ }
             }
-            const candidate = { images, chartAssessment: standaloneForecastAssessment(record, chart, targetDate) ||
+            return { images, chartAssessment: standaloneForecastAssessment(record, chart, targetDate) ||
               weather.fieldForecastAssessment(targetDate, null) };
-            if (slot === "preview") return marked(candidate);
-            scheduled.set(slot, candidate);
-            break;
           } catch { invalid = true; }
         }
+        return null;
       }
       await readSupplement();
       if (reviewData) return { images: [], reviewData,
@@ -16700,8 +16883,8 @@ if (document.documentElement.dataset.season === "hanjung") {
             isPreviewCurrent: isCurrent,
             forecastSnapshot: Promise.resolve(proof).then(forecast => isCurrent() &&
               { ...outputData(board, forecast), showPourDate: false }),
-            onFirstPhotoPage: page => {
-              if (isCurrent()) renderWorkspacePreviewPages(area, [page], photos, [], true);
+            onPhotoPages: pages => {
+              if (isCurrent()) renderWorkspacePreviewPages(area, pages, photos, [], true);
             },
           });
           if (state.previewToken !== token || current() !== board) return;
