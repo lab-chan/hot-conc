@@ -2660,6 +2660,10 @@ body:not(.admin-mode) .admin-only {
   }
   .winter-tally-summary:empty { display: none; }
   .winter-tally-summary b { margin-inline-end: 4px; font-weight: 800; }
+  /* Two spaces between "타설일 N일 :" and 전체 (사용자 지시 2026-12-14). */
+  .winter-tally-summary .winter-tally-all { margin-inline-start: 0.5em; }
+  /* A date collected ahead of its boards: faint, daily mean only. */
+  .winter-tally-table tr.is-ahead td { color: #b8bec7; font-weight: 400; }
   .winter-tally-table tr.winter-tally-day[aria-expanded] { cursor: pointer; }
   .winter-tally-table tr.winter-tally-day[aria-expanded="true"] td { border-bottom: 0; padding-bottom: 2px; }
   .winter-tally-table tr.winter-tally-day:focus-visible { outline: 2px solid var(--accent, #1f4fa3); outline-offset: -2px; }

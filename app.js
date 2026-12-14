@@ -103,6 +103,9 @@ const REALTIME_REFRESH_RETRY_MAX_MS = 30000;
 const PRINT_PAGE_GROUP_SIZE = 2; // 사진대지 1페이지당 일차 수(2일차 = 사진 2장). 일차 수에 맞춰 페이지가 자동 증감합니다.
 // 인쇄본(PDF)은 항상 6배 = 1260x1782px. 기존과 동일한 해상도입니다.
 const PRINT_MM_SCALE_EXPORT = 6;
+// PDF·인쇄로 내보내는 사진대지 쪽은 2배(12px/mm)로 그립니다. 6px/mm에서는 9~11pt 위치·현장명 글자가 15~19픽셀뿐이라
+// 가장자리가 번졌습니다(사용자 지적 2026-12-14 ‘글자 왜 번지냐’, 해상도 2배 시안 ‘나’). 화면 미리보기 배율은 그대로입니다.
+const PRINT_MM_SCALE_OUTPUT = 12;
 const PRINT_EXPORT_JPEG_QUALITY = 0.95;
 // 타설일 11-30·12-01은 당시 기상청 예보 화면 원본이 없어, 기상청 과거관측 일별자료 세종(무) 화면으로 대체 증빙
 // 쪽을 붙입니다(사용자 결정 2026-12-10, 승인본 `자료/운영기록/기상증빙-대체증빙-20261130-20261201.pdf`).
@@ -9532,7 +9535,7 @@ async function getPrintPageImages(token) {
 // PDF/인쇄는 원본을 다시 확인하고 인쇄 해상도의 페이지를 사용합니다.
 async function getPrintExportImages(printContext = createPrintRenderContext()) {
   const result = await buildPrintPageImages({
-    scale: PRINT_MM_SCALE_EXPORT,
+    scale: PRINT_MM_SCALE_OUTPUT,
     quality: PRINT_EXPORT_JPEG_QUALITY,
     printContext,
   });
@@ -9906,17 +9909,18 @@ function drawPrintProjectName(ctx, printContext = null) {
   ctx.fillStyle = "#000000";
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
-  // 공사명 줄은 예전 모양(바탕체 작은 크기 글자) 그대로 그립니다(사용자 지시 2026-12-14 ‘원래 모양으로’). 부위 글자만 큰 모양으로 맞춤.
-  ctx.font = `${fontPx}px ${PRINT_BODY_FONT_FAMILY}`;
+  // 현장명·타설일도 내용(13pt)과 같은 모양으로 그립니다(사용자 지시 2026-12-14 ‘현장명 및 타설일에도 적용’; 같은 날 앞서
+  // ‘원래 모양으로’ 했던 바탕체 작은 크기 글자를 바꿈). 재는 것도 그리는 방식과 같게 합니다.
+  const measurer = getPrintTextMeasurer(ctx, fontPx);
   const { text, date, maxWidth, siteWidth } = getPrintProjectNameLine(
-    ctx, printContext?.projectName ?? state.projectName ?? DEFAULT_PROJECT_NAME,
+    measurer, printContext?.projectName ?? state.projectName ?? DEFAULT_PROJECT_NAME,
     printContext?.pourDate ?? state.pourDate, printContext?.showPourDate ?? printPourDateVisible, printMmScale,
   );
-  const truncated = ctx.measureText(text).width > siteWidth;
-  ctx.fillText(fitPrintCanvasText(ctx, text, siteWidth, truncated ? "…" : ""), tableX, textY);
+  const truncated = measurer.measureText(text).width > siteWidth;
+  fillPrintBodyText(ctx, fitPrintCanvasText(measurer, text, siteWidth, truncated ? "…" : ""), tableX, textY, fontPx);
   if (date) {
     ctx.textAlign = "right";
-    ctx.fillText(date, tableX + maxWidth, textY);
+    fillPrintBodyText(ctx, date, tableX + maxWidth, textY, fontPx);
   }
   ctx.restore();
 }
@@ -10065,8 +10069,14 @@ function drawCenteredPrintText(ctx, text, x, y, width, height, fontPt, fontFamil
   const verticalInset = printMm(0.2);
   const measureCtx = getPrintTextMeasureContext(fontPt, fontFamily);
   const measureWidth = ((width - horizontalInset * 2) / printMmScale) * PRINT_MM_SCALE_EXPORT;
-  const isTooWide = measureCtx.measureText(String(text || "")).width > measureWidth;
-  const fittedText = fitPrintCanvasText(measureCtx, text, measureWidth, isTooWide ? "…" : "");
+  // A "\n" starts another line, centred around the middle of the cell (the photo box's 기온 상승 hold).
+  const lines = String(text || "").split("\n").map((line) => {
+    const isTooWide = measureCtx.measureText(line).width > measureWidth;
+    return fitPrintCanvasText(measureCtx, line, measureWidth, isTooWide ? "…" : "");
+  });
+  const fontPx = printPt(fontPt);
+  const lineHeight = fontPx * 1.5;
+  const startY = y + height / 2 - ((lines.length - 1) * lineHeight) / 2;
 
   ctx.save();
   ctx.beginPath();
@@ -10075,7 +10085,7 @@ function drawCenteredPrintText(ctx, text, x, y, width, height, fontPt, fontFamil
   ctx.fillStyle = "#000000";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  fillPrintBodyText(ctx, fittedText, x + width / 2, y + height / 2, printPt(fontPt), fontFamily);
+  lines.forEach((line, index) => fillPrintBodyText(ctx, line, x + width / 2, startY + index * lineHeight, fontPx, fontFamily));
   ctx.restore();
 }
 
@@ -12062,7 +12072,8 @@ if (document.documentElement.dataset.season === "hanjung") {
     const buildCache = new Map();
     const photoPageCache = new Map();
     const photoPageCacheLimit = 8;
-    const photoPageCacheImageLengthLimit = 1_000_000;
+    // A 12px/mm page with a photo is about 0.9MB (1.2M characters as a data URL).
+    const photoPageCacheImageLengthLimit = 3_000_000;
     const forecastPageCache = new Map();
     const imageIds = new WeakMap();
     let nextImageId = 0;
@@ -12897,7 +12908,8 @@ if (document.documentElement.dataset.season === "hanjung") {
         const photos = Object.fromEntries(await Promise.all(rows.filter(Boolean).map(async ({ day, src }) =>
           [day, { image: src ? await loadImage(src, day + "일차 사진", true) : null }])));
         if (shouldAbort()) return null;
-        page = await createPrintPageImage(group, photos, photoType, { printContext });
+        // 한중은 미리보기와 PDF·인쇄가 같은 쪽 그림을 씁니다.
+        page = await createPrintPageImage(group, photos, photoType, { printContext, scale: PRINT_MM_SCALE_OUTPUT });
       }
       if (key && page.length <= photoPageCacheImageLengthLimit && page.startsWith("data:image/jpeg;base64,")) {
         photoPageCache.delete(key);
@@ -12918,7 +12930,8 @@ if (document.documentElement.dataset.season === "hanjung") {
         const hold = curingHoldLabel(photo);
         // A warm-weather hold means the day is not cured at all, so no curing method belongs beside it.
         dayContent[day] = photo.warmHold === true ? hold : photo.src && hold ? content + " · " + hold : content;
-        if (hold) dayPlaceholder[day] = hold;
+        // The photo box breaks it after "인한" as on the screen card (사용자 지시 2026-12-14); 내용 stays one line.
+        if (hold) dayPlaceholder[day] = winterPhotoHoldDisplay(photo);
       }
       const photoType = PHOTO_TYPES.CURING;
       const printContext = freeze({
@@ -16548,19 +16561,41 @@ if (document.documentElement.dataset.season === "hanjung") {
         catch { return { area, state: "unavailable", assessment: null }; }
       };
       if (!index || !area || !automaticForecastEvidence || (forecastEvidenceFrom && date < forecastEvidenceFrom)) return usual();
-      // forecastForOutput: the own area first; while it prints 적용 or no verdict, the first other area that prints 제외.
+      const picked = tallyPickFromNumbers(index, area, date);
+      if (!picked) return usual();
+      // withPastObservation: a date of PAST_OBSERVATION_EVIDENCE without a three-hour page prints the past observation.
+      if (!picked.assessment && PAST_OBSERVATION_EVIDENCE[date]) return tallyPastObservation(board, area);
+      return picked;
+    }
+
+    // forecastForOutput: the own area first; while it prints 적용 or no verdict, the first other area that prints 제외.
+    // null when a record needs the usual reads.
+    function tallyPickFromNumbers(index, area, date) {
       const own = tallyAssessmentFromNumbers(index, area, date);
-      if (!own) return usual();
+      if (!own) return null;
       if (own.state !== "invalid" && own.assessment?.status !== "review") {
         for (const other of weatherCaptureAreas.filter(value => value !== area)) {
           const candidate = tallyAssessmentFromNumbers(index, other, date);
-          if (!candidate) return usual();
+          if (!candidate) return null;
           if (candidate.assessment?.status === "review") return candidate;
         }
       }
-      // withPastObservation: a date of PAST_OBSERVATION_EVIDENCE without a three-hour page prints the past observation.
-      if (!own.assessment && PAST_OBSERVATION_EVIDENCE[date]) return tallyPastObservation(board, area);
       return own;
+    }
+
+    // Pour dates from today on whose evidence is already collected but that have no board yet, shown faint with the
+    // daily mean only (사용자 지시 2026-12-14). A date leaves once it has passed or once a board is made for it.
+    // With no board there is no area: the default 장군면, then the same auto-pick as a board's print.
+    function tallyAheadDays(index, boardDates) {
+      if (!index || !automaticForecastEvidence || workspaceFolder.season === "seojung") return [];
+      const area = weatherCaptureAreas.find(value => value.split(" ").pop() === "장군면") || weatherCaptureAreas[0];
+      if (!area) return [];
+      const today = weather.dateKey();
+      const { year } = workspaceFolder;
+      const dates = [...new Set([...index.keys()].map(key => key.split("|")[0]))]
+        .filter(date => date >= today && !boardDates.has(date) && (!year || date.slice(0, 4) === String(year)));
+      return dates.map(date => ({ date, average: tallyPickFromNumbers(index, area, date)?.assessment?.average }))
+        .filter(day => Number.isFinite(day.average));
     }
 
     // Summaries from the shared list carry no forecastArea: one hanjung_room_forecast_areas call gives every board's
@@ -16618,11 +16653,16 @@ if (document.documentElement.dataset.season === "hanjung") {
       const areas = listed.some(board => board.summaryOnly) ? await readTallyAreas() : null;
       const boards = await tallyInPool(listed, 6, board => tallyFullBoard(board, areas));
       const dates = boards.map(board => board.pourDate).filter(date => weather.parseLocal(date + "T00:00") !== null).sort();
-      const index = dates.length
-        ? await readTallyEvidenceNumbers(dates[0], dates[dates.length - 1]).catch(() => null) : null;
+      // The range reaches tomorrow for the dates collected ahead of their boards.
+      const today = weather.dateKey();
+      const tomorrow = weather.addDate(today, 1);
+      const from = dates.length && dates[0] < today ? dates[0] : today;
+      const to = dates.length && dates[dates.length - 1] > tomorrow ? dates[dates.length - 1] : tomorrow;
+      const index = await readTallyEvidenceNumbers(from, to).catch(() => null);
       // The usual reads download whole records; two at a time.
       const evidence = await tallyInPool(boards, index ? 6 : 2, board => tallyBoardEvidence(board, index));
-      return boards.map((board, position) => ({ board, ...evidence[position] }));
+      return { rows: boards.map((board, position) => ({ board, ...evidence[position] })),
+        ahead: tallyAheadDays(index, new Set(dates)) };
     }
 
     function tallyVerdict(row) {
@@ -16694,16 +16734,24 @@ if (document.documentElement.dataset.season === "hanjung") {
       return labels;
     }
 
-    function renderWinterTally(rows) {
+    function renderWinterTally(rows, ahead = []) {
       const counts = tallySummary(rows);
       const days = tallyDays(rows);
-      // 타설일 5일 : 전체 16, 적용 0, (보온 0, 증기 0) — the user's wording, 2026-12-14.
+      // 타설일 5일 :  전체 16, 적용 0, (보온 0, 증기 0) — the user's wording, 2026-12-14 (two spaces before 전체).
       byId("winterTallySummary").innerHTML = `<span><b>타설일</b>${days.filter(day => day.date).length}일 :</span>` +
-        `<span><b>전체</b>${counts.all},</span><span><b>적용</b>${counts.applies},</span>` +
+        `<span class="winter-tally-all"><b>전체</b>${counts.all},</span><span><b>적용</b>${counts.applies},</span>` +
         `<span>(<b>보온</b>${counts.insulation}, <b>증기</b>${counts.steam})</span>`;
-      byId("winterTallyRows").innerHTML = days.map(({ date, row, methods, parts, count }) => {
+      const shortDay = date => date ? `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}` : "";
+      const aheadRow = ({ date, average }) => `<tr class="winter-tally-day is-ahead"><td class="winter-tally-date">${escapeHtml(shortDay(date))}</td>` +
+        `<td class="winter-tally-count"></td><td class="winter-tally-verdict"></td>` +
+        `<td class="winter-tally-number">${tallyTemperature(average)}</td><td class="winter-tally-number"></td>` +
+        `<td class="winter-tally-method"></td></tr>`;
+      const lines = [...days.map(day => ({ date: day.date, html: () => dayRow(day) })),
+        ...ahead.map(day => ({ date: day.date, html: () => aheadRow(day) }))]
+        .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+      const dayRow = ({ date, row, methods, parts, count }) => {
         const verdict = tallyVerdict(row);
-        const day = date ? `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}` : "";
+        const day = shortDay(date);
         const method = methods.map(value => winterCuringMethods.get(value).replace("양생", "")).join("·");
         // 제외 in light grey; no evidence (or not yet forecast) reads "-"; only a board that could not be read says so,
         // since that is a real failure.
@@ -16719,8 +16767,9 @@ if (document.documentElement.dataset.season === "hanjung") {
           `<td class="winter-tally-number">${temperature(row.assessment?.minimum24)}</td>` +
           `<td class="winter-tally-method ${method ? "is-set" : "is-none"}">${method ? escapeHtml(method) : "-"}</td></tr>` +
           (parts.length ? `<tr class="winter-tally-parts" hidden><td colspan="6">${escapeHtml(parts.join(", "))}</td></tr>` : "");
-      }).join("");
-      byId("winterTallyTable").hidden = !rows.length;
+      };
+      byId("winterTallyRows").innerHTML = lines.map(line => line.html()).join("");
+      byId("winterTallyTable").hidden = !rows.length && !ahead.length;
     }
 
     function bindWinterTally() {
@@ -16740,10 +16789,10 @@ if (document.documentElement.dataset.season === "hanjung") {
         if (!dialog.open) dialog.showModal();
         byId("winterTallyClose").focus();
         try {
-          const rows = await collectWinterTally();
+          const { rows, ahead } = await collectWinterTally();
           if (current !== run || !dialog.open) return;
-          renderWinterTally(rows);
-          status.textContent = rows.length ? "" : "이 폴더에 한중 사진대지가 없습니다.";
+          renderWinterTally(rows, ahead);
+          status.textContent = rows.length || ahead.length ? "" : "이 폴더에 한중 사진대지가 없습니다.";
         } catch {
           if (current === run) status.textContent = "집계를 불러오지 못했습니다. 연결을 확인한 뒤 다시 열어 주세요.";
         }
