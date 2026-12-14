@@ -9736,11 +9736,79 @@ function schedulePrintBodyFontPrefetch() {
   }, PRINT_BODY_FONT_PREFETCH_DELAY_MS);
 }
 
+// 쪽 그림의 JPEG 변환(픽셀 읽기·압축)을 화면 스레드 밖의 작업자에서 합니다(사용자 지시 2026-12-14 ‘멈추는 0.4초도 없애 봐’).
+// 같은 픽셀·같은 품질이라 결과 바이트가 toBlob과 같고, 작업자·OffscreenCanvas가 없거나 실패·15초 초과면 null을 돌려
+// 예전 toBlob 경로를 그대로 씁니다. PC 실행본(file://)에서도 열리도록 작업자는 글에서 만든 blob 주소입니다.
+const pageJpegWorker = (() => {
+  let worker = null;
+  let unavailable = false;
+  let sequence = 0;
+  const waiting = new Map();
+  const source = `onmessage = async (event) => {
+    const { id, bitmap, quality } = event.data;
+    try {
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+      canvas.getContext("2d").drawImage(bitmap, 0, 0);
+      bitmap.close();
+      postMessage({ id, blob: await canvas.convertToBlob({ type: "image/jpeg", quality }) });
+    } catch (error) {
+      postMessage({ id, error: String(error && error.message || error) });
+    }
+  };`;
+  const settleAll = () => { for (const done of waiting.values()) done(null); waiting.clear(); };
+  function start() {
+    if (worker || unavailable) return worker;
+    try {
+      if (typeof Worker !== "function" || typeof OffscreenCanvas !== "function" || typeof createImageBitmap !== "function" ||
+          typeof OffscreenCanvas.prototype.convertToBlob !== "function") throw new Error("unsupported");
+      worker = new Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })));
+      worker.onmessage = (event) => {
+        const done = waiting.get(event.data?.id);
+        if (!done) return;
+        waiting.delete(event.data.id);
+        done(event.data.blob instanceof Blob ? event.data.blob : null);
+      };
+      worker.onerror = () => { unavailable = true; worker?.terminate(); worker = null; settleAll(); };
+    } catch {
+      unavailable = true;
+      worker = null;
+    }
+    return worker;
+  }
+  async function encode(canvas, quality) {
+    if (!start()) return null;
+    let bitmap;
+    try {
+      bitmap = await createImageBitmap(canvas);
+    } catch {
+      return null;
+    }
+    if (!worker) { bitmap.close(); return null; }
+    return new Promise((resolve) => {
+      const id = ++sequence;
+      const timer = window.setTimeout(() => { waiting.delete(id); resolve(null); }, 15000);
+      waiting.set(id, (blob) => { window.clearTimeout(timer); resolve(blob); });
+      try {
+        worker.postMessage({ id, bitmap, quality }, [bitmap]);
+      } catch {
+        waiting.delete(id);
+        window.clearTimeout(timer);
+        bitmap.close();
+        resolve(null);
+      }
+    });
+  }
+  return { encode, get used() { return Boolean(worker); } };
+})();
+
 async function canvasToJpegDataUrl(canvas, quality) {
   try {
     let dataUrl = "";
     try {
-      dataUrl = await blobToDataUrl(await canvasToJpegBlob(canvas, quality));
+      const offThread = await pageJpegWorker.encode(canvas, quality);
+      dataUrl = offThread?.type === "image/jpeg" && offThread.size > 0
+        ? await blobToDataUrl(offThread)
+        : await blobToDataUrl(await canvasToJpegBlob(canvas, quality));
     } catch (error) {
       if (canvasReadDenied(error)) throw error;
       // 일부 모바일 브라우저에서 toBlob이 null을 주는 경우가 있어 동기 방식으로 한 번 더 시도합니다.
@@ -12617,6 +12685,10 @@ if (document.documentElement.dataset.season === "hanjung") {
       return [await canvasToJpegDataUrl(canvas, PRINT_EXPORT_JPEG_QUALITY)];
     }
 
+    function yieldForecastWork() {
+      return new Promise(resolve => setTimeout(resolve, 0));
+    }
+
     async function renderForecastPages(snapshot, sections, shouldAbort) {
       const [range, day, continuous] = sections;
       const { pourDate } = snapshot;
@@ -12626,18 +12698,26 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (range.section === "three-hour") {
         const [image, weekly] = await Promise.all(sections.map(item => loadImage(item.src, item.label)));
         if (shouldAbort()) return null;
+        // 원본 그림의 픽셀을 읽는 세 계산은 그림만 보고 정해지므로 그리기 전에 하고, 사이마다 화면에 차례를 넘겨
+        // 한 번에 길게 멈추지 않게 합니다(2026-12-14). 그리는 순서와 결과는 그대로입니다.
+        const narrowed = weekly ? forecastWeeklyNarrowed(weekly, day.crop) : null;
+        await yieldForecastWork();
+        if (shouldAbort()) return null;
+        const tableCrop = range.crop || forecastHourlyTableCrop(image);
+        await yieldForecastWork();
+        if (shouldAbort()) return null;
+        const rested = range.crop ? null : forecastHourlyRested(image, tableCrop);
+        await yieldForecastWork();
+        if (shouldAbort()) return null;
         const { canvas, ctx } = createForecastCanvas(pourDate, range.issuedAt, range.area, "한중 기상증빙");
         if (assessment.sampledThreeHour) renderForecastAssessment(ctx, assessment);
         // Both screens keep their proportions at the full frame width, each right under its caption.
         // The 7-day table follows the 20 mm gap under the verdict; the hourly table ends at the 20 mm bottom margin.
         if (weekly) {
           drawForecastCaption(ctx, "7일 예보", weeklyTitleTop);
-          const narrowed = forecastWeeklyNarrowed(weekly, day.crop);
           drawForecastFrame(ctx, narrowed?.image ?? weekly, weeklyFrameTop, weeklyFrameHeight,
             narrowed?.crop ?? day.crop, false, true);
         }
-        const tableCrop = range.crop || forecastHourlyTableCrop(image);
-        const rested = range.crop ? null : forecastHourlyRested(image, tableCrop);
         const crop = rested?.crop ?? tableCrop;
         const room = forecastContentBottom - (weekly ? hourlyTitleTop : weeklyTitleTop) - 7;
         const tableHeight = Math.min(room, forecastFrameWidth * crop.height / crop.width);
@@ -12645,6 +12725,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         const lastDate = formatPrintDate(addDate(pourDate, 1));
         drawForecastCaption(ctx, "시간별 예보", tableTop - 7, `${lastDate}${PRINT_DATE_TIME_GAP}18시까지`);
         drawForecastFrame(ctx, rested?.image ?? image, tableTop, tableHeight, crop, false, true);
+        await yieldForecastWork();
         return [await canvasToJpegDataUrl(canvas, PRINT_EXPORT_JPEG_QUALITY)];
       }
       if (!isValidDateKey(pourDate) || range.rangeEnd !== addDate(pourDate, 6) || sections.some(({ src }) => !src)) {
