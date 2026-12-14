@@ -3110,6 +3110,15 @@ async function saveMetaOnce(options = {}) {
     if (!silent) showToast("타설일은 비워둘 수 없어요.");
   }
 
+  // A saved board keeps a part (사용자 지시 2026-12-14 ‘둘 다 막아’): clearing it is not saved; the last part comes back
+  // once the input is left, as for the pour date.
+  if (state.shareCode && !normalizePourPartValue(state.pourPart) && normalizePourPartValue(lastSyncedMeta.pourPart)) {
+    if (!allowConfirm && document.activeElement === elements.pourPartInput) return;
+    state.pourPart = lastSyncedMeta.pourPart;
+    elements.pourPartInput.value = state.pourPart;
+    if (!silent) showToast("타설부위는 비워둘 수 없어요.");
+  }
+
   if (!state.shareCode) return;
   if (dbClient && !state.boardId) return;
 
@@ -14275,6 +14284,23 @@ if (document.documentElement.dataset.season === "hanjung") {
       return true;
     }
 
+    // A board with no part is not kept (사용자 지시 2026-12-14 ‘둘 다 막아’): one that never went up and holds nothing
+    // (no photo, day mark, method, pour time or forecast) is dropped from this device when it is left, or when the
+    // app opens again. One that holds something stays on this device until its part is written (winterShareHold).
+    function discardBlankWinterBoard(id) {
+      const board = state.boards.get(id);
+      if (!board || !accessible(board) || board.deletedAt || /\S/u.test(board.part || "") || hasWinterBoardRecord(board) ||
+          board.cloudLink || board.cloudAttempt || !isUnsharedWinterBoard(board) ||
+          [...state.busy].some(task => task.startsWith("photo:" + id + ":"))) return false;
+      board.deletedAt = new Date().toISOString();
+      delete board.cloudPending;
+      pendingCloudBoards.delete(id);
+      newSharedWinterBoards.delete(board);
+      if (state.draftDateBoard === board) state.draftDateBoard = null;
+      void updateBoard(board).catch(console.warn);
+      return true;
+    }
+
     function setActive(id, explicit = true, { listSelection = false, created = false, imported = false } = {}) {
       const next = id && state.boards.has(id) && accessible(state.boards.get(id)) ? id : null;
       const left = state.active;
@@ -14285,7 +14311,13 @@ if (document.documentElement.dataset.season === "hanjung") {
       }
       state.active = next;
       if (next) leftWinterBoards.delete(next);
-      if (left && left !== next) sendLeftWinterBoard(left);
+      const dropped = Boolean(left && left !== next && discardBlankWinterBoard(left));
+      if (dropped) {
+        listSelection = false;
+        created = false;
+        imported = false;
+      }
+      if (left && left !== next && !dropped) sendLeftWinterBoard(left);
       if (state.draftDateBoard?.id !== state.active) state.draftDateBoard = null;
       clearPhotoPasteSlot();
       const activeBoard = current();
@@ -16330,7 +16362,7 @@ if (document.documentElement.dataset.season === "hanjung") {
           : day.rows[0];
         const methods = ["insulation", "steam"].filter(method => day.rows.some(row => row.board.curingMethod === method));
         const parts = [...new Set(day.rows.flatMap(row => tallyStructures(row.board.part)))];
-        return { date: day.date, row: shown, methods, parts };
+        return { date: day.date, row: shown, methods, parts, count: day.rows.length };
       });
     }
 
@@ -16346,8 +16378,9 @@ if (document.documentElement.dataset.season === "hanjung") {
     const TALLY_MEMBERS = /기초|벽체|버림|덮개|관보호공|슬래브|상판|저판|코핑|거더|\d+\s*단/g;
     function tallyStructures(part) {
       const labels = [];
-      for (const piece of String(part || "").split(/[\n,，]+/)) {
-        const text = piece.replace(/STA\.?\s*[\d+.~\s-]+/gi, " ").replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+      // Brackets go before the split: "(세종,포천 진입로)" holds a comma and is a place, not a part (12-14 board).
+      for (const piece of String(part || "").replace(/\([^)]*\)/g, " ").split(/[\n,，]+/)) {
+        const text = piece.replace(/STA\.?\s*[\d+.~\s-]+/gi, " ").replace(/\s+/g, " ").trim();
         if (!text) continue;
         const members = [...text.matchAll(TALLY_MEMBERS)];
         const end = members.length ? members[0].index : text.length;
@@ -16367,9 +16400,12 @@ if (document.documentElement.dataset.season === "hanjung") {
 
     function renderWinterTally(rows) {
       const counts = tallySummary(rows);
-      byId("winterTallySummary").innerHTML = `<span><b>전체</b>${counts.all}</span><span><b>적용</b>${counts.applies}</span>` +
-        `<span>(<b>보온</b>${counts.insulation} <b>증기</b>${counts.steam})</span>`;
-      byId("winterTallyRows").innerHTML = tallyDays(rows).map(({ date, row, methods, parts }) => {
+      const days = tallyDays(rows);
+      // 타설일 5일 : 전체 16, 적용 0, (보온 0, 증기 0) — the user's wording, 2026-12-14.
+      byId("winterTallySummary").innerHTML = `<span><b>타설일</b>${days.filter(day => day.date).length}일 :</span>` +
+        `<span><b>전체</b>${counts.all},</span><span><b>적용</b>${counts.applies},</span>` +
+        `<span>(<b>보온</b>${counts.insulation}, <b>증기</b>${counts.steam})</span>`;
+      byId("winterTallyRows").innerHTML = days.map(({ date, row, methods, parts, count }) => {
         const verdict = tallyVerdict(row);
         const day = date ? `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}` : "";
         const method = methods.map(value => winterCuringMethods.get(value).replace("양생", "")).join("·");
@@ -16381,11 +16417,12 @@ if (document.documentElement.dataset.season === "hanjung") {
         // The structures of the date stay folded; tapping the date row (or Enter on it) shows them.
         const fold = parts.length ? ' tabindex="0" aria-expanded="false"' : "";
         return `<tr class="winter-tally-day"${fold}><td class="winter-tally-date">${escapeHtml(day)}</td>` +
+          `<td class="winter-tally-count">${count}</td>` +
           `<td class="winter-tally-verdict ${kind}">${label}</td>` +
           `<td class="winter-tally-number">${temperature(row.assessment?.average)}</td>` +
           `<td class="winter-tally-number">${temperature(row.assessment?.minimum24)}</td>` +
           `<td class="winter-tally-method ${method ? "is-set" : "is-none"}">${method ? escapeHtml(method) : "-"}</td></tr>` +
-          (parts.length ? `<tr class="winter-tally-parts" hidden><td colspan="5">${escapeHtml(parts.join(", "))}</td></tr>` : "");
+          (parts.length ? `<tr class="winter-tally-parts" hidden><td colspan="6">${escapeHtml(parts.join(", "))}</td></tr>` : "");
       }).join("");
       byId("winterTallyTable").hidden = !rows.length;
     }
@@ -17261,6 +17298,16 @@ if (document.documentElement.dataset.season === "hanjung") {
         if (winterCatalogLoading) {
           try {
             await loadWinterCatalog();
+            // A blank board left from an earlier visit holds nothing and is dropped (discardBlankWinterBoard).
+            // The board the address opened goes too (a reload); one 추가 made in this visit (draftDateBoard) stays, and
+            // so does another blank board changed in the last two minutes: it may be open in another tab.
+            let dropped = false;
+            for (const [id, board] of [...state.boards]) {
+              const recent = Date.now() - Date.parse(board.changedAt || "") < 120_000;
+              if (state.draftDateBoard?.id !== id && (id === deepLink || !recent) && discardBlankWinterBoard(id)) dropped = true;
+            }
+            if (dropped && state.active && state.boards.get(state.active)?.deletedAt) setActive(null, true);
+            else if (dropped) renderList({ reuseRows: true });
             // Another tab may have inserted the linked board after our first keyed read.
             const requested = winterBoardParameter();
             if (!state.active && requested && state.boards.has(requested) && accessible(state.boards.get(requested))) {
@@ -17771,8 +17818,9 @@ if (document.documentElement.dataset.season === "hanjung") {
     // and the check above never saw a new board's part. A board that has never reached the room now waits on this device
     // while its part is blank, and for a minute after its last edit (the stored changedAt, so every tab agrees), so the
     // first upload carries the finished part and date and meets that check. Opening another board or leaving the app
-    // (unless the part is still being typed) sends it at once, and so does anything recorded on it: a photo or day
-    // mark, the curing method, the pour time or a confirmed forecast. A board deleted before it went up never goes up.
+    // (unless the part is still being typed) sends it at once, and so does anything recorded on it once its part is
+    // written: a photo or day mark, the curing method, the pour time or a confirmed forecast (with no part they wait,
+    // 20261214-1). A board deleted before it went up never goes up.
     const winterShareQuietMs = 60_000;
 
     // An added day alone is no record (it only keeps the day count), so a blank board with one stays on this device.
@@ -17782,11 +17830,14 @@ if (document.documentElement.dataset.season === "hanjung") {
     }
 
     // 0 when the board may go up now; otherwise when it may (Infinity until its part is written).
+    // No part, no upload (사용자 지시 2026-12-14 ‘둘 다 막아’). A shared board whose part is cleared keeps its last part
+    // in the room until one is written again. A new board waits for its part and the quiet minute (or leaving) even with
+    // a photo or day mark in: until 20261214-1 anything recorded sent it at once, blank or with a half-typed part that
+    // the same-pour check could not match. Those photos stay on this device meanwhile.
     function winterShareHold(board, leaving = false) {
-      if (board.cloudLink || board.cloudAttempt) return 0;
-      if (board.deletedAt) return Infinity;
-      if (hasWinterBoardRecord(board)) return 0;
-      if (!winterPourKey(board.pourDate, board.part, board.site?.name)) return Infinity;
+      const written = Boolean(winterPourKey(board.pourDate, board.part, board.site?.name));
+      if (board.cloudLink || board.cloudAttempt) return written || board.deletedAt ? 0 : Infinity;
+      if (board.deletedAt || !written) return Infinity;
       const quietAt = Date.parse(board.changedAt) + winterShareQuietMs;
       return !leaving && quietAt > Date.now() ? quietAt : 0;
     }

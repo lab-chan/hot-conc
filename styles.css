@@ -2655,7 +2655,7 @@ body:not(.admin-mode) .admin-only {
   #winterTallyScope { margin-inline-start: 4px; color: var(--muted); font-size: 13px; font-weight: 600; }
   #winterTallyClose { min-width: 36px; min-height: 36px; padding: 0; border-color: var(--workspace-border); border-radius: 8px; font-size: 20px; line-height: 1; }
   .winter-tally-summary {
-    display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin-bottom: 10px;
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin-bottom: 10px;
     font-size: 15px; font-variant-numeric: tabular-nums;
   }
   .winter-tally-summary:empty { display: none; }
@@ -2675,7 +2675,10 @@ body:not(.admin-mode) .admin-only {
     background: var(--surface); color: var(--muted); font-size: 12px; font-weight: 700; text-align: center; white-space: nowrap;
   }
   .winter-tally-table td { padding: 7px 6px; border-bottom: 1px solid #eef1f5; text-align: center; white-space: nowrap; }
-  .winter-tally-date { font-weight: 700; }
+  /* Dates start at the left edge so the months line up (사용자 지시 2026-12-14). */
+  .winter-tally-table td.winter-tally-date { font-weight: 700; text-align: start; }
+  .winter-tally-table th.winter-tally-date { text-align: start; }
+  .winter-tally-count { color: var(--muted); }
   .winter-tally-verdict.is-applies { color: #1f4fa3; font-weight: 800; }
   .winter-tally-verdict.is-review { color: #a3aab4; }
   .winter-tally-verdict.is-none, .winter-tally-method.is-none { color: var(--muted); }
