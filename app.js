@@ -12689,6 +12689,28 @@ if (document.documentElement.dataset.season === "hanjung") {
       return new Promise(resolve => setTimeout(resolve, 0));
     }
 
+    // 12-02·12-03 수동 증빙의 시간별 화면은 2160×5294처럼 커서, 통째로 그리면 그 큰 그림을 화면 스레드에서 올리느라
+    // 휴대폰 조건 약 1초 멈췄습니다(2026-12-14 측정). 큰 원본은 쓰는 범위만 화면 뒤에서 잘라(크기는 그대로) 그립니다.
+    // 자를 수 없으면 원본 그대로 그립니다.
+    async function forecastDrawSource(image, crop, source = null) {
+      const width = image?.naturalWidth || 0;
+      const height = image?.naturalHeight || 0;
+      if (!crop || width * height < 4000000 || typeof createImageBitmap !== "function") return { image, crop };
+      try {
+        // 가장자리 보간이 원본 그대로 이웃 픽셀을 읽도록 둘레를 조금 남겨 자릅니다.
+        const pad = 4;
+        const x = Math.max(0, crop.x - pad);
+        const y = Math.max(0, crop.y - pad);
+        const right = Math.min(width, crop.x + crop.width + pad);
+        const bottom = Math.min(height, crop.y + crop.height + pad);
+        // 원본 파일(Blob)에서 자르면 풀기까지 화면 스레드 밖에서 합니다. 그림 요소에서 자르면 화면 스레드에서 풉니다.
+        const bitmap = await createImageBitmap(source instanceof Blob ? source : image, x, y, right - x, bottom - y);
+        return { image: bitmap, crop: { x: crop.x - x, y: crop.y - y, width: crop.width, height: crop.height } };
+      } catch {
+        return { image, crop };
+      }
+    }
+
     async function renderForecastPages(snapshot, sections, shouldAbort) {
       const [range, day, continuous] = sections;
       const { pourDate } = snapshot;
@@ -12762,7 +12784,11 @@ if (document.documentElement.dataset.season === "hanjung") {
           forecastFrameLeft + 33, hourlyTitleTop, 69);
       }
       const top = hourlyTitleTop + 7;
-      drawForecastFrame(ctx, hourlyImage, top, forecastContentBottom - top, hourly.crop, true);
+      const hourlySource = await forecastDrawSource(hourlyImage, hourly.crop, hourly.src);
+      if (shouldAbort()) { hourlySource.image.close?.(); return null; }
+      drawForecastFrame(ctx, hourlySource.image, top, forecastContentBottom - top, hourlySource.crop, true);
+      hourlySource.image.close?.();
+      await yieldForecastWork();
       return [await canvasToJpegDataUrl(canvas, PRINT_EXPORT_JPEG_QUALITY)];
     }
 
