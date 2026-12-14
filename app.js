@@ -12676,12 +12676,18 @@ if (document.documentElement.dataset.season === "hanjung") {
       // Each screen keeps its proportions at the full frame width, one under another; a screen taller than the room
       // left is drawn narrower and centred (the whole December screen on 12-01).
       let top = forecastAssessmentBottom + pastObservationRuleShift + pastObservationGap;
-      images.forEach((image, index) => {
+      // 과거관측 원본은 3240×4008이라 통째로 그리면 화면 스레드에서 약 0.6초(CPU 4배) 멈췄습니다(2026-12-14).
+      // 12-02와 같이 원본 파일에서 쓰는 범위만 화면 뒤에서 풀고 잘라 그립니다.
+      for (const [index, image] of images.entries()) {
         const crop = evidence.pieces[index].crop || { x: 0, y: 0, width: image.naturalWidth, height: image.naturalHeight };
         const height = Math.min(forecastFrameWidth * crop.height / crop.width, pastObservationBottom - top);
-        drawForecastFrame(ctx, image, top, height, crop, false, true);
+        const source = await forecastDrawSource(image, crop, sections[index].src);
+        if (shouldAbort()) { source.image.close?.(); return null; }
+        drawForecastFrame(ctx, source.image, top, height, source.crop, false, true);
+        source.image.close?.();
         top += height + pastObservationGap;
-      });
+      }
+      await yieldForecastWork();
       return [await canvasToJpegDataUrl(canvas, PRINT_EXPORT_JPEG_QUALITY)];
     }
 
