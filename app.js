@@ -10100,6 +10100,9 @@ function drawPrintMainTextCanvas(ctx, text, x, y, width, height) {
   const fontPx = printPt(fontPt);
   const lineHeight = fontPx * (maxLines >= 3 ? 1 : 1.12);
   const measureCtx = getPrintTextMeasureContext(fontPt);
+  // 2줄은 넘치는 줄만 옆으로 좁혀(장평) 글자 높이를 지킵니다(사용자 결정 2026-12-15 시안 ‘다’).
+  const condense = explicitLineCount === 2;
+  const lineWidth = condense ? measureWidth / PRINT_TEXT_MIN_CONDENSE : measureWidth;
 
   ctx.save();
   const clipInsetX = printMm(0.15);
@@ -10111,11 +10114,13 @@ function drawPrintMainTextCanvas(ctx, text, x, y, width, height) {
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
 
-  const lines = getPrintCanvasLines(measureCtx, text, measureWidth, maxLines);
+  const lines = getPrintCanvasLines(measureCtx, text, lineWidth, maxLines);
   const startY = y + height / 2 - ((lines.length - 1) * lineHeight) / 2;
 
   lines.forEach((line, index) => {
-    fillPrintBodyText(ctx, line, textX, startY + index * lineHeight, fontPx);
+    const lineMeasure = condense ? measureCtx.measureText(line).width : 0;
+    const scaleX = lineMeasure > measureWidth ? measureWidth / lineMeasure : 1;
+    fillPrintBodyText(ctx, line, textX, startY + index * lineHeight, fontPx, PRINT_BODY_FONT_FAMILY, scaleX);
   });
 
   ctx.restore();
@@ -10125,16 +10130,17 @@ function drawPrintMainTextCanvas(ctx, text, x, y, width, height) {
 // 13pt(27.6px)만 원래 모양이고 11.5·10·9pt 타설부위와 11pt 현장명은 다른 글꼴처럼 보였습니다(사용자 지적 2026-12-14).
 // 작은 글자도 이 크기 이상으로 재고 그린 뒤 줄여, 모든 크기를 같은 모양으로 씁니다. 고운바탕(휴대폰)에는 영향이 없습니다.
 const PRINT_TEXT_OUTLINE_MIN_PX = 32;
+const PRINT_TEXT_MIN_CONDENSE = 0.8;
 
 function getPrintTextRenderFactor(fontPx) {
   return fontPx > 0 && fontPx < PRINT_TEXT_OUTLINE_MIN_PX ? PRINT_TEXT_OUTLINE_MIN_PX / fontPx : 1;
 }
 
-function fillPrintBodyText(ctx, text, x, y, fontPx, fontFamily = PRINT_BODY_FONT_FAMILY) {
+function fillPrintBodyText(ctx, text, x, y, fontPx, fontFamily = PRINT_BODY_FONT_FAMILY, scaleX = 1) {
   const factor = getPrintTextRenderFactor(fontPx);
   ctx.save();
   ctx.translate(x, y);
-  ctx.scale(1 / factor, 1 / factor);
+  ctx.scale(scaleX / factor, 1 / factor);
   ctx.font = `${fontPx * factor}px ${fontFamily}`;
   ctx.fillText(text, 0, 0);
   ctx.restore();
@@ -10165,10 +10171,11 @@ function getPrintCanvasFontPt(text, maxWidth = Infinity) {
   const segments = getExplicitPrintCanvasSegments(text);
   if (segments.length >= 3) return 9;
   if (segments.length === 2 && Number.isFinite(maxWidth)) {
+    // 장평 하한(80%)까지 좁혀 들어가면 그 크기를 씁니다. 더 긴 줄일 때만 글자 크기를 줄입니다.
     const candidates = [13, 11.5, 10, 9];
     return candidates.find((fontPt) => {
       const measureCtx = getPrintTextMeasureContext(fontPt);
-      return segments.every((segment) => measureCtx.measureText(segment).width <= maxWidth);
+      return segments.every((segment) => measureCtx.measureText(segment).width * PRINT_TEXT_MIN_CONDENSE <= maxWidth);
     }) || 9;
   }
   const lengthScore = getPrintTextLengthScore(text);
