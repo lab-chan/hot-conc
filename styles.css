@@ -3437,7 +3437,7 @@ body:not(.admin-mode) .admin-only {
   .curing-workspace .preview-section { padding: 0; }
   .workspace-preview-header { display: flex; align-items: center; }
   html[data-season="hanjung"] #printArea[aria-busy] [data-forecast-page] { visibility: hidden; }
-  #hwpxButton { flex: 0 0 auto; gap: 3px; min-height: 32px; margin-inline-end: 6px; padding: 0 7px; border-color: var(--workspace-border); white-space: nowrap; }
+  #hwpxButton { flex: 0 0 auto; gap: 3px; min-height: 32px; margin-inline-end: 6px; padding: 0 7px; border-color: var(--workspace-border); font-size: 12px; white-space: nowrap; }
   #hwpxButton .control-icon { width: 16px; height: 16px; }
   /* 근경·전경: 일차 썸네일 줄 끝의 칸을 누르면 일차 카드 자리에 나오는 카드. 사진은 양식 칸 비율(23673:17131)에 자르지 않고 늘려 넣음. */
   .day-workspace .day-grid:not(:has(> .day-card:not([hidden]))) { display: none; }

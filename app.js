@@ -13697,7 +13697,34 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
         `<hp:run charPrIDRef="0">${picture}<hp:t/></hp:run></hp:p>`).join("") + "</hs:sec>";
     }
 
-    function hwpxFormSection(template, content, pictures) {
+    // 양식의 서명 줄은 이름을 넣으면 본문 폭(48188)을 조금 넘어 ‘(인)’이 다음 쪽으로 넘어갔습니다(사용자 지적 2026-12-18).
+    // 서명 줄의 자간을 -5%로 줄이고, 서명 줄과 타설부위 문단은 한글의 ‘한 줄로 입력’(줄마다 넘칠 때만 자간 자동 조절)으로 둡니다.
+    const HWPX_FOOTER_PARA = "2";
+    const HWPX_PART_PARA = "18";
+
+    function hwpxHeader(source, sectionCount) {
+      let header = source.replace(/(<hh:head\b[^>]*\bsecCnt=")1(")/, `$1${sectionCount}$2`);
+      const footerChar = /<hh:charPr id="7" [\s\S]*?<\/hh:charPr>/.exec(header)?.[0];
+      const count = Number(/<hh:paraProperties itemCnt="(\d+)"/.exec(header)?.[1]);
+      const oneLine = [HWPX_FOOTER_PARA, HWPX_PART_PARA].map((id, index) => {
+        const para = new RegExp(`<hh:paraPr id="${id}" [\\s\\S]*?</hh:paraPr>`).exec(header)?.[0] || "";
+        return hwpxReplace(hwpxReplace(para, `<hh:paraPr id="${id}" `, `<hh:paraPr id="${count + index}" `),
+          'lineWrap="BREAK"', 'lineWrap="SQUEEZE"');
+      });
+      if (!footerChar || !count) throw new Error("한글 양식 원본이 예상과 다릅니다.");
+      header = hwpxReplace(header, footerChar, footerChar.replace(/<hh:spacing [^>]*>/, tag => tag.replaceAll('="0"', '="-5"')));
+      header = hwpxReplace(header, `<hh:paraProperties itemCnt="${count}"`, `<hh:paraProperties itemCnt="${count + oneLine.length}"`);
+      header = hwpxReplace(header, "</hh:paraProperties>", oneLine.join("") + "</hh:paraProperties>");
+      return { header, footerPara: String(count), partPara: String(count + 1) };
+    }
+
+    function hwpxOneLinePara(section, text, from, to) {
+      const start = section.lastIndexOf("<hp:p ", section.indexOf(text));
+      const end = section.indexOf(">", start);
+      return section.slice(0, start) + hwpxReplace(section.slice(start, end), `paraPrIDRef="${from}"`, `paraPrIDRef="${to}"`) + section.slice(end);
+    }
+
+    function hwpxFormSection(template, content, pictures, { footerPara, partPara }) {
       let section = template.replace(/<hp:linesegarray>[\s\S]*?<\/hp:linesegarray>/g, "");
       const part = content.parts.map(hwpxText).join("<hp:lineBreak/>" + " ".repeat(17));
       section = hwpxReplace(section, "<hp:t>    o 타설일 : </hp:t>", `<hp:t>    o 타설일 : ${hwpxText(content.date)}</hp:t>`);
@@ -13721,7 +13748,9 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
         if (section.slice(cut - empty.length, cut) !== empty) throw new Error("한글 양식 원본이 예상과 다릅니다.");
         cut -= empty.length;
       }
-      return section.slice(0, cut) + section.slice(footer);
+      section = section.slice(0, cut) + section.slice(footer);
+      section = hwpxOneLinePara(section, "<hp:t>    o 타설부위 : ", HWPX_PART_PARA, partPara);
+      return hwpxOneLinePara(section, `<hp:t>${hwpxText(HANJUNG_FORM_FOOTER)}</hp:t>`, HWPX_FOOTER_PARA, footerPara);
     }
 
     async function hwpxJpeg(source, label) {
@@ -13763,6 +13792,7 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
         }
         return hwpxImageSection(formTemplate, pictures);
       };
+      const { header, ...paras } = hwpxHeader(template.get("Contents/header.xml"), 1 + (formCount ? 1 : 0) + (evidenceCount ? 1 : 0));
       const sections = [await pageSection(pages.slice(0, photoCount))];
       if (formCount) {
         const pictures = {};
@@ -13772,11 +13802,10 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
           const { ref, number, size } = await addImage(source, "보온시설 사진");
           pictures[key] = hwpxPicture(number, ref, size, 23673, 17131, false);
         }
-        sections.push(hwpxFormSection(formTemplate, hanjungFormContent(snapshot), pictures));
+        sections.push(hwpxFormSection(formTemplate, hanjungFormContent(snapshot), pictures, paras));
       }
       if (evidenceCount) sections.push(await pageSection(pages.slice(photoCount + formCount)));
       const sectionNames = sections.map((_, index) => `Contents/section${index}.xml`);
-      const header = template.get("Contents/header.xml").replace(/(<hh:head\b[^>]*\bsecCnt=")1(")/, `$1${sections.length}$2`);
       const imageItems = images.map((_, index) =>
         `<opf:item id="image${index + 1}" href="BinData/image${index + 1}.jpg" media-type="image/jpg" isEmbeded="1"/>`).join("");
       const content = hwpxReplace(hwpxReplace(template.get("Contents/content.hpf"),
@@ -15874,9 +15903,9 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
         } else {
           const empty = element("button", "", "empty-photo");
           empty.type = "button";
-          empty.dataset.facilityAction = "choose";
-          empty.title = usePicker ? PHOTO_PICK_SLOT_TITLE : `${PHOTO_PICK_SLOT_TITLE} · 사진 파일을 여기에 끌어 놓기`;
-          empty.setAttribute("aria-label", `${label} ${PHOTO_PICK_SLOT_TITLE}`);
+          empty.dataset.facilityAction = "paste";
+          empty.title = usePicker ? PHOTO_PICK_SLOT_TITLE : `${PHOTO_PASTE_SLOT_TITLE} · 사진 파일을 여기에 끌어 놓기`;
+          empty.setAttribute("aria-label", `${label} ${usePicker ? PHOTO_PICK_SLOT_TITLE : PHOTO_PASTE_SLOT_TITLE}`);
           empty.append(element("span", busy ? "사진 넣는 중" : PHOTO_MISSING_TEXT));
           preview.append(empty);
         }
@@ -15985,9 +16014,22 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
       const key = button?.closest("[data-facility-slot]")?.dataset.facilitySlot;
       if (!button || !WINTER_FACILITY_KEYS.includes(key)) return;
       const board = current();
-      const action = button.dataset.facilityAction;
+      // 일차의 빈 칸과 같음: PC는 누르면 붙여넣기 대기, 휴대폰은 사진 고르기.
+      const action = button.dataset.facilityAction === "paste" && prefersPhotoPicker(event)
+        ? "choose"
+        : button.dataset.facilityAction;
       if (state.busy.has(facilityToken(board, key))) return;
+      const wasArmed = state.pasteSlot?.button === button;
       clearPhotoPasteSlot();
+      if (action === "paste") {
+        if (wasArmed) return;
+        const label = button.querySelector("span");
+        state.pasteSlot = { board, facilityKey: key, button, label, text: label.textContent };
+        button.classList.add("paste-armed");
+        button.setAttribute("aria-pressed", "true");
+        label.textContent = "Ctrl+V로 사진 붙여넣기";
+        return;
+      }
       if (action === "view") {
         const image = button.querySelector("img");
         if (image) openPhotoViewer(image.src, image.alt, "사진 크게 보기", button);
@@ -16019,7 +16061,8 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
       return winterDayWorkspace.isExtraActive() && Boolean(byId("winterFacilityCard")?.getClientRects().length);
     }
 
-    // 근경·전경 카드를 연 동안의 Ctrl+V: 마우스가 있는(또는 초점이 든) 칸, 없으면 근경→전경 순의 빈 칸. 일차에는 넣지 않습니다.
+    // 근경·전경 카드를 연 동안의 Ctrl+V: 눌러 둔 칸, 마우스가 있는(또는 초점이 든) 빈 칸, 없으면 근경→전경 순의 빈 칸.
+    // 이어서 붙여도 먼저 넣은 사진을 덮어쓰지 않고(바꾸기는 첨부), 일차에는 넣지 않습니다.
     function pasteFacility(event) {
       if (!facilityOpen() || document.querySelector("dialog[open]") || isViewerOpen()) return false;
       if (event.target?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable=false])")) return false;
@@ -16027,12 +16070,19 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
       if (!files.some(isImageFile)) return false;
       event.preventDefault();
       const focusedKey = document.activeElement?.closest?.("#winterFacilityCard [data-facility-slot]")?.dataset.facilitySlot;
-      placeFacilityFiles(files, facilityPointerKey || focusedKey || "");
+      const board = current();
+      const slot = state.pasteSlot;
+      const armedKey = slot?.button.isConnected && slot.board === board ? slot.facilityKey : "";
+      placeFacilityFiles(files, [armedKey, facilityPointerKey, focusedKey]
+        .find(key => key && !hasPhotoAttachment(facilitySlot(board, key))) || "");
       return true;
     }
 
     function bindFacilityCard(card) {
       card.addEventListener("click", facilityClick);
+      card.addEventListener("keydown", event => {
+        if (event.key === "Escape") clearPhotoPasteSlot();
+      });
       card.addEventListener("pointerover", event => {
         if (event.pointerType === "mouse") facilityPointerKey = event.target.closest?.("[data-facility-slot]")?.dataset.facilitySlot || "";
       });
