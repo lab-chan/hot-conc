@@ -6867,8 +6867,10 @@ async function winterRoomRpc(room, operation, parameters = {}) {
   if (!room || !config?.supabaseUrl || !config.supabasePublishableKey) throw new Error("현장 공유 주소를 확인하세요.");
   let response;
   try {
+    // No cache: "no-store" here. A POST is never answered from the HTTP cache anyway, and no-store also makes Chrome drop
+    // the server's one-hour CORS permission, so every call sent an OPTIONS first (2026-12-18: 6 calls, 6 OPTIONS → 1).
     response = await fetch(config.supabaseUrl.replace(/\/$/, "") + "/rest/v1/rpc/hanjung_room_" + operation, {
-      method: "POST", credentials: "omit", redirect: "error", cache: "no-store", referrerPolicy: "no-referrer",
+      method: "POST", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
       headers: { apikey: config.supabasePublishableKey, "Content-Type": "application/json" },
       body: JSON.stringify({ ...parameters, p_key: room.key }), signal: requestTimeoutSignal(15_000),
     });
@@ -7124,8 +7126,19 @@ function capturePhotoBytes(capture) {
   return winterBlobBytes(capture?.blob) + winterBlobBytes(capture?.detailBlob);
 }
 
+// 보온시설 전경(근경·전경) 사진 두 칸. 일차(photos)와 따로 두고 양생 x/y·사진대지 쪽에는 세지 않습니다(2026-12-17).
+const WINTER_FACILITY_KEYS = ["near", "far"];
+const WINTER_FACILITY_LABELS = { near: "근경", far: "전경" };
+
+function winterFacilitySlots(board) {
+  const facility = board?.facility;
+  if (!facility || typeof facility !== "object") return [];
+  return WINTER_FACILITY_KEYS.map(key => facility[key]).filter(slot => slot && typeof slot === "object");
+}
+
 function winterBoardPhotoBytes(board) {
-  return capturePhotoBytes(board.pendingCapture) + (board.photos || []).reduce((sum, photo) => sum + winterBlobBytes(photo?.blob), 0);
+  return capturePhotoBytes(board.pendingCapture) + (board.photos || []).reduce((sum, photo) => sum + winterBlobBytes(photo?.blob), 0) +
+    winterFacilitySlots(board).reduce((sum, photo) => sum + winterBlobBytes(photo.blob), 0);
 }
 
 function readBlobAsArrayBuffer(blob) {
@@ -7143,6 +7156,10 @@ function mapWinterAttachmentRows(store, record, mapRow) {
   const board = { ...record };
   if (Array.isArray(record.photos)) board.photos = record.photos.map(mapRow);
   if (record.pendingCapture) board.pendingCapture = mapRow(record.pendingCapture);
+  if (winterFacilitySlots(record).length) {
+    board.facility = Object.fromEntries(Object.entries(record.facility).map(([key, row]) =>
+      [key, WINTER_FACILITY_KEYS.includes(key) && row && typeof row === "object" ? mapRow(row) : row]));
+  }
   return board;
 }
 
@@ -7190,6 +7207,7 @@ function restoreWinterStoredRecord(store, record) {
   if (store === "boards") {
     if (Array.isArray(record.photos)) record.photos.forEach(restoreRow);
     if (record.pendingCapture) restoreRow(record.pendingCapture);
+    winterFacilitySlots(record).forEach(restoreRow);
   } else if (store === "captures") restoreRow(record);
   else return record;
   delete record.storageBlobFormat;
@@ -8448,17 +8466,22 @@ function matchesBoardSearch(query, date, ...fields) {
     query.date.every((part, index) => !part || part === parts[index]);
 }
 
-function createDayWorkspace(summary, grid, clearPaste, checkSelectedPhoto) {
+function createDayWorkspace(summary, grid, clearPaste, checkSelectedPhoto, extraPanel = null) {
   let scope;
   let activeDay;
   let revealActive = false;
+  // The one extra thumbnail after the last day (한중 근경·전경) is not a day: it has no data-summary-day, so day
+  // lists, counts and the remembered day never include it. Choosing it hides the day cards and shows extraPanel.
+  let extraActive = false;
   const buttons = () => Array.from(summary.querySelectorAll("[data-summary-day]"));
+  const extraButton = () => extraPanel ? summary.querySelector("[data-summary-extra]") : null;
 
   function prepare(nextScope, days, preferredDay) {
     const sameScope = scope === nextScope;
     if (!sameScope) {
       scope = nextScope;
       activeDay = preferredDay ?? days[0];
+      extraActive = false;
       revealActive = true;
     } else if (!days.includes(activeDay)) {
       activeDay = days.filter(day => day < activeDay).pop() ?? days[0];
@@ -8468,6 +8491,7 @@ function createDayWorkspace(summary, grid, clearPaste, checkSelectedPhoto) {
   }
 
   function focusSelected() {
+    if (extraActive) return extraButton()?.focus({ preventScroll: true });
     buttons().find(button => Number(button.dataset.summaryDay) === activeDay)?.focus({ preventScroll: true });
   }
 
@@ -8475,23 +8499,35 @@ function createDayWorkspace(summary, grid, clearPaste, checkSelectedPhoto) {
     if (!button || !summary.clientWidth) return;
     const rail = summary.getBoundingClientRect();
     const edge = button.getBoundingClientRect();
+    // The extra thumbnail stays pinned at the right edge while days scroll under it.
+    const pinned = extraButton()?.parentElement;
+    const reserve = pinned && !pinned.contains(button) && getComputedStyle(pinned).position === "sticky"
+      ? pinned.getBoundingClientRect().width + 5 : 0;
     if (edge.left < rail.left) summary.scrollLeft += edge.left - rail.left;
-    else if (edge.right > rail.right) summary.scrollLeft += edge.right - rail.right;
+    else if (edge.right > rail.right - reserve) summary.scrollLeft += edge.right - rail.right + reserve;
   }
 
   function sync() {
     const days = buttons();
+    const extra = extraButton();
+    if (!extra) extraActive = false;
     const activeIndex = days.findIndex(button => Number(button.dataset.summaryDay) === activeDay);
-    const activeButton = days[activeIndex];
+    const activeButton = extraActive ? extra : days[activeIndex];
+    if (extra) {
+      const pressed = String(extraActive);
+      if (extra.getAttribute("aria-pressed") !== pressed) extra.setAttribute("aria-pressed", pressed);
+      extra.tabIndex = extraActive || !days[activeIndex] ? 0 : -1;
+    }
+    if (extraPanel && extraPanel.hidden === extraActive) extraPanel.hidden = !extraActive;
     for (const button of days) {
-      const selected = Number(button.dataset.summaryDay) === activeDay;
+      const selected = !extraActive && Number(button.dataset.summaryDay) === activeDay;
       const pressed = String(selected);
       const tabIndex = selected ? 0 : -1;
       if (button.getAttribute("aria-pressed") !== pressed) button.setAttribute("aria-pressed", pressed);
       if (button.tabIndex !== tabIndex) button.tabIndex = tabIndex;
     }
     for (const card of grid.querySelectorAll("[data-day-card]")) {
-      const selected = Number(card.dataset.dayCard) === activeDay;
+      const selected = !extraActive && Number(card.dataset.dayCard) === activeDay;
       if (card.hidden === selected) card.hidden = !selected;
       card.classList.toggle("is-day-active", selected);
     }
@@ -8499,15 +8535,28 @@ function createDayWorkspace(summary, grid, clearPaste, checkSelectedPhoto) {
       revealButton(activeButton);
       revealActive = false;
     }
-    if (activeButton && checkSelectedPhoto) checkSelectedPhoto(activeDay);
+    if (activeButton && !extraActive && checkSelectedPhoto) checkSelectedPhoto(activeDay);
   }
 
   function select(day, focus = false) {
     const button = buttons().find(item => Number(item.dataset.summaryDay) === day);
     if (!button) return;
-    if (day !== activeDay) {
+    if (day !== activeDay || extraActive) {
       clearPaste();
       activeDay = day;
+      extraActive = false;
+      revealActive = true;
+      sync();
+    }
+    if (focus) button.focus();
+  }
+
+  function selectExtra(focus = false) {
+    const button = extraButton();
+    if (!button) return;
+    if (!extraActive) {
+      clearPaste();
+      extraActive = true;
       revealActive = true;
       sync();
     }
@@ -8516,6 +8565,11 @@ function createDayWorkspace(summary, grid, clearPaste, checkSelectedPhoto) {
 
   function step(direction, keyboard = false) {
     const days = buttons();
+    if (extraActive) {
+      if (direction > 0 || !days.length) return false;
+      select(Number(days[days.length - 1].dataset.summaryDay));
+      return true;
+    }
     const index = days.findIndex(button => Number(button.dataset.summaryDay) === activeDay);
     const next = index < 0 ? null : days[index + direction];
     if (!next) return false;
@@ -8541,11 +8595,13 @@ function createDayWorkspace(summary, grid, clearPaste, checkSelectedPhoto) {
     summary.addEventListener("click", event => {
       const button = event.target.closest("[data-summary-day]");
       if (button) select(Number(button.dataset.summaryDay));
+      else if (extraPanel && event.target.closest("[data-summary-extra]")) selectExtra();
     });
     summary.addEventListener("keydown", event => {
-      const button = event.target.closest("[data-summary-day]");
+      const button = event.target.closest("[data-summary-day]") || (extraPanel && event.target.closest("[data-summary-extra]"));
       if (!button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-      const items = buttons();
+      const extra = extraButton();
+      const items = extra ? [...buttons(), extra] : buttons();
       const index = items.indexOf(button);
       const offsets = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
       const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
@@ -8553,7 +8609,8 @@ function createDayWorkspace(summary, grid, clearPaste, checkSelectedPhoto) {
       if (!Number.isInteger(next)) return;
       event.preventDefault();
       const target = items[Math.min(items.length - 1, Math.max(0, next))];
-      select(Number(target.dataset.summaryDay), true);
+      if (target === extra) selectExtra(true);
+      else select(Number(target.dataset.summaryDay), true);
     });
     grid.addEventListener("keydown", event => {
       if (!event.target.closest(".photo-preview") || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -8618,7 +8675,7 @@ function createDayWorkspace(summary, grid, clearPaste, checkSelectedPhoto) {
     }, { passive: false });
   }
 
-  return { prepare, sync, select, bind, focusSelected };
+  return { prepare, sync, select, selectExtra, isExtraActive: () => extraActive, bind, focusSelected };
 }
 
 function renderDayThumbnailContent(label, date, mediaStatus, photoStatus) {
@@ -9267,14 +9324,17 @@ function createWorkspacePreviewImage(src, position, label) {
 
 const previewHeaders = new WeakMap();
 
-function renderWorkspacePreviewPages(area, pages, printContext, evidenceLabels = [], partial = false) {
+// formPages: 사진대지 쪽 바로 뒤(기상증빙 앞)의 한중 표준양식 쪽 수. 그 쪽에는 타설일 덧그림을 얹지 않습니다.
+function renderWorkspacePreviewPages(area, pages, printContext, evidenceLabels = [], partial = false, formPages = 0) {
   const firstEvidence = pages.length - evidenceLabels.length;
+  const firstForm = firstEvidence - formPages;
   const previousHeader = previewHeaders.get(area);
   const sameHeader = previousHeader && previousHeader.projectName === printContext.projectName &&
     previousHeader.pourPart === printContext.pourPart && previousHeader.date === printContext.pourDate;
   const frames = pages.map((src, index) => {
     const evidence = evidenceLabels[index - firstEvidence];
-    const label = evidence || `사진대지 ${index + 1}쪽`;
+    const form = !evidence && index >= firstForm && index < firstEvidence;
+    const label = evidence || (form ? "한중콘크리트 양생관리 현황" : `사진대지 ${index + 1}쪽`);
     const existing = area.children[index];
     const image = existing?.firstElementChild;
     if (sameHeader && existing?.classList.contains("print-preview-page") &&
@@ -9282,6 +9342,7 @@ function renderWorkspacePreviewPages(area, pages, printContext, evidenceLabels =
     const frame = document.createElement("div");
     frame.className = "print-preview-page";
     if (evidence) frame.dataset.forecastPage = "";
+    else if (form) frame.dataset.formPage = "";
     else frame.dataset.photoPage = "";
     frame.append(createWorkspacePreviewImage(src, index + 1, label));
     return frame;
@@ -12188,6 +12249,71 @@ if (document.documentElement.dataset.season === "hanjung") {
     };
   })(globalThis);
 
+// 압축 없는(stored) ZIP. 한글 파일(hwpx)은 첫 항목이 압축 없는 mimetype인 ZIP입니다. 새 라이브러리 없이 만듭니다.
+const storedZipCrcTable = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function storedZipCrc32(bytes) {
+  let crc = 0xffffffff;
+  for (let index = 0; index < bytes.length; index++) crc = storedZipCrcTable[(crc ^ bytes[index]) & 255] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function storedZipBlob(entries, type = "application/zip", date = new Date()) {
+  const encoder = new TextEncoder();
+  const time = (date.getHours() << 11) | (date.getMinutes() << 5) | Math.floor(date.getSeconds() / 2);
+  const day = ((Math.max(1980, date.getFullYear()) - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate();
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const { name, data } of entries) {
+    const bytes = typeof data === "string" ? encoder.encode(data) : data;
+    const nameBytes = encoder.encode(name);
+    const crc = storedZipCrc32(bytes);
+    const utf8 = /[^\x20-\x7e]/.test(name) ? 0x0800 : 0;
+    const header = new DataView(new ArrayBuffer(30));
+    [[0, 0x04034b50, 4], [4, 10, 2], [6, utf8, 2], [8, 0, 2], [10, time, 2], [12, day, 2], [14, crc, 4],
+      [18, bytes.length, 4], [22, bytes.length, 4], [26, nameBytes.length, 2], [28, 0, 2]]
+      .forEach(([at, value, size]) => size === 4 ? header.setUint32(at, value, true) : header.setUint16(at, value, true));
+    const record = new DataView(new ArrayBuffer(46));
+    [[0, 0x02014b50, 4], [4, 20, 2], [6, 10, 2], [8, utf8, 2], [10, 0, 2], [12, time, 2], [14, day, 2], [16, crc, 4],
+      [20, bytes.length, 4], [24, bytes.length, 4], [28, nameBytes.length, 2], [30, 0, 2], [32, 0, 2], [34, 0, 2],
+      [36, 0, 2], [38, 0, 4], [42, offset, 4]]
+      .forEach(([at, value, size]) => size === 4 ? record.setUint32(at, value, true) : record.setUint16(at, value, true));
+    parts.push(header, nameBytes, bytes);
+    central.push(record, nameBytes);
+    offset += 30 + nameBytes.length + bytes.length;
+  }
+  const centralSize = central.reduce((sum, part) => sum + part.byteLength, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  [[0, 0x06054b50, 4], [4, 0, 2], [6, 0, 2], [8, entries.length, 2], [10, entries.length, 2], [12, centralSize, 4],
+    [16, offset, 4], [20, 0, 2]]
+    .forEach(([at, value, size]) => size === 4 ? end.setUint32(at, value, true) : end.setUint16(at, value, true));
+  return new Blob([...parts, ...central, end], { type });
+}
+
+// 한중 표준양식(붙임 4 ‘한중콘크리트 양생관리 현황’, 사용자 제공 한글 양식 2026-12-17)의 채울 내용. 사진대지 뒤 출력 쪽과
+// 한글 파일(hwpx)이 같은 값을 씁니다. 내부온도·특이사항은 사용자가 한글에서 직접 쓰므로 빈칸입니다.
+const HANJUNG_FORM_HEATERS = new Map([["보온양생", "고체연료"], ["증기양생", "증기양생"]]);
+// 현장대리인 이름(사용자 결정 2026-12-17, 공개 사이트에 그대로 보임). 바꿀 때는 이 한 줄만 고칩니다.
+const HANJUNG_FORM_AGENT = "이 상 윤";
+const HANJUNG_FORM_FOOTER = `세종~포천(세종~천안) 건설공사 제2공구 현장대리인 ${HANJUNG_FORM_AGENT} (인)`;
+const HANJUNG_FORM_TEMPERATURE = "□ 내부온도 확인결과 : 최저온도 :      ℃ / 최고온도 :      ℃";
+
+function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } = {}) {
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(pourDate) ? pourDate.slice(2).replaceAll("-", ".") : "";
+  const parts = getExplicitPrintCanvasSegments(pourPart).filter(Boolean).slice(0, 3);
+  const heater = HANJUNG_FORM_HEATERS.get(curingMethod);
+  return { date, parts, install: "비닐 + 양생포 + 천막" + (heater ? " + " + heater : "") };
+}
+
   /* 한중 PDF 출력 */
   /* 한중 출력: 외부 라이브러리 없이 같은 스냅샷을 A4 PDF와 시스템 인쇄에 사용한다. */
   (function (global) {
@@ -12283,6 +12409,8 @@ if (document.documentElement.dataset.season === "hanjung") {
           crop: normalizeForecastCrop(image?.crop),
         })),
         forecastAssessment: normalizeForecastAssessment(input.forecastAssessment),
+        facility: Object.fromEntries(["near", "far"].flatMap(key =>
+          input.facility?.[key] instanceof Blob ? [[key, input.facility[key]]] : [])),
       });
     }
 
@@ -13045,6 +13173,193 @@ if (document.documentElement.dataset.season === "hanjung") {
       return page;
     }
 
+
+    // 한중 표준양식 쪽(사진대지 바로 뒤, 기상증빙 앞). 근경·전경을 등록하지 않아도 늘 붙고, 사진이 없는 칸은 빈칸입니다
+    // (사용자 지시 2026-12-17 ‘근경 전경 사진 등록 안해도 양식은 보이게’).
+    // 자리·크기·선·글자 크기는 양식 hwpx의 수치(HWPUNIT, 1mm = 7200/25.4)를 그대로 씁니다: 본문은 왼쪽 20mm,
+    // 위 15+15mm(머리말)에서 시작하고 폭은 48188, 줄의 위치는 양식의 줄 배치(linesegarray) 값입니다.
+    const FORM_HU_PER_MM = 7200 / 25.4;
+    const FORM_BODY_LEFT_MM = 5669 / FORM_HU_PER_MM;
+    const FORM_BODY_TOP_MM = (4252 + 4252) / FORM_HU_PER_MM;
+    const FORM_BODY_WIDTH = 48188;
+    const FORM_PART_LINE = 2080;
+    const formPageCache = new Map();
+    let formHeadline = null;
+
+    // 윈도 크롬은 설치된 HY헤드라인M을 font-family 이름으로는 못 찾고 local()로는 찾습니다(2026-12-17 확인).
+    // 글꼴이 없는 기기는 맑은 고딕 굵게(사진대지 제목과 같은 대체 글꼴)로 그립니다.
+    function loadFormHeadline() {
+      formHeadline ??= (async () => {
+        try {
+          const face = new FontFace("HanjungFormHeadline", 'local("HY헤드라인M"), local("HYHeadLine-Medium")');
+          await face.load();
+          document.fonts.add(face);
+          return { head: '"HanjungFormHeadline", "Malgun Gothic", sans-serif', headWeight: "" };
+        } catch {
+          return { head: '"Malgun Gothic", "Apple SD Gothic Neo", sans-serif', headWeight: "bold" };
+        }
+      })();
+      return formHeadline;
+    }
+
+    async function renderFormPage(snapshot, shouldAbort) {
+      const content = hanjungFormContent(snapshot);
+      const key = imageSignature(["form", content, snapshot.facility]);
+      const cached = formPageCache.get(key);
+      if (cached) return cached;
+      const images = {};
+      for (const name of ["near", "far"]) {
+        if (snapshot.facility[name]) images[name] = await loadImage(snapshot.facility[name], `보온시설 ${name === "near" ? "근경" : "전경"} 사진`, true);
+      }
+      if (shouldAbort()) return null;
+      const [headline] = await Promise.all([loadFormHeadline(), ensurePrintBodyFont()]);
+      const scale = PRINT_MM_SCALE_OUTPUT;
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(PRINT_PAGE_WIDTH_MM * scale);
+      canvas.height = Math.round(PRINT_PAGE_HEIGHT_MM * scale);
+      const ctx = getExportCanvasContext(canvas, { alpha: false });
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      drawFormPage(ctx, scale, content, images, { body: `"휴먼명조", ${PRINT_BODY_FONT_FAMILY}`, ...headline });
+      const page = await canvasToJpegDataUrl(canvas, PRINT_EXPORT_JPEG_QUALITY);
+      formPageCache.set(key, page);
+      if (formPageCache.size > 3) formPageCache.delete(formPageCache.keys().next().value);
+      return page;
+    }
+
+    function drawFormPage(ctx, scale, content, images, fonts) {
+      const px = hu => hu / FORM_HU_PER_MM * scale;
+      const X = hu => FORM_BODY_LEFT_MM * scale + px(hu);
+      const Y = hu => FORM_BODY_TOP_MM * scale + px(hu);
+      const line = (width, x1, y1, x2, y2) => {
+        ctx.lineWidth = width * scale;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+      };
+      const box = (width, left, top, right, bottom, sides = "trbl") => {
+        const [x1, y1, x2, y2] = [X(left), Y(top), X(right), Y(bottom)];
+        if (sides.includes("t")) line(width, x1, y1, x2, y1);
+        if (sides.includes("b")) line(width, x1, y2, x2, y2);
+        if (sides.includes("l")) line(width, x1, y1, x1, y2);
+        if (sides.includes("r")) line(width, x2, y1, x2, y2);
+      };
+      const setFont = (size, head = false, bold = false) => {
+        const weight = head ? (bold ? "bold" : fonts.headWeight || "normal") : bold ? "bold" : "normal";
+        ctx.font = `${weight} ${px(size)}px ${head ? fonts.head : fonts.body}`;
+      };
+      // 앞 공백은 글자 크기의 반(한글 양식의 공백 폭)으로 들여 씁니다.
+      const write = (value, left, baseline, size, { head = false, bold = false, align = "left", tracking = 0, maxRight = 0 } = {}) => {
+        setFont(size, head, bold);
+        const lead = value.length - value.trimStart().length;
+        const body = value.trimStart();
+        const chars = splitPrintTextChars(body);
+        const spacing = tracking * px(size);
+        const advances = chars.map(char => ctx.measureText(char).width);
+        let width = tracking ? advances.reduce((sum, value) => sum + value, 0) + spacing * Math.max(0, chars.length - 1)
+          : ctx.measureText(body).width;
+        let x = X(left) + lead * px(size) / 2;
+        if (align === "center") x = X(left) - width / 2;
+        if (align === "right") x = X(left) - width;
+        let scaleX = 1;
+        let offsets = null;
+        if (maxRight && x + width > X(maxRight)) {
+          // 긴 부위: 자간(-5%까지) → 장평(80%까지), 그래도 넘치면 말줄임.
+          const measurer = { fontPx: px(size), measureText: text => ctx.measureText(text) };
+          let text = body;
+          let fit = getPrintLineFit(measurer, text, X(maxRight) - x);
+          while (!fit.fits && splitPrintTextChars(text).length > 1) {
+            text = splitPrintTextChars(text).slice(0, -2).join("") + "…";
+            fit = getPrintLineFit(measurer, text, X(maxRight) - x);
+          }
+          ctx.save();
+          ctx.translate(x, Y(baseline));
+          ctx.scale(fit.scaleX, 1);
+          if (fit.offsets) splitPrintTextChars(text).forEach((char, index) => ctx.fillText(char, fit.offsets[index] * px(size), 0));
+          else ctx.fillText(text, 0, 0);
+          ctx.restore();
+          return { x, width: fit.width * fit.scaleX };
+        }
+        if (tracking) {
+          let position = x;
+          chars.forEach((char, index) => {
+            ctx.fillText(char, position, Y(baseline));
+            position += advances[index] + spacing;
+          });
+        } else ctx.fillText(body, x, Y(baseline));
+        return { x, width: width * scaleX, offsets };
+      };
+      ctx.save();
+      ctx.fillStyle = "#000";
+      ctx.strokeStyle = "#000";
+      ctx.textBaseline = "alphabetic";
+      ctx.textAlign = "left";
+      // 붙임 4 머리표: 파란 칸(6252) · 사이(565) · 제목 칸(41088), 높이 2731, 가운데 정렬 줄에 바깥 여백 140.
+      const tableLeft = (FORM_BODY_WIDTH - 47905 - 280) / 2 + 140;
+      const tableTop = 140;
+      const tableBottom = tableTop + 2731;
+      const blueRight = tableLeft + 6252;
+      const titleLeft = blueRight + 565;
+      const titleRight = tableLeft + 47905;
+      ctx.fillStyle = "#000080";
+      ctx.fillRect(X(tableLeft), Y(tableTop), X(blueRight) - X(tableLeft), Y(tableBottom) - Y(tableTop));
+      ctx.fillStyle = "#000";
+      box(0.12, tableLeft, tableTop, blueRight, tableBottom);
+      box(0.3, blueRight, tableTop, titleLeft, tableBottom, "lr");
+      box(0.3, titleLeft, tableTop, titleRight, tableBottom);
+      const headBaseline = tableTop + 141 + (2731 - 282 - 1600) / 2 + 1360;
+      ctx.fillStyle = "#fff";
+      write("붙임 4", (tableLeft + blueRight) / 2, headBaseline, 1600, { head: true, align: "center" });
+      ctx.fillStyle = "#000";
+      write("한중콘크리트 양생관리 현황", titleLeft + 141 + 400, headBaseline, 1600, { head: true });
+      // 큰 제목(24pt, 자간 -5%, 밑줄).
+      const title = write("한중콘크리트 양생관리 현황", FORM_BODY_WIDTH / 2, 5011 + 2040, 2400, { head: true, bold: true, align: "center", tracking: -0.05 });
+      line(0.4, title.x, Y(5011 + 2040 + 260), title.x + title.width, Y(5011 + 2040 + 260));
+      // 주감독 칸(오른쪽 정렬, 8008 × 2131+4112).
+      const signRight = FORM_BODY_WIDTH - 140;
+      const signLeft = signRight - 8008;
+      const signTop = 12691 + 140;
+      box(0.12, signLeft, signTop, signRight, signTop + 6243);
+      box(0.12, signLeft, signTop + 2131, signRight, signTop + 2131, "t");
+      write("주감독", (signLeft + signRight) / 2, signTop + 141 + (2131 - 282 - 1300) / 2 + 1105, 1300, { align: "center" });
+      // 본문 줄(14pt 굵게 제목 줄의 기준선 1190, 13pt 줄 1105).
+      const heading = (text, top) => write(text, 0, top + 1190, 1400, { bold: true });
+      const text = (value, top, options) => write(value, 0, top + 1105, 1300, options);
+      heading("□ 한중콘크리트 타설현황", 19994);
+      text("    o 타설일 : " + content.date, 22234);
+      const label = "    o 타설부위 : ";
+      setFont(1300);
+      const valueLeft = 1300 / 2 * 4 + ctx.measureText(label.trimStart()).width / scale * FORM_HU_PER_MM;
+      text(label, 24314);
+      content.parts.forEach((part, index) => {
+        write(part, valueLeft, 24314 + index * FORM_PART_LINE + 1105, 1300, { maxRight: FORM_BODY_WIDTH });
+      });
+      // 부위가 두세 줄이면 그만큼 아래가 내려가고, 특이사항 아래 빈 줄이 그만큼 줄어 한 쪽에 들어갑니다(사용자 샘플 2줄 화면과 같음).
+      const shift = Math.max(0, content.parts.length - 1) * FORM_PART_LINE;
+      heading("□ 보온시설 설치 전경", 28474 + shift);
+      text("   o 설치 : " + content.install, 30714 + shift);
+      const photoTop = 32794 + shift + 140;
+      const photoLeft = 140;
+      const split = photoLeft + 23955;
+      const photoRight = split + 23956;
+      for (const [name, left] of [["near", photoLeft], ["far", split]]) {
+        const image = images[name];
+        if (!image) continue;
+        ctx.drawImage(image, X(left + 141), Y(photoTop + 141), px(23673), px(17131));
+      }
+      box(0.12, photoLeft, photoTop, photoRight, photoTop + 17413);
+      box(0.12, split, photoTop, split, photoTop + 17413, "l");
+      heading(HANJUNG_FORM_TEMPERATURE, 51267 + shift);
+      heading("□ 특이사항", 55587 + shift);
+      text("   o ", 57827 + shift);
+      text("   o ", 59907 + shift);
+      write(HANJUNG_FORM_FOOTER, FORM_BODY_WIDTH / 2, 66147 + 1360, 1600, { head: true, align: "center" });
+      ctx.restore();
+    }
+
     async function renderPages(snapshot, shouldAbort, onPhotoPages) {
       if (document.fonts?.ready) await document.fonts.ready;
       const slots = snapshot.photos.map((_, index) => index + 1);
@@ -13077,6 +13392,11 @@ if (document.documentElement.dataset.season === "hanjung") {
         // 증빙 원본(약 0.4~1MB)을 받을 때까지 비어 있어, 휴대폰 조건에서 대지를 바꾸면 5~7초 기다렸습니다(2026-12-14 측정).
         if (onPhotoPages && !shouldAbort()) onPhotoPages(pages.slice());
       }
+      if (shouldAbort()) return null;
+      const form = await renderFormPage(snapshot, shouldAbort);
+      if (!form) return null;
+      pages.push(form);
+      if (onPhotoPages && !shouldAbort()) onPhotoPages(pages.slice(), 1);
       const evidence = forecastImageSections(snapshot);
       if (evidence.length) {
         if (shouldAbort()) return null;
@@ -13248,6 +13568,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         ? pastObservationPackage(snapshot, evidence) : forecastPackage(snapshot, evidence);
       return Object.freeze({
         snapshot, evidenceLabels: Object.freeze(evidenceLabels), pages: Object.freeze(pages), filename: name, pageCount: pages.length,
+        formPageCount: 1,
         hasEmbeddedOriginals: attachments.length > 0,
         get blob() {
           if (!pdf) pdf = pdfBlob(pages, attachments, provenance);
@@ -13334,6 +13655,172 @@ if (document.documentElement.dataset.season === "hanjung") {
       return { mode: "download-started", pageCount: result.pageCount, filename: result.filename };
     }
 
+    // 한글 파일(hwpx): 미리보기·PDF와 같은 쪽 순서와 쪽수(사진대지 → 양생관리 현황 → 기상증빙, 사용자 지시 2026-12-17).
+    // 사진대지·기상증빙은 build가 그린 쪽 그림을 종이에 꽉 차게(글 뒤) 한 쪽씩 넣고, 양생관리 현황만 원본 양식의
+    // 글자·표·사진으로 넣어 한글에서 내부온도·특이사항을 쓸 수 있게 합니다. 구역(section)을 나눠 양식 구역은 원본
+    // section0.xml의 여백·모양을 그대로 씁니다.
+    const HWPX_TEMPLATE_URL = "./assets/hanjung-form-template.js?v=20261217-1";
+    const PAGE_HU_WIDTH = 59528;
+    const PAGE_HU_HEIGHT = 84188;
+
+    function hwpxText(value) {
+      return text(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    function hwpxPicture(number, ref, size, width, height, paper) {
+      const ow = size.width * 75;
+      const oh = size.height * 75;
+      const position = paper
+        ? '<hp:pos treatAsChar="0" affectLSpacing="0" flowWithText="0" allowOverlap="1" holdAnchorAndSO="0" vertRelTo="PAPER" horzRelTo="PAPER" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/>'
+        : '<hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/>';
+      return `<hp:pic id="${1900000000 + number}" zOrder="${60 + number}" numberingType="PICTURE" textWrap="${paper ? "BEHIND_TEXT" : "TOP_AND_BOTTOM"}" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="${800000000 + number}" reverse="0">` +
+        `<hp:offset x="0" y="0"/><hp:orgSz width="${ow}" height="${oh}"/><hp:curSz width="${width}" height="${height}"/><hp:flip horizontal="0" vertical="0"/>` +
+        `<hp:rotationInfo angle="0" centerX="${Math.floor(width / 2)}" centerY="${Math.floor(height / 2)}" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/>` +
+        `<hc:scaMatrix e1="${(width / ow).toFixed(6)}" e2="0" e3="0" e4="0" e5="${(height / oh).toFixed(6)}" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo>` +
+        `<hp:imgRect><hc:pt0 x="0" y="0"/><hc:pt1 x="${ow}" y="0"/><hc:pt2 x="${ow}" y="${oh}"/><hc:pt3 x="0" y="${oh}"/></hp:imgRect><hp:imgClip left="0" right="${ow}" top="0" bottom="${oh}"/><hp:inMargin left="0" right="0" top="0" bottom="0"/>` +
+        `<hp:imgDim dimwidth="${ow}" dimheight="${oh}"/><hc:img binaryItemIDRef="${ref}" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/><hp:effects/>` +
+        `<hp:sz width="${width}" widthRelTo="ABSOLUTE" height="${height}" heightRelTo="ABSOLUTE" protect="0"/>${position}<hp:outMargin left="0" right="0" top="0" bottom="0"/></hp:pic>`;
+    }
+
+    function hwpxReplace(source, from, to) {
+      if (source.split(from).length !== 2) throw new Error("한글 양식 원본이 예상과 다릅니다.");
+      return source.replace(from, () => to);
+    }
+
+    // 쪽 그림 구역: 양식과 같은 용지 설정(secPr)의 빈 문단마다 그림 한 장, 둘째 쪽부터 쪽 나눔.
+    function hwpxImageSection(template, pictures) {
+      const open = template.match(/^[\s\S]*?<hs:sec\b[^>]*>/)[0];
+      const settings = template.match(/<hp:secPr\b[\s\S]*?<\/hp:secPr>/)[0] + template.match(/<hp:ctrl><hp:colPr\b[^>]*\/><\/hp:ctrl>/)[0];
+      return open + pictures.map((picture, index) =>
+        `<hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="${index ? 1 : 0}" columnBreak="0" merged="0">` +
+        (index ? "" : `<hp:run charPrIDRef="0">${settings}</hp:run>`) +
+        `<hp:run charPrIDRef="0">${picture}<hp:t/></hp:run></hp:p>`).join("") + "</hs:sec>";
+    }
+
+    function hwpxFormSection(template, content, pictures) {
+      let section = template.replace(/<hp:linesegarray>[\s\S]*?<\/hp:linesegarray>/g, "");
+      const part = content.parts.map(hwpxText).join("<hp:lineBreak/>" + " ".repeat(17));
+      section = hwpxReplace(section, "<hp:t>    o 타설일 : </hp:t>", `<hp:t>    o 타설일 : ${hwpxText(content.date)}</hp:t>`);
+      section = hwpxReplace(section, "<hp:t>    o 타설부위 : 000교 P1 기초(김포)</hp:t>", `<hp:t>    o 타설부위 : ${part}</hp:t>`);
+      section = hwpxReplace(section, "설치(예) : 비닐 + 양생포 + 천막 + 보일러(규격)", "설치 : " + hwpxText(content.install));
+      section = hwpxReplace(section, "<hp:t>근경</hp:t>", pictures.near ? pictures.near + "<hp:t/>" : "<hp:t/>");
+      section = hwpxReplace(section, "<hp:t>전경</hp:t>", pictures.far ? pictures.far + "<hp:t/>" : "<hp:t/>");
+      section = hwpxReplace(section, "□ 내부온도 확인결과 : 최저 및 최고온도 기입(온도기록지 별도 첨부)", HANJUNG_FORM_TEMPERATURE);
+      section = hwpxReplace(section, "<hp:t>□ 특이사항(예) </hp:t>", "<hp:t>□ 특이사항</hp:t>");
+      section = hwpxReplace(section, "<hp:t>“관리 미흡사항(천막훼손, 보일러 고장 등)에 대한 대책, 보완 사항 기입”</hp:t>", "<hp:t/>");
+      section = hwpxReplace(section, "<hp:t>   o 야간 강풍에 의한 천막 훼손</hp:t>", "<hp:t>   o </hp:t>");
+      section = hwpxReplace(section, "<hp:t>   o 향후 강도확인 결과에 따라 보강방안 수립 예정</hp:t>", "<hp:t>   o </hp:t>");
+      // 원본 양식의 바닥글(제○공구, 이름 빈칸)을 앱의 바닥글 한 곳(HANJUNG_FORM_FOOTER)으로 채웁니다.
+      section = hwpxReplace(section, "<hp:t>세종~포천(세종~천안) 건설공사 제○공구 현장대리인     (인)</hp:t>",
+        `<hp:t>${hwpxText(HANJUNG_FORM_FOOTER)}</hp:t>`);
+      // 부위가 두세 줄이면 바닥글 앞 빈 줄을 그만큼 빼 한 쪽에 들어가게 합니다(출력 쪽과 같음).
+      const empty = '<hp:p id="0" paraPrIDRef="6" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="6"/></hp:p>';
+      const footer = section.indexOf('<hp:p id="2147483648" paraPrIDRef="2" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="7">');
+      let cut = footer;
+      for (let line = 1; line < content.parts.length; line++) {
+        if (section.slice(cut - empty.length, cut) !== empty) throw new Error("한글 양식 원본이 예상과 다릅니다.");
+        cut -= empty.length;
+      }
+      return section.slice(0, cut) + section.slice(footer);
+    }
+
+    async function hwpxJpeg(source, label) {
+      let bytes = source instanceof Blob ? new Uint8Array(await readBlobAsArrayBuffer(source))
+        : decodeBase64Bytes(source.slice(source.indexOf(",") + 1));
+      if (bytes[0] !== 255 || bytes[1] !== 216) {
+        const image = await loadImage(source, label, true);
+        const canvas = document.createElement("canvas");
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+        const ctx = getExportCanvasContext(canvas, { alpha: false });
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(image, 0, 0);
+        bytes = jpegBytes(await canvasToJpegDataUrl(canvas, 0.9));
+      }
+      return { bytes, size: jpegSize(bytes) };
+    }
+
+    async function hwpxBlob(result) {
+      const template = new Map(global.HANJUNG_FORM_TEMPLATE || []);
+      const formTemplate = template.get("Contents/section0.xml");
+      if (!formTemplate || !template.get("Contents/header.xml")) throw new Error("한글 양식을 불러오지 못했습니다. 화면을 다시 열어 주세요.");
+      const { pages, snapshot } = result;
+      const evidenceCount = result.evidenceLabels.length;
+      const formCount = result.formPageCount;
+      const photoCount = pages.length - evidenceCount - formCount;
+      const images = [];
+      const addImage = async (source, label) => {
+        const image = await hwpxJpeg(source, label);
+        images.push(image);
+        return { ref: "image" + images.length, number: images.length, size: image.size };
+      };
+      const pageSection = async list => {
+        const pictures = [];
+        for (const page of list) {
+          const { ref, number, size } = await addImage(page, "출력 쪽");
+          pictures.push(hwpxPicture(number, ref, size, PAGE_HU_WIDTH, PAGE_HU_HEIGHT, true));
+        }
+        return hwpxImageSection(formTemplate, pictures);
+      };
+      const sections = [await pageSection(pages.slice(0, photoCount))];
+      if (formCount) {
+        const pictures = {};
+        for (const key of ["near", "far"]) {
+          const source = snapshot.facility[key];
+          if (!source) continue;
+          const { ref, number, size } = await addImage(source, "보온시설 사진");
+          pictures[key] = hwpxPicture(number, ref, size, 23673, 17131, false);
+        }
+        sections.push(hwpxFormSection(formTemplate, hanjungFormContent(snapshot), pictures));
+      }
+      if (evidenceCount) sections.push(await pageSection(pages.slice(photoCount + formCount)));
+      const sectionNames = sections.map((_, index) => `Contents/section${index}.xml`);
+      const header = template.get("Contents/header.xml").replace(/(<hh:head\b[^>]*\bsecCnt=")1(")/, `$1${sections.length}$2`);
+      const imageItems = images.map((_, index) =>
+        `<opf:item id="image${index + 1}" href="BinData/image${index + 1}.jpg" media-type="image/jpg" isEmbeded="1"/>`).join("");
+      const content = hwpxReplace(hwpxReplace(template.get("Contents/content.hpf"),
+        '<opf:item id="section0" href="Contents/section0.xml" media-type="application/xml"/>',
+        sectionNames.map((name, index) => `<opf:item id="section${index}" href="${name}" media-type="application/xml"/>`).join("")),
+        '<opf:itemref idref="section0" linear="yes"/>',
+        sectionNames.map((_, index) => `<opf:itemref idref="section${index}" linear="yes"/>`).join(""))
+        .replace("</opf:manifest>", imageItems + "</opf:manifest>");
+      const sectionPart = '<rdf:Description rdf:about=""><ns0:hasPart xmlns:ns0="http://www.hancom.co.kr/hwpml/2016/meta/pkg#" rdf:resource="Contents/section0.xml"/></rdf:Description><rdf:Description rdf:about="Contents/section0.xml"><rdf:type rdf:resource="http://www.hancom.co.kr/hwpml/2016/meta/pkg#SectionFile"/></rdf:Description>';
+      const rdf = hwpxReplace(template.get("META-INF/container.rdf"), sectionPart,
+        sectionNames.map(name => sectionPart.replaceAll("Contents/section0.xml", name)).join(""));
+      const formIndex = formCount ? 1 : -1;
+      const preview = formIndex > 0
+        ? sections[formIndex].replace(/<hp:lineBreak\/>/g, "\n").replace(/<\/hp:p>/g, "\n").replace(/<[^>]+>/g, "")
+          .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\n{3,}/g, "\n\n").trim().slice(0, 1000)
+        : "사진대지";
+      const entries = [];
+      for (const [name, data] of template) {
+        if (name === "Contents/section0.xml") sectionNames.forEach((section, index) => entries.push({ name: section, data: sections[index] }));
+        else if (name === "Contents/header.xml") entries.push({ name, data: header });
+        else if (name === "Contents/content.hpf") entries.push({ name, data: content });
+        else if (name === "META-INF/container.rdf") entries.push({ name, data: rdf });
+        else if (name === "Preview/PrvText.txt") entries.push({ name, data: preview });
+        else if (name === "settings.xml") entries.push({ name, data: data.replace(/<ha:CaretPosition\b[^>]*\/>/, '<ha:CaretPosition listIDRef="0" paraIDRef="0" pos="0"/>') });
+        else entries.push({ name, data });
+      }
+      images.forEach(({ bytes }, index) => entries.push({ name: `BinData/image${index + 1}.jpg`, data: bytes }));
+      return storedZipBlob(entries, "application/hwp+zip");
+    }
+
+    async function hwpx(snapshot, canDownload = () => true) {
+      const generation = ++downloadGeneration;
+      let result;
+      try {
+        [result] = await Promise.all([build(snapshot), loadScript(HWPX_TEMPLATE_URL)]);
+      } catch (error) {
+        if (generation === downloadGeneration) throw error;
+      }
+      if (generation !== downloadGeneration || !canDownload()) return { mode: "canceled", pageCount: 0 };
+      const blob = await hwpxBlob(result);
+      if (generation !== downloadGeneration || !canDownload()) return { mode: "canceled", pageCount: 0 };
+      return downloadPackage({ blob, filename: result.filename.replace(/\.pdf$/, ".hwpx"), pageCount: result.pageCount });
+    }
+
     async function print(snapshot, canPrint = () => true) {
       if (!supportsNativePhotoPrint()) return save(snapshot, canPrint);
       if (nativePrintPages) return { mode: "canceled", pageCount: 0 };
@@ -13349,7 +13836,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       downloadUrls.forEach(url => URL.revokeObjectURL(url));
       downloadUrls.clear();
     });
-    global.HanjungPrint = Object.freeze({ save, print, build, cancelPendingDownload, normalizeSnapshot });
+    global.HanjungPrint = Object.freeze({ save, print, hwpx, build, cancelPendingDownload, normalizeSnapshot });
   })(window);
 
   /* 한중 사진대지 업무 */
@@ -13398,7 +13885,7 @@ if (document.documentElement.dataset.season === "hanjung") {
     const cloudDraftConflicts = new Map();
     let requestedDraftRecovery = null;
     const winterDayWorkspace = createDayWorkspace(byId("summaryList"), byId("journal-slots"), clearPhotoPasteSlot,
-      day => renderedWinterSlots[day - 1]?.checkPhotoUrl?.());
+      day => renderedWinterSlots[day - 1]?.checkPhotoUrl?.(), byId("winterFacilityCard"));
 
     function element(tag, text, className) {
       const node = document.createElement(tag);
@@ -14032,6 +14519,10 @@ if (document.documentElement.dataset.season === "hanjung") {
         const capture = captureId && await readStoredRecord("captures", captureId);
         const copy = { ...board, id: newBoardId(), recoveredFrom: board.id, changedAt: new Date().toISOString(),
           photos: board.photos.map(photo => ({ ...photo, id: newId() })) };
+        if (winterFacilitySlots(board).length) {
+          copy.facility = Object.fromEntries(WINTER_FACILITY_KEYS.filter(key => board.facility[key])
+            .map(key => [key, { ...board.facility[key], id: newId() }]));
+        }
         delete copy.cloudLink;
         delete copy.revision;
         if (!await persist(copy)) {
@@ -14147,13 +14638,18 @@ if (document.documentElement.dataset.season === "hanjung") {
       await commitWinterPhotoDeletion(board, index, photos, "일차", `빈 ${index + 1}일차를 삭제할까요?`);
     }
 
-    async function commitWinterPhotoDeletion(board, index, photos, label, message) {
+    async function commitWinterPhotoDeletion(board, index, photos, label, message, facility = undefined) {
       if (hasPendingWork() || state.writes.get(board.id) || state.failed.has(board.id)) {
         report(`진행 중이거나 실패한 저장을 확인한 뒤 ${label} 삭제를 다시 시도하세요.`, true);
         return;
       }
       if (!confirm(message)) return;
       const replacement = { ...board, photos, changedAt: new Date().toISOString() };
+      // 보온시설 칸을 지울 때만 넘어옵니다(null이면 두 칸 모두 비어 필드를 뺍니다).
+      if (facility !== undefined) {
+        if (facility) replacement.facility = facility;
+        else delete replacement.facility;
+      }
       const layout = elements.mainLayout;
       const forecastInput = byId("forecastAreaInput");
       const wasInert = layout.inert;
@@ -14575,6 +15071,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         summary.replaceChildren(thumbnails);
       }
       releaseUnusedWinterPhotoUrls();
+      renderFacility();
       winterDayWorkspace.sync();
       if (sameScope && thumbFocus && !focused.isConnected) winterDayWorkspace.focusSelected();
     }
@@ -14706,8 +15203,9 @@ if (document.documentElement.dataset.season === "hanjung") {
       };
     }
 
-    function startBoard(photos) {
+    function startBoard(photos, extra = null) {
       const board = createWinterBoard(photos);
+      if (extra) Object.assign(board, extra);
       state.boards.set(board.id, board);
       if (cloud && !photos) newSharedWinterBoards.add(board);
       state.draftDateBoard = board;
@@ -15263,6 +15761,310 @@ if (document.documentElement.dataset.season === "hanjung") {
       document.body.classList.remove("viewer-open");
       state.viewerTrigger?.focus({ preventScroll: true });
       state.viewerTrigger = null;
+    }
+
+    // 보온시설 전경(사용자 지시 2026-12-17): 일차 카드 아래 카드 하나에 근경|전경 두 칸. 일차(photos)와 따로 board.facility에
+    // 두고, 양생 x/y·일차 요약·사진대지 쪽에는 세지 않습니다. 표준양식 쪽(사진대지 뒤)과 한글 파일에만 쓰입니다.
+    // 칸의 그림 주소는 일차 사진의 주소 묶음(state.photoUrls)과 따로 둡니다(일차 화면이 쓰지 않는 주소는 그쪽에서 거둡니다).
+    const facilityUrls = new Map();
+    const renderedFacility = new Map();
+
+    function facilityToken(board, key) {
+      return photoOperationToken(board || { id: "new-board" }, "facility-" + key);
+    }
+
+    function facilitySlot(board, key) {
+      const slot = board?.facility?.[key];
+      return slot && typeof slot === "object" ? slot : null;
+    }
+
+    // 근경·전경 썸네일: 일차 썸네일 줄의 마지막 일차 바로 뒤(늘 맨 끝)에 같은 모양으로 붙고, 그림 자리를 좌우로 나눠
+    // 왼쪽 근경, 오른쪽 전경을 보입니다. 일차가 아니므로 data-summary-day가 없습니다.
+    function facilityThumbnail() {
+      const summary = byId("summaryList");
+      let slot = summary.querySelector(":scope > .facility-thumbnail-slot");
+      if (!slot) {
+        slot = element("div", "", "day-thumbnail-slot facility-thumbnail-slot");
+        slot.dataset.seasonOnly = "hanjung";
+        const button = element("button", "", "summary-item day-thumbnail facility-thumbnail");
+        button.type = "button";
+        button.dataset.summaryExtra = "facility";
+        button.setAttribute("aria-controls", "winterFacilityCard");
+        button.setAttribute("aria-pressed", "false");
+        button.tabIndex = -1;
+        const media = element("span", "", "day-thumbnail-media facility-thumbnail-media");
+        for (const key of WINTER_FACILITY_KEYS) {
+          const half = element("span", "", "facility-thumbnail-half");
+          half.dataset.facilityThumb = key;
+          media.append(half);
+        }
+        const meta = element("span", "", "day-thumbnail-meta");
+        meta.append(element("strong", "근경·전경"), element("small", " "));
+        button.append(media, meta);
+        slot.append(button);
+      }
+      if (summary.lastElementChild !== slot) summary.append(slot);
+      return slot.firstElementChild;
+    }
+
+    function renderFacility() {
+      const card = byId("winterFacilityCard");
+      if (!card) return;
+      const board = current();
+      const admin = state.daySlotAdmin && canManageWinterDaySlots();
+      const usePicker = prefersPhotoPicker();
+      const used = new Set();
+      const thumbnail = facilityThumbnail();
+      const states = [];
+      for (const key of WINTER_FACILITY_KEYS) {
+        const node = card.querySelector(`[data-facility-slot="${key}"]`);
+        if (!node) continue;
+        const photo = facilitySlot(board, key);
+        const attached = hasPhotoAttachment(photo);
+        const usable = Boolean(photo) && hasUsablePhoto(photo);
+        const busy = state.busy.has(facilityToken(board, key));
+        const label = WINTER_FACILITY_LABELS[key];
+        if (usable) {
+          used.add(photo.blob);
+          if (!facilityUrls.has(photo.blob)) facilityUrls.set(photo.blob, URL.createObjectURL(photo.blob));
+        }
+        states.push(`${label} ${usable ? "등록" : attached ? PHOTO_UNAVAILABLE_TEXT : "미등록"}`);
+        const half = thumbnail.querySelector(`[data-facility-thumb="${key}"]`);
+        const url = usable ? facilityUrls.get(photo.blob) : "";
+        if (half.dataset.url !== url || !half.firstChild) {
+          half.dataset.url = url;
+          if (url) {
+            const image = element("img", "", "facility-thumbnail-img");
+            image.alt = "";
+            image.decoding = "async";
+            image.src = url;
+            half.replaceChildren(image);
+          } else {
+            half.replaceChildren(element("span", attached ? PHOTO_UNAVAILABLE_TEXT : "미등록", "day-thumbnail-status"));
+          }
+        }
+        half.classList.toggle("done", usable);
+        const appearance = [board, photo, photo?.blob, attached, usable, admin, usePicker, busy];
+        const previous = renderedFacility.get(key);
+        if (previous && appearance.every((value, index) => value === previous[index])) continue;
+        renderedFacility.set(key, appearance);
+        node.classList.toggle("complete", usable);
+        node.classList.toggle("photo-unavailable", attached && !usable);
+        const preview = element("div", "", "photo-preview facility-preview");
+        if (usable) {
+          const blob = photo.blob;
+          const open = element("button", "", "photo-preview-button");
+          open.type = "button";
+          open.dataset.facilityAction = "view";
+          open.title = `${label} 사진 크게 보기`;
+          const image = element("img");
+          image.alt = `보온시설 ${label} 사진`;
+          image.decoding = "async";
+          image.addEventListener("error", () => {
+            if (facilitySlot(current(), key)?.blob !== blob) return;
+            rememberUnavailablePhoto(blob);
+            renderedFacility.delete(key);
+            renderFacility();
+          }, { once: true });
+          image.src = facilityUrls.get(blob);
+          open.append(image);
+          preview.append(open);
+        } else if (attached) {
+          preview.append(element("span", PHOTO_LOAD_ERROR_TEXT, "photo-load-message"));
+        } else {
+          const empty = element("button", "", "empty-photo");
+          empty.type = "button";
+          empty.dataset.facilityAction = "choose";
+          empty.title = usePicker ? PHOTO_PICK_SLOT_TITLE : `${PHOTO_PICK_SLOT_TITLE} · 사진 파일을 여기에 끌어 놓기`;
+          empty.setAttribute("aria-label", `${label} ${PHOTO_PICK_SLOT_TITLE}`);
+          empty.append(element("span", busy ? "사진 넣는 중" : PHOTO_MISSING_TEXT));
+          preview.append(empty);
+        }
+        const body = element("div", "", "day-card-body");
+        const row = element("div", "", "upload-row");
+        for (const [action, text] of Object.entries(PHOTO_FILE_LABELS)) {
+          const button = element("button", "", "file-control");
+          button.type = "button";
+          button.dataset.facilityAction = action;
+          button.setAttribute("aria-label", `${label} 사진 ${text}`);
+          button.innerHTML = renderPhotoFileLabel(action);
+          button.disabled = busy;
+          row.append(button);
+        }
+        if (attached && admin) {
+          const remove = element("button", "", "small-button danger-button");
+          remove.type = "button";
+          remove.dataset.facilityAction = "delete";
+          remove.setAttribute("aria-label", `${label} 사진 삭제`);
+          const icon = element("span", "×", "button-icon");
+          icon.setAttribute("aria-hidden", "true");
+          remove.append(icon, element("span", "삭제"));
+          row.append(remove);
+          if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(photo.capturedAt || "")) {
+            body.append(element("div", `촬영 ${photo.capturedAt.slice(5, 10).replace("-", ".")} ${photo.capturedAt.slice(11, 16)}`,
+              "uploaded-meta"));
+          }
+        }
+        body.prepend(row);
+        node.querySelector(".facility-preview")?.remove();
+        node.querySelector(".day-card-body")?.remove();
+        node.append(preview, body);
+      }
+      thumbnail.setAttribute("aria-label", `근경·전경 사진 (${states.join(", ")})`);
+      for (const [blob, url] of facilityUrls) {
+        if (used.has(blob)) continue;
+        URL.revokeObjectURL(url);
+        facilityUrls.delete(blob);
+      }
+    }
+
+    // 사진을 칸에 배정: 고른 칸이 있고 한 장이면 그 칸(교체 포함), 아니면 근경→전경 순의 빈 칸에 두 장까지, 덮어쓰지 않음.
+    function facilityAssignments(board, files, key = "") {
+      if (key && files.length === 1) return [{ key, file: files[0] }];
+      const order = WINTER_FACILITY_KEYS.filter(name => !hasPhotoAttachment(facilitySlot(board, name)));
+      if (!order.length) {
+        report("근경·전경 사진이 모두 있습니다. 바꿀 칸의 첨부를 눌러 주세요.", true);
+        return [];
+      }
+      if (files.length > order.length) report(`빈 칸이 ${order.length}개라 ${order.length}장만 넣었습니다.`);
+      return files.slice(0, order.length).map((file, index) => ({ key: order[index], file }));
+    }
+
+    async function attachFacilityPhotos(board, assignments) {
+      if (!assignments.length) return;
+      const tokens = assignments.map(({ key }) => facilityToken(board, key));
+      if (tokens.some(token => state.busy.has(token)) || (!board && state.busy.has("photo:new-board"))) return;
+      const previous = new Map(assignments.map(({ key }) => [key, facilitySlot(board, key)]));
+      const selection = winterSelectionVersion;
+      tokens.forEach(token => state.busy.add(token));
+      if (!board) state.busy.add("photo:new-board");
+      renderFacility();
+      try {
+        const made = await Promise.all(assignments.map(async ({ key, file }) => {
+          const [blob, shot] = await Promise.all([imageFile(file, false), photoCaptureTime(file)]);
+          return [key, { id: newId(), blob, takenAt: new Date().toISOString(), ...(shot ? { capturedAt: shot } : {}) }];
+        }));
+        if (selection !== winterSelectionVersion || current() !== board ||
+            [...previous].some(([key, slot]) => facilitySlot(board, key) !== slot)) {
+          throw new Error("대지 내용이 바뀌었습니다. 사진을 다시 선택해 주세요.");
+        }
+        if (!board) {
+          // 대지가 없을 때 첫 사진이면 일차 첫 사진(attachFirstPhoto)처럼 새 대지를 만듭니다.
+          if (await startBoard(freshSlots(), { facility: Object.fromEntries(made) })) report("");
+          return;
+        }
+        board.facility = { ...(board.facility || {}), ...Object.fromEntries(made) };
+        if (await updateBoard(board, { photos: true })) report("");
+      } catch (error) {
+        report(error.message, true);
+      } finally {
+        tokens.forEach(token => state.busy.delete(token));
+        if (!board) state.busy.delete("photo:new-board");
+        renderFacility();
+      }
+    }
+
+    function placeFacilityFiles(files, key = "") {
+      if (!files.every(isImageFile)) return report("사진 파일만 선택해 주세요.", true);
+      const board = current();
+      clearPhotoPasteSlot();
+      void attachFacilityPhotos(board, facilityAssignments(board, files, key));
+    }
+
+    function deleteFacilityPhoto(board, key) {
+      const previous = facilitySlot(board, key);
+      if (!board || !state.daySlotAdmin || !canManageWinterDaySlots() || !hasPhotoAttachment(previous)) return;
+      const facility = { ...board.facility };
+      delete facility[key];
+      void commitWinterPhotoDeletion(board, "facility-" + key, board.photos.slice(), "사진",
+        `${WINTER_FACILITY_LABELS[key]} 사진을 삭제할까요?`, winterFacilitySlots({ facility }).length ? facility : null);
+    }
+
+    function facilityClick(event) {
+      const button = event.target.closest("button[data-facility-action]");
+      const key = button?.closest("[data-facility-slot]")?.dataset.facilitySlot;
+      if (!button || !WINTER_FACILITY_KEYS.includes(key)) return;
+      const board = current();
+      const action = button.dataset.facilityAction;
+      if (state.busy.has(facilityToken(board, key))) return;
+      clearPhotoPasteSlot();
+      if (action === "view") {
+        const image = button.querySelector("img");
+        if (image) openPhotoViewer(image.src, image.alt, "사진 크게 보기", button);
+        return;
+      }
+      if (action === "delete") return deleteFacilityPhoto(board, key);
+      if (action !== "take" && action !== "choose") return;
+      const selection = winterSelectionVersion;
+      const input = element("input");
+      input.type = "file";
+      input.accept = prefersPhotoPicker(event) ? "image/*" : "image/*,.heic,.heif";
+      if (action === "take") input.setAttribute("capture", "environment");
+      else input.multiple = true;
+      input.hidden = true;
+      document.body.append(input);
+      input.addEventListener("change", () => {
+        const files = Array.from(input.files || []);
+        input.remove();
+        if (!files.length) return;
+        if (selection !== winterSelectionVersion || current() !== board) return report("대지가 바뀌었습니다. 사진을 다시 선택해 주세요.", true);
+        placeFacilityFiles(files, key);
+      }, { once: true });
+      input.addEventListener("cancel", () => input.remove(), { once: true });
+      input.click();
+    }
+
+    let facilityPointerKey = "";
+    function facilityOpen() {
+      return winterDayWorkspace.isExtraActive() && Boolean(byId("winterFacilityCard")?.getClientRects().length);
+    }
+
+    // 근경·전경 카드를 연 동안의 Ctrl+V: 마우스가 있는(또는 초점이 든) 칸, 없으면 근경→전경 순의 빈 칸. 일차에는 넣지 않습니다.
+    function pasteFacility(event) {
+      if (!facilityOpen() || document.querySelector("dialog[open]") || isViewerOpen()) return false;
+      if (event.target?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable=false])")) return false;
+      const files = Array.from(event.clipboardData?.files || []);
+      if (!files.some(isImageFile)) return false;
+      event.preventDefault();
+      const focusedKey = document.activeElement?.closest?.("#winterFacilityCard [data-facility-slot]")?.dataset.facilitySlot;
+      placeFacilityFiles(files, facilityPointerKey || focusedKey || "");
+      return true;
+    }
+
+    function bindFacilityCard(card) {
+      card.addEventListener("click", facilityClick);
+      card.addEventListener("pointerover", event => {
+        if (event.pointerType === "mouse") facilityPointerKey = event.target.closest?.("[data-facility-slot]")?.dataset.facilitySlot || "";
+      });
+      card.addEventListener("pointerleave", () => { facilityPointerKey = ""; });
+      let highlighted = null;
+      const highlight = node => {
+        if (node === highlighted) return;
+        highlighted?.removeAttribute("data-photo-drop");
+        highlighted = node;
+        node?.setAttribute("data-photo-drop", "");
+      };
+      card.addEventListener("dragover", event => {
+        if (!Array.from(event.dataTransfer?.types || []).includes("Files")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        highlight(event.target.closest?.("[data-facility-slot]") || null);
+      });
+      card.addEventListener("dragleave", event => {
+        if (!highlighted?.contains(event.relatedTarget)) highlight(null);
+      });
+      card.addEventListener("drop", event => {
+        highlight(null);
+        const files = Array.from(event.dataTransfer?.files || []);
+        if (!files.length) return;
+        event.preventDefault();
+        if (document.querySelector("dialog[open]") || isViewerOpen()) return;
+        const key = event.target.closest?.("[data-facility-slot]")?.dataset.facilitySlot || "";
+        const board = current();
+        if (WINTER_FACILITY_KEYS.some(name => state.busy.has(facilityToken(board, name)))) return;
+        placeFacilityFiles(files, key);
+      });
+      window.addEventListener("pagehide", () => highlight(null));
     }
 
     function officialLink(value, fallback) {
@@ -16993,7 +17795,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       const days = tallyDays(rows);
       winterCompareDays = tallyCompareDays(index, [...days.map(day => ({ date: day.date, area: day.row.area })), ...ahead]);
       // In admin mode a date with collected three-hour forecasts opens the two-area view; otherwise the date is text.
-      const dateCell = date => isAdminMode && winterCompareDays.has(date)
+      const dateCell = date => state.daySlotAdmin && winterCompareDays.has(date)
         ? `<button type="button" class="winter-tally-compare-open" data-compare-date="${escapeHtml(date)}">${escapeHtml(shortDay(date))}</button>`
         : escapeHtml(shortDay(date));
       // 타설일 5일 :  전체 16, 적용 0, (보온 0, 증기 0) — the user's wording, 2026-12-14 (two spaces before 전체).
@@ -17149,7 +17951,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       };
       byId("winterTallyRows").addEventListener("click", event => {
         const button = event.target.closest?.(".winter-tally-compare-open");
-        if (!button || !isAdminMode || !winterCompareDays.has(button.dataset.compareDate)) return;
+        if (!button || !state.daySlotAdmin || !winterCompareDays.has(button.dataset.compareDate)) return;
         compareReturn = button;
         showCompare(button.dataset.compareDate);
         if (!compare.open) compare.showModal();
@@ -17213,6 +18015,22 @@ if (document.documentElement.dataset.season === "hanjung") {
       }));
     }
 
+    // 표준양식 쪽은 늘 붙고, 등록한 근경·전경만 그 칸에 들어갑니다. 공유본의 사진을 아직 못 받은 칸은 일차 사진처럼 출력을 막습니다.
+    function facilityOutput(board) {
+      const result = {};
+      for (const key of WINTER_FACILITY_KEYS) {
+        const photo = facilitySlot(board, key);
+        if (!hasPhotoAttachment(photo)) continue;
+        if (!hasUsablePhoto(photo)) throw new Error(`보온시설 ${WINTER_FACILITY_LABELS[key]} ${PHOTO_UNAVAILABLE_TEXT}`);
+        result[key] = photo.blob;
+      }
+      return result;
+    }
+
+    function facilityBusy(board) {
+      return WINTER_FACILITY_KEYS.some(key => state.busy.has(facilityToken(board, key)));
+    }
+
     function outputData(board, forecast) {
       const photos = visiblePhotoSlots(board);
       const missingSharedPhoto = photos.findIndex(photo => photo.asset && !photo.blob);
@@ -17228,6 +18046,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         photos: photos.map((photo, index) => ({
           day: index + 1, src: photo.blob, takenAt: photo.takenAt, snow: photo.snow, warmHold: photo.warmHold,
         })),
+        facility: facilityOutput(board),
         forecastImages: originalForecast || standalone ? forecast.images : [],
         forecastAssessment,
       };
@@ -17343,8 +18162,10 @@ if (document.documentElement.dataset.season === "hanjung") {
       // The evidence page keeps its slot from the first paint when the last result for this date and area had one.
       const evidenceSlot = available && forecastEvidenceExpected(board);
       if (state.pendingPreview) state.pendingPreview.evidenceSlot = evidenceSlot;
+      // 사진대지 쪽 + 양생관리 현황 1쪽(늘 붙음) + 기상증빙 쪽.
       setWorkspacePreviewMessage(area, message, { pending: Boolean(available), visible: state.previewVisible,
-        pages: available ? Math.ceil(visiblePhotoSlots(board).length / PRINT_PAGE_GROUP_SIZE) + (evidenceSlot ? 1 : 0) : 0 });
+        pages: available ? Math.ceil(visiblePhotoSlots(board).length / PRINT_PAGE_GROUP_SIZE) +
+          1 + (evidenceSlot ? 1 : 0) : 0 });
       if (!available) setPreviewEvidenceStatus(area, "");
       area.toggleAttribute("aria-busy", Boolean(available));
       renderVisiblePreview();
@@ -17410,8 +18231,8 @@ if (document.documentElement.dataset.season === "hanjung") {
             isPreviewCurrent: isCurrent,
             forecastSnapshot: Promise.resolve(proof).then(forecast => isCurrent() &&
               { ...outputData(board, forecast), showPourDate: false }),
-            onPhotoPages: pages => {
-              if (isCurrent()) renderWorkspacePreviewPages(area, pages, photos, [], true);
+            onPhotoPages: (pages, formPages = 0) => {
+              if (isCurrent()) renderWorkspacePreviewPages(area, pages, photos, [], true, formPages);
             },
           });
           if (state.previewToken !== token || current() !== board) return;
@@ -17419,7 +18240,7 @@ if (document.documentElement.dataset.season === "hanjung") {
             state.pendingPreview = pending;
             return;
           }
-          renderWorkspacePreviewPages(area, result.pages, photos, result.evidenceLabels);
+          renderWorkspacePreviewPages(area, result.pages, photos, result.evidenceLabels, false, result.formPageCount);
           if (board.part?.trim()) rememberForecastEvidence(board, Boolean(result.evidenceLabels?.length));
         } catch (error) {
           if (state.previewToken !== token || current() !== board) return;
@@ -17475,7 +18296,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         report("현장, 타설부위, 타설일을 입력한 뒤 출력하세요.", true);
         return;
       }
-      if (state.writes.get(board.id) || state.failed.has(board.id) ||
+      if (state.writes.get(board.id) || state.failed.has(board.id) || facilityBusy(board) ||
           visiblePhotoSlots(board).some((_, index) => state.busy.has(photoOperationToken(board, index)))) {
         report("대지와 사진 저장이 끝난 뒤 출력하세요. 저장 오류가 있으면 다시 저장하세요.", true);
         return;
@@ -17485,13 +18306,18 @@ if (document.documentElement.dataset.season === "hanjung") {
         report(`${unavailablePhoto + 1}일차 ${PHOTO_UNAVAILABLE_TEXT}`, true);
         return;
       }
+      const unavailableFacility = WINTER_FACILITY_KEYS.find(key => hasUnavailablePhoto(facilitySlot(board, key)));
+      if (unavailableFacility) {
+        report(`보온시설 ${WINTER_FACILITY_LABELS[unavailableFacility]} ${PHOTO_UNAVAILABLE_TEXT}`, true);
+        return;
+      }
       state.busy.add("output");
       try {
         const token = state.previewToken;
         const proof = outputEvidence(board, { refreshSupplement: true, revalidate: true });
         const forecast = proof instanceof Promise ? await proof : proof;
         if (current() !== board || state.previewToken !== token || showPrintDialogBlock()) return;
-        if (state.writes.get(board.id) || state.failed.has(board.id) ||
+        if (state.writes.get(board.id) || state.failed.has(board.id) || facilityBusy(board) ||
             visiblePhotoSlots(board).some((_, index) => state.busy.has(photoOperationToken(board, index)))) {
           throw new Error("대지와 사진 저장이 끝난 뒤 출력하세요.");
         }
@@ -17517,7 +18343,12 @@ if (document.documentElement.dataset.season === "hanjung") {
       bindPrintPourDateToggle(byId("print-preview"));
       const save = byId("print-record");
       const print = byId("native-print-record");
+      const hwpx = byId("hwpxButton");
       save.disabled = print.disabled = false;
+      if (hwpx) {
+        hwpx.disabled = false;
+        hwpx.addEventListener("click", () => void output("hwpx"));
+      }
       save.addEventListener("click", () => void output("save"));
       print.addEventListener("click", () => void output("print"));
       window.addEventListener("beforeprint", () => document.body.classList.toggle("print-blocked",
@@ -17832,13 +18663,14 @@ if (document.documentElement.dataset.season === "hanjung") {
       });
       on("journal-slots", "click", photoClick);
       bindWinterPhotoDrop(byId("journal-slots"));
+      if (byId("winterFacilityCard")) bindFacilityCard(byId("winterFacilityCard"));
       on("summaryList", "click", photoClick);
       winterDayWorkspace.bind();
       on("journal-slots", "keydown", event => {
         if (event.key === "Escape") clearPhotoPasteSlot();
       });
       document.addEventListener("paste", event => {
-        if (event.defaultPrevented) return;
+        if (event.defaultPrevented || pasteFacility(event)) return;
         const slot = state.pasteSlot;
         if (slot && (!slot.button.isConnected || slot.board !== current() || slot.board?.photos[slot.index] !== slot.photo) ||
             document.querySelector("dialog[open]") || !byId("photoViewer").hidden) {
@@ -18458,6 +19290,19 @@ if (document.documentElement.dataset.season === "hanjung") {
           return blob;
         }
       }
+      const early = prefetchedAssets.get(id);
+      if (early) {
+        // 미리 받는 중이면 이어서 기다리고, 내용(경로·sha256)이 바뀐 사진이면 버리고 새로 받습니다.
+        const same = early.path === asset.path && early.sha256 === asset.sha256;
+        early.claimed = same;
+        const blob = same ? await early.promise : null;
+        releasePrefetchedAsset(id, early);
+        if (blob) return blob;
+      }
+      return fetchRoomAsset(boardId, id, asset, limit, active);
+    }
+
+    async function fetchRoomAsset(boardId, id, asset, limit, active) {
       if (!active()) return null;
       const [info] = await winterRoomRpc(cloud, "asset_info", { p_id: id });
       const size = Number(info?.byte_size);
@@ -18475,6 +19320,79 @@ if (document.documentElement.dataset.season === "hanjung") {
       const blob = new Blob([bytes], { type: info.media_type });
       verifiedRoomBlobs.set(blob, asset.sha256);
       return blob;
+    }
+
+    // 사본 없는 공유 대지를 처음 열면 사진 받기에 휴대폰 조건 약 1.5초가 걸려(2026-12-17 측정), 누르기 전에 그 대지의
+    // 사진을 메모리에만 받아 둡니다: 목록과 열린 대지가 끝난 뒤 한가할 때 사본 없는 최근 대지 3개. 해시를 확인한
+    // 내용 고정 자료라 loadAsset이 같은 id·경로·sha256일 때만 쓰고, DB·목록에는 쓰지 않습니다. 데이터 절약·오프라인·숨은 탭·저장 중에는 하지 않고, 실패는 버리고 원래 길로 받습니다.
+    const prefetchedAssets = new Map();
+    const prefetchedBoards = new Set();
+    const PREFETCH_BYTE_LIMIT = 3 * 1024 * 1024;
+    let prefetchedBytes = 0, prefetchChain = Promise.resolve(), idlePrefetchStopped = false, idlePrefetchTimer = 0;
+
+    function releasePrefetchedAsset(id, entry) {
+      if (prefetchedAssets.get(id) !== entry) return;
+      prefetchedAssets.delete(id);
+      prefetchedBytes -= entry.size;
+    }
+
+    function prefetchAllowed() {
+      return Boolean(cloud) && !navigator.connection?.saveData && navigator.onLine !== false && !document.hidden &&
+        !state.busy.size && !pendingCloudBoards.size && ![...state.writes.values()].some(Boolean);
+    }
+
+    function prefetchWinterBoard(id) {
+      if (!id || state.boards.has(id) || prefetchedBoards.has(id) || !sharedWinterCatalog.has(id) || !prefetchAllowed()) return;
+      prefetchedBoards.add(id);
+      const stopped = () => idlePrefetchStopped || document.hidden;
+      prefetchChain = prefetchChain.then(async () => {
+        if (stopped() || state.boards.has(id) || !prefetchAllowed()) return;
+        const [row] = await winterRoomRpc(cloud, "get", { p_id: id });
+        const board = row?.id === id && row.payload?.schema === 1 ? row.payload.board : null;
+        if (board?.id !== id || !Array.isArray(board.photos)) return;
+        const facility = sharedFacilityRecord(id, board.facility);
+        const assets = [...board.photos.map(photo => photo.asset), ...WINTER_FACILITY_KEYS.map(key => facility?.[key]?.asset)];
+        for (const asset of assets) {
+          if (!asset || stopped() || !prefetchAllowed() || prefetchedBytes >= PREFETCH_BYTE_LIMIT || prefetchedAssets.has(asset.id) ||
+              asset.path !== ["room", safeSegment(id), safeSegment(asset.id)].join("/")) continue;
+          const entry = { path: asset.path, sha256: asset.sha256, claimed: false, size: 0 };
+          // 받기 시작한 사진은 대지를 눌러도 끝까지 받아 둡니다(누른 대지의 사진이면 그대로 씀). 멈춤은 다음 사진부터입니다.
+          entry.promise = fetchRoomAsset(id, asset.id, asset, roomReadLimit, () => entry.claimed || !document.hidden)
+            .catch(() => null).then(blob => {
+              if (prefetchedAssets.get(asset.id) === entry) {
+                entry.size = blob?.size || 0;
+                prefetchedBytes += entry.size;
+                if (!blob) prefetchedAssets.delete(asset.id);
+              }
+              return blob;
+            });
+          prefetchedAssets.set(asset.id, entry);
+          await entry.promise;
+        }
+      }).catch(() => {});
+    }
+
+    // 목록이 확정된 뒤 한 번, 열린 대지의 사진·미리보기가 끝나고 한가할 때 시작합니다. 대지를 누르면 멈춥니다.
+    function scheduleIdlePrefetch(attempt = 0) {
+      clearTimeout(idlePrefetchTimer);
+      if (idlePrefetchStopped || attempt > 20) return;
+      idlePrefetchTimer = setTimeout(() => {
+        if (state.previewBuilding || state.pendingPreview || cloudPollRunning || !prefetchAllowed()) {
+          scheduleIdlePrefetch(attempt + 1);
+          return;
+        }
+        [...sharedWinterCatalog.values()]
+          .filter(item => !item.deletedAt && item.completed > 0 && item.id !== state.active && !state.boards.has(item.id))
+          .sort((a, b) => b.pourDate.localeCompare(a.pourDate)).slice(0, 3)
+          .forEach(item => prefetchWinterBoard(item.id));
+      }, 1500);
+    }
+
+    // 마우스를 올리거나 누르기 시작할 때 받는 안은 뺐습니다: 휴대폰 조건에서 0.06초(1.88→1.82초)만 줄었습니다(2026-12-17).
+    function bindWinterPrefetch() {
+      const stop = () => { idlePrefetchStopped = true; };
+      elements.boardList.addEventListener("pointerdown", stop);
+      elements.boardList.addEventListener("keydown", stop);
     }
 
     async function acknowledgeCloudBoard(id, pending, localRevision, remoteRevision) {
@@ -18536,7 +19454,8 @@ if (document.documentElement.dataset.season === "hanjung") {
     // An added day alone is no record (it only keeps the day count), so a blank board with one stays on this device.
     function hasWinterBoardRecord(board) {
       return Boolean(board.lock || board.pendingCapture || board.pouredAt || board.curingMethod ||
-        (board.photos || []).some(photo => !availableForWinterPhotoBatch(photo)));
+        (board.photos || []).some(photo => !availableForWinterPhotoBatch(photo)) ||
+        winterFacilitySlots(board).some(hasPhotoAttachment));
     }
 
     // 0 when the board may go up now; otherwise when it may (Infinity until its part is written).
@@ -18592,14 +19511,16 @@ if (document.documentElement.dataset.season === "hanjung") {
           if (Number.isFinite(heldUntil) && !pendingCloudBoards.has(id)) enqueueCloudBoard(id, author, heldUntil - Date.now());
           return false;
         }
-        if (copy.photos.some(hasUnavailablePhoto)) throw sharedBoardConflict("공유 사진의 원본을 확인한 뒤 저장하세요.");
+        if (copy.photos.some(hasUnavailablePhoto) || winterFacilitySlots(copy).some(hasUnavailablePhoto)) {
+          throw sharedBoardConflict("공유 사진의 원본을 확인한 뒤 저장하세요.");
+        }
         const localRevision = copy.revision;
         const rowId = safeSegment(id);
         const known = copy.cloudLink;
         // A board made in this tab is created with expected revision zero without asking for it first.
         // The server rejects an ID collision. A retry must query the recorded mutation.
         const firstCreate = newSharedWinterBoards.delete(state.boards.get(id)) && !known && !copy.cloudAttempt &&
-          !copy.lock && !copy.photos.some(hasPhotoAttachment);
+          !copy.lock && !copy.photos.some(hasPhotoAttachment) && !winterFacilitySlots(copy).some(hasPhotoAttachment);
         const [remote] = firstCreate ? [] : await winterRoomRpc(cloud, "get", { p_id: rowId });
         if (!remote && known) throw sharedBoardConflict("연결했던 공유 대지를 찾을 수 없습니다. 이 기기의 변경본을 보관했습니다.");
         if (!remote && await sharedPourExists(copy)) {
@@ -18624,6 +19545,20 @@ if (document.documentElement.dataset.season === "hanjung") {
             photos.push(blob ? { ...photo, asset: await uploadAsset(copy, blob, "photo", previousPhotos.get(photo.id)) } : photo);
           }
         }
+        // 보온시설 전경 사진도 일차 사진처럼 원본을 먼저 올리고 asset만 보냅니다. 서버는 photos[]만 검사하므로 올리기가
+        // 끝난 뒤에 저장합니다. 제목만 고친 저장은 서버에 있는 것을 그대로 씁니다.
+        let facility = reuseAttachments ? remote.payload.board.facility : undefined;
+        if (!reuseAttachments && winterFacilitySlots(copy).length) {
+          const previousFacility = remote?.payload?.board?.facility || {};
+          facility = {};
+          for (const key of WINTER_FACILITY_KEYS) {
+            const slot = copy.facility[key];
+            if (!slot || typeof slot !== "object") continue;
+            const { blob, ...photo } = slot;
+            const previous = previousFacility[key]?.id === photo.id ? previousFacility[key].asset : undefined;
+            facility[key] = blob ? { ...photo, asset: await uploadAsset(copy, blob, "photo", previous) } : photo;
+          }
+        }
         let capture = reuseAttachments ? remote.payload.capture : undefined;
         const locked = lockedCapture(copy);
         if (copy.lock && !reuseAttachments) {
@@ -18633,7 +19568,7 @@ if (document.documentElement.dataset.season === "hanjung") {
           capture = { ...metadata, asset: await uploadAsset(copy, blob, "screenshot", previous?.asset) };
           if (detailBlob) capture.detailAsset = await uploadAsset(copy, detailBlob, "screenshot", previous?.detailAsset);
         }
-        const { pendingCapture, cloudLink, cloudPending, cloudAttempt, revision, cloudScope, ...metadata } = copy;
+        const { pendingCapture, cloudLink, cloudPending, cloudAttempt, revision, cloudScope, facility: _localFacility, ...metadata } = copy;
         if (author !== accountScope()) return false;
         // Keep the mutation identity through a lost reply, tab closure, and subsequent edits.
         // Writing only metadata at the same revision preserves all committed photo and form contents.
@@ -18657,7 +19592,7 @@ if (document.documentElement.dataset.season === "hanjung") {
         sentMutation = pending.id;
         const [updated] = await winterRoomRpc(cloud, "save", {
           p_id: rowId, p_expected: remote?.revision || 0, p_mutation: pending.id,
-          p_payload: { schema: 1, mutationId: pending.id, board: { ...metadata, photos }, capture },
+          p_payload: { schema: 1, mutationId: pending.id, board: { ...metadata, photos, ...(facility ? { facility } : {}) }, capture },
         });
         if (!updated) throw sharedBoardConflict("다른 기기에서 먼저 공유 저장했습니다. 이 기기의 내용은 보관돼 있습니다.");
         await acknowledgeCloudBoard(id, pending, localRevision, updated.revision);
@@ -18754,6 +19689,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       }
       if (catalogChanged || !sharedWinterCatalogReady || cloudCatalogError) scheduleWinterList();
       sharedWinterCatalogReady = true;
+      scheduleIdlePrefetch();
       settleWorkspaceHandoffSeason("hanjung", true);
       cloudCatalogError = false;
       lastCloudCatalogStarted = started;
@@ -18836,7 +19772,34 @@ if (document.documentElement.dataset.season === "hanjung") {
       const summary = sharedWinterCatalog.get(id);
       const local = state.boards.get(id);
       return Boolean(summary) && skippedCloudRevisions.get(id) !== summary.remoteRevision &&
-        !(local?.cloudLink?.author === accountScope() && local.cloudLink.remoteRevision === summary.remoteRevision);
+        (!(local?.cloudLink?.author === accountScope() && local.cloudLink.remoteRevision === summary.remoteRevision) ||
+          retryMissingFacilityPhotos(local, summary.remoteRevision));
+    }
+
+    // A copy taken by an app before 보온시설 전경 (20261217-3 and older) keeps the facility record without its photos.
+    // Its revision is current, so the open board reads that revision once more in this tab to fetch them.
+    const facilityPhotoReads = new Map();
+
+    function retryMissingFacilityPhotos(board, remoteRevision) {
+      return Boolean(board && !board.cloudPending && board.cloudLink?.author === accountScope() &&
+        facilityPhotoReads.get(board.id) !== remoteRevision &&
+        winterFacilitySlots(board).some(slot => slot.asset && !slot.blob));
+    }
+
+    function sharedFacilityRecord(boardId, value) {
+      if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+      const facility = {};
+      for (const key of WINTER_FACILITY_KEYS) {
+        const slot = value[key];
+        const asset = slot?.asset;
+        // A slot whose photo is not this board's own complete asset is left out (an old copy could carry another board's).
+        if (!slot || typeof slot !== "object" || Array.isArray(slot) || typeof slot.id !== "string" || !asset ||
+            !/^[a-f0-9-]{36}$/i.test(asset.id || "") || asset.path !== ["room", boardId, asset.id].join("/") ||
+            !/^[a-f0-9]{64}$/.test(asset.sha256 || "")) continue;
+        const { blob, ...record } = slot;
+        facility[key] = record;
+      }
+      return Object.keys(facility).length ? facility : undefined;
     }
 
     async function prepareCloudDraftBackup(local, incomingCapture, pendingId) {
@@ -18922,8 +19885,11 @@ if (document.documentElement.dataset.season === "hanjung") {
             continue;
           }
           if (previous?.author === author && previous?.remoteRevision === row.revision) {
-            if (row.id === selected && state.active === selected) onSelectedReady?.();
-            continue;
+            if (!retryMissingFacilityPhotos(local, row.revision)) {
+              if (row.id === selected && state.active === selected) onSelectedReady?.();
+              continue;
+            }
+            facilityPhotoReads.set(row.id, row.revision);
           }
           const recovering = recovery?.id === row.id && hasCloudDraftConflict(local) && local.cloudPending.id === recovery.pendingId;
           if (!recovering && local && (local.cloudPending || previous?.author !== author || previous.localRevision !== state.versions.get(row.id) ||
@@ -18945,6 +19911,13 @@ if (document.documentElement.dataset.season === "hanjung") {
             const attachments = board.photos.filter(photo => photo.asset).map(photo => ({
               target: photo, key: "blob", asset: photo.asset, cached: localPhotos.get(photo.id),
             }));
+            const facility = sharedFacilityRecord(board.id, board.facility);
+            if (facility) board.facility = facility;
+            else delete board.facility;
+            for (const key of WINTER_FACILITY_KEYS) {
+              const slot = facility?.[key];
+              if (slot) attachments.push({ target: slot, key: "blob", asset: slot.asset, cached: local?.facility?.[key] });
+            }
             const item = payload.capture;
             const cached = item && state.captures.get(item.id);
             const previousCapture = accessible(cached) ? cached : null;
@@ -19067,6 +20040,7 @@ if (document.documentElement.dataset.season === "hanjung") {
     async function initializeCloud(onSelectedReady) {
       if (!cloud) return;
       bindWorkspaceResume(requestCloudRefresh);
+      bindWinterPrefetch();
       window.addEventListener("online", retryCloudConnection);
       for (const type of ["pointerdown", "keydown", "input"]) {
         window.addEventListener(type, () => noteCloudActivity(true), { capture: true, passive: true });

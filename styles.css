@@ -3437,6 +3437,26 @@ body:not(.admin-mode) .admin-only {
   .curing-workspace .preview-section { padding: 0; }
   .workspace-preview-header { display: flex; align-items: center; }
   html[data-season="hanjung"] #printArea[aria-busy] [data-forecast-page] { visibility: hidden; }
+  #hwpxButton { flex: 0 0 auto; gap: 3px; min-height: 32px; margin-inline-end: 6px; padding: 0 7px; border-color: var(--workspace-border); white-space: nowrap; }
+  #hwpxButton .control-icon { width: 16px; height: 16px; }
+  /* 근경·전경: 일차 썸네일 줄 끝의 칸을 누르면 일차 카드 자리에 나오는 카드. 사진은 양식 칸 비율(23673:17131)에 자르지 않고 늘려 넣음. */
+  .day-workspace .day-grid:not(:has(> .day-card:not([hidden]))) { display: none; }
+  .facility-thumbnail-media { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; place-items: stretch; background: #fff; }
+  .facility-thumbnail-half { display: grid; place-items: center; min-width: 0; min-height: 0; background: #e7edf2; overflow: hidden; }
+  .facility-thumbnail-half .day-thumbnail-status { padding-inline: 1px; font-size: 10.5px; }
+  .facility-thumbnail-img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  /* 일차가 많아 줄이 옆으로 밀려도 근경·전경 칸은 오른쪽 끝에 붙어 늘 보임(일차가 적으면 마지막 일차 바로 옆). */
+  .day-workspace .summary-list > .facility-thumbnail-slot { position: sticky; inset-inline-end: 0; z-index: 3; background: var(--surface); box-shadow: -5px 0 0 var(--surface); }
+  .facility-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--line); }
+  .facility-slot { min-width: 0; display: grid; align-content: start; }
+  .facility-slot + .facility-slot { border-inline-start: 1px solid var(--line); }
+  .facility-slot h4 { margin: 0; padding: 4px 8px; font-size: 14px; font-weight: 800; color: var(--ink); text-align: center; }
+  .day-workspace .facility-slot .facility-preview { aspect-ratio: 23673 / 17131; min-height: 0; max-height: none; border-top: 1px solid var(--line); }
+  .day-workspace .facility-slot .photo-preview-button img { width: 100%; height: 100%; aspect-ratio: auto; object-fit: fill; }
+  .facility-slot[data-photo-drop] .facility-preview { outline: 2px dashed currentColor; outline-offset: -3px; }
+  .facility-slot .upload-row { grid-template-columns: repeat(auto-fit, minmax(52px, 1fr)); }
+  .facility-slot .file-control { padding: 0 3px; }
+  .facility-slot .day-card-body { padding: 5px; }
   #printPourDateButton { flex: 0 0 auto; width: 33px; min-height: 32px; margin-inline-end: 10px; padding: 0; border-color: var(--workspace-border); }
   #printPourDateButton .control-icon { width: 17px; height: 17px; }
   #printPourDateButton[aria-pressed="true"] { color: var(--workspace-blue); border-color: var(--workspace-blue); background: var(--workspace-selected); }
@@ -3551,7 +3571,9 @@ body:not(.admin-mode) .admin-only {
   .curing-workspace .topbar h1 { font-size: 17px; white-space: normal; }
   .curing-workspace .topbar-actions :is(.primary-button, .icon-button) { gap: 3px; padding-inline: 5px; font-size: 12px; }
   .day-thumbnail-status { padding-inline: 2px; font-size: 10px; line-height: 1.05; }
-  html[data-season="hanjung"] .day-workspace { --thumbnail-min-width: 88px; }
+  html[data-season="hanjung"] .day-workspace { --thumbnail-min-width: 64px; }
+  /* 휴대폰 폭에서 3일차 + 근경·전경 네 칸이 한 줄에 다 보이게 4등분(일차가 더 많으면 옆으로 밀리고 근경·전경은 끝에 붙음). */
+  html[data-season="hanjung"] .day-workspace .summary-list { grid-auto-columns: max(var(--thumbnail-min-width), calc((100% - 19px) / 4)); }
 }
 
 @media screen and (max-width: 680px), screen and (pointer: coarse) {
@@ -3661,8 +3683,8 @@ dialog:not([open]) { display: none; }
 
 @media screen and (pointer: coarse) {
   /* Extend the touch target to 44px without changing the drawn button. */
-  #printPourDateButton, #clearSearchButton { position: relative; }
-  :is(#printPourDateButton, #clearSearchButton, .photo-viewer-close)::before {
+  #printPourDateButton, #hwpxButton, #clearSearchButton { position: relative; }
+  :is(#printPourDateButton, #hwpxButton, #clearSearchButton, .photo-viewer-close)::before {
     content: "";
     position: absolute;
     inset-block: min(0px, calc((100% - 46px) / 2));
