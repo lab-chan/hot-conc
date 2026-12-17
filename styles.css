@@ -2672,7 +2672,9 @@ body:not(.admin-mode) .admin-only {
   }
   /* A long season scrolls inside the table only: the title, the counts and the column heads stay in view. */
   .winter-tally-dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
-  .winter-tally-table-wrap { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+  .winter-tally-table-wrap {
+    container: winter-tally / inline-size; flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain;
+  }
   .winter-tally-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
   .winter-tally-table th {
     position: sticky; top: 0; padding: 6px; border-bottom: 1px solid var(--workspace-border);
@@ -2687,12 +2689,14 @@ body:not(.admin-mode) .admin-only {
   .winter-tally-verdict.is-review { color: #a3aab4; }
   .winter-tally-verdict.is-none, .winter-tally-method.is-none { color: var(--muted); }
   .winter-tally-verdict.is-failed { color: var(--muted); font-size: 12px; }
+  /* 보온·증기 and 불러오지 못함 take a second line rather than run into the next column. */
+  .winter-tally-table td:is(.winter-tally-method, .is-failed) { white-space: normal; word-break: keep-all; }
   /* Every column but the date is centred under its head; temperatures share one width, so their units still line up. */
-  .winter-tally-table th:nth-child(1) { width: 17%; }
-  .winter-tally-table th:nth-child(2) { width: 12%; }
-  .winter-tally-table th:nth-child(3) { width: 17%; }
+  .winter-tally-table th:nth-child(1) { width: 20%; }
+  .winter-tally-table th:nth-child(2) { width: 11%; }
+  .winter-tally-table th:nth-child(3) { width: 16%; }
   .winter-tally-table th:nth-child(4) { width: 18%; }
-  .winter-tally-table th:nth-child(5) { width: 22%; }
+  .winter-tally-table th:nth-child(5) { width: 21%; }
   .winter-tally-table th:nth-child(6) { width: 14%; }
   .winter-tally-temperature { display: inline-block; min-width: 3.4em; text-align: end; }
   #winterTallyStatus { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
@@ -2703,7 +2707,10 @@ body:not(.admin-mode) .admin-only {
     text-decoration: underline; text-underline-offset: 3px; cursor: pointer;
   }
   .winter-tally-compare-open:focus-visible { outline: 2px solid var(--workspace-blue); outline-offset: 2px; }
-  .winter-compare-dialog { width: min(760px, calc(100% - 20px)); max-height: calc(100% - 20px); padding: 14px; }
+  .winter-compare-dialog {
+    container: winter-compare / inline-size;
+    width: min(760px, calc(100% - 20px)); max-height: calc(100% - 20px); padding: 14px;
+  }
   .winter-compare-dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
   .winter-compare-head { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
   .winter-compare-nav { display: flex; flex: 1 1 auto; align-items: center; justify-content: center; gap: 6px; min-width: 0; }
@@ -2751,11 +2758,42 @@ body:not(.admin-mode) .admin-only {
   .winter-compare-shot.is-large img { height: auto; }
 }
 
-@media screen and (max-width: 639px) {
+/* Both dialogs follow their own width, not the screen's: on a folding phone they may take only one half of it. */
+@container winter-tally (max-width: 400px) {
+  /* 온도 집계 on a phone: the date with its weekday needs more of the row, so the cells sit closer and the long head wraps. */
+  .winter-tally-table { font-size: 13px; }
+  .winter-tally-table :is(th, td) { padding-inline: 2px; }
+  .winter-tally-table th { white-space: normal; word-break: keep-all; vertical-align: bottom; }
+  .winter-tally-table th:nth-child(1) { width: 23%; }
+  .winter-tally-table th:nth-child(2) { width: 11%; }
+  .winter-tally-table th:nth-child(3) { width: 14%; }
+  .winter-tally-table th:nth-child(4) { width: 17%; }
+  .winter-tally-table th:nth-child(5) { width: 17%; }
+  .winter-tally-table th:nth-child(6) { width: 18%; }
+  .winter-tally-temperature { min-width: 3.1em; }
+  .winter-tally-table td.is-failed { word-break: normal; }
+}
+/* The small cover screen of a flip phone. */
+@container winter-tally (max-width: 270px) {
+  .winter-tally-table, .winter-tally-table th, .winter-tally-verdict.is-failed { font-size: 11px; }
+  .winter-tally-table :is(th, td) { padding-inline: 1px; }
+  .winter-tally-table th:nth-child(1) { width: 25%; }
+  .winter-tally-table th:nth-child(2) { width: 12%; }
+  .winter-tally-table th:nth-child(3) { width: 13%; }
+  .winter-tally-table th:nth-child(4) { width: 18%; }
+  .winter-tally-table th:nth-child(5) { width: 18%; }
+  .winter-tally-table th:nth-child(6) { width: 14%; }
+}
+@container winter-compare (max-width: 590px) {
   /* 두 지역 온도: the two areas one above the other. */
   .winter-compare-cards { grid-template-columns: minmax(0, 1fr); }
   .winter-compare-nav h2 { font-size: 16px; }
   .winter-compare-shot.is-large .winter-compare-shot-toggle { width: 1000px; }
+}
+@container winter-compare (max-width: 240px) {
+  .winter-compare-nav h2 { font-size: 13px; }
+  .winter-compare-head .small-button { min-width: 28px; }
+  .winter-compare-card { padding: 6px; }
 }
 
 @media screen and (max-width: 500px) {

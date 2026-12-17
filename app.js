@@ -26,6 +26,62 @@ const PHOTO_TYPES = {
   CURING: "curing",
   TEMPERATURE: "temperature",
 };
+// Android Chrome loses its photo picker when a foldable is folded or opened while the picker is up: no change or cancel
+// event comes, and the tab opens no picker again, even after a reload. From then on this tab asks through the file picker.
+const LOST_PICKER_KEY = "concrete-photo-board-ui:lost-picker";
+let openPickerInput = null;
+let pickerLost = false;
+try { pickerLost = sessionStorage.getItem(LOST_PICKER_KEY) === "1"; } catch { /* Storage can be off. */ }
+function rememberLostPicker(lost) {
+  try {
+    if (lost) sessionStorage.setItem(LOST_PICKER_KEY, "1");
+    else sessionStorage.removeItem(LOST_PICKER_KEY);
+  } catch { /* This page still knows. */ }
+}
+let pickerPageWidth = window.innerWidth;
+window.addEventListener("resize", () => {
+  if (window.innerWidth === pickerPageWidth) return;
+  pickerPageWidth = window.innerWidth;
+  if (!openPickerInput) return;
+  openPickerInput.resized = true;
+  // Kept at once, in case the page is reloaded before the next tap; an answer from the picker takes it back.
+  rememberLostPicker(true);
+});
+document.addEventListener("click", (event) => {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || input.type !== "file" || input.disabled) return;
+  if (openPickerInput?.resized) pickerLost = true;
+  if (pickerLost && typeof window.showOpenFilePicker === "function") {
+    event.preventDefault();
+    void pickFilesWithoutPhotoPicker(input);
+    return;
+  }
+  const opened = { input, resized: false };
+  openPickerInput = opened;
+  const settle = () => {
+    if (openPickerInput !== opened) return;
+    openPickerInput = null;
+    if (opened.resized && !pickerLost) rememberLostPicker(false);
+  };
+  input.addEventListener("change", settle, { once: true });
+  input.addEventListener("cancel", settle, { once: true });
+}, true);
+
+async function pickFilesWithoutPhotoPicker(input) {
+  try {
+    const handles = await window.showOpenFilePicker({
+      multiple: input.multiple,
+      types: [{ description: "사진", accept: { "image/*": [".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif"] } }],
+    });
+    const transfer = new DataTransfer();
+    for (const handle of handles) transfer.items.add(await handle.getFile());
+    input.files = transfer.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  } catch (error) {
+    if (error?.name !== "AbortError") console.warn("사진 선택 실패", error);
+    input.dispatchEvent(new Event("cancel", { bubbles: true }));
+  }
+}
 const PHOTO_MISSING_TEXT = "사진 미등록";
 const PHOTO_UNAVAILABLE_TEXT = "사진 확인 필요";
 const PHOTO_LOAD_ERROR_TEXT = "등록 사진을 불러오지 못했습니다";
@@ -16655,7 +16711,7 @@ if (document.documentElement.dataset.season === "hanjung") {
     }
 
     // Pour dates from today on whose evidence is already collected but that have no board yet, shown faint with the
-    // daily mean only (사용자 지시 2026-12-14). A date leaves once it has passed or once a board is made for it.
+    // daily mean (사용자 지시 2026-12-14) and the 타설 후 최저 (2026-12-17). A date leaves once it has passed or once a board is made for it.
     // With no board there is no area: the default 장군면, then the same auto-pick as a board's print.
     function tallyAheadDays(index, boardDates) {
       if (!index || !automaticForecastEvidence || workspaceFolder.season === "seojung") return [];
@@ -16667,7 +16723,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       const dates = [...new Set([...index.keys()].map(key => key.split("|")[0]))].filter(shown);
       const days = dates.map(date => {
         const picked = tallyPickFromNumbers(index, area, date);
-        return { date, average: picked?.assessment?.average, area: picked?.area };
+        return { date, average: picked?.assessment?.average, minimum: picked?.assessment?.minimum24, area: picked?.area };
       }).filter(day => Number.isFinite(day.average));
       // A date with neither a board nor its own evidence takes the daily mean of the latest record's outlook (the
       // collector's 8 three-hour points of the next two days, 2026-12-17), so 내일·모레·글피 show after the morning
@@ -16698,7 +16754,8 @@ if (document.documentElement.dataset.season === "hanjung") {
       return latest ? tallyOutlookAverages(latest.record.outlook, latest.targetDate) : [];
     }
 
-    // { days: [{ date: 타설일+1 or +2, points: [{ hour: 3…24, temp }] × 8 }] × 1~2 } in date order → daily means.
+    // { days: [{ date: 타설일+1 or +2, points: [{ hour: 3…24, temp }] × 8 }] × 1~2 } in date order → daily means, with the
+    // 타설 후 최저 (that day 18시 to the next day 18시, the verdict's 9 points) for a day whose next day is there too.
     function tallyOutlookAverages(outlook, targetDate) {
       const days = outlook?.days;
       if (!outlook || typeof outlook !== "object" || !Array.isArray(days) || days.length < 1 || days.length > 2) return [];
@@ -16716,9 +16773,16 @@ if (document.documentElement.dataset.season === "hanjung") {
               temp < -90 || temp > 65) return [];
           temps.set(hour, temp);
         }
-        result.push({ date, average: [...temps.values()].reduce((sum, value) => sum + value, 0) / temps.size });
+        result.push({ date, temps, average: [...temps.values()].reduce((sum, value) => sum + value, 0) / temps.size });
       }
-      return result;
+      return result.map(({ date, temps, average }, at) => {
+        const next = result[at + 1];
+        const minimum = next?.date === weather.addDate(date, 1)
+          ? Math.min(...TALLY_DAY_HOURS.filter(hour => hour >= 18).map(hour => temps.get(hour)),
+            ...TALLY_DAY_HOURS.filter(hour => hour <= 18).map(hour => next.temps.get(hour)))
+          : null;
+        return { date, average, minimum };
+      });
     }
 
     // Summaries from the shared list carry no forecastArea: one hanjung_room_forecast_areas call gives every board's
@@ -16936,10 +17000,14 @@ if (document.documentElement.dataset.season === "hanjung") {
       byId("winterTallySummary").innerHTML = `<span><b>타설일</b>${days.filter(day => day.date).length}일 :</span>` +
         `<span class="winter-tally-all"><b>전체</b>${counts.all},</span><span><b>적용</b>${counts.applies},</span>` +
         `<span>(<b>보온</b>${counts.insulation}, <b>증기</b>${counts.steam})</span>`;
-      const shortDay = date => date ? `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}` : "";
-      const aheadRow = ({ date, average }) => `<tr class="winter-tally-day is-ahead"><td class="winter-tally-date">${dateCell(date)}</td>` +
+      // 12/17(목) — with the weekday (사용자 지시 2026-12-17).
+      const shortDay = date => date ? `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}` +
+        `(${"일월화수목금토"[new Date(date + "T00:00:00Z").getUTCDay()]})` : "";
+      const aheadNumber = value => `<td class="winter-tally-number">` +
+        (Number.isFinite(value) ? `<span class="winter-tally-temperature">${tallyTemperature(value)}</span>` : "") + "</td>";
+      const aheadRow = ({ date, average, minimum }) => `<tr class="winter-tally-day is-ahead"><td class="winter-tally-date">${dateCell(date)}</td>` +
         `<td class="winter-tally-count"></td><td class="winter-tally-verdict"></td>` +
-        `<td class="winter-tally-number"><span class="winter-tally-temperature">${tallyTemperature(average)}</span></td><td class="winter-tally-number"></td>` +
+        aheadNumber(average) + aheadNumber(minimum) +
         `<td class="winter-tally-method"></td></tr>`;
       const lines = [...days.map(day => ({ date: day.date, html: () => dayRow(day) })),
         ...ahead.map(day => ({ date: day.date, html: () => aheadRow(day) }))]
@@ -16959,7 +17027,7 @@ if (document.documentElement.dataset.season === "hanjung") {
           `<td class="winter-tally-verdict ${kind}">${label}</td>` +
           `<td class="winter-tally-number">${temperature(row.assessment?.average)}</td>` +
           `<td class="winter-tally-number">${temperature(row.assessment?.minimum24)}</td>` +
-          `<td class="winter-tally-method ${method ? "is-set" : "is-none"}">${method ? escapeHtml(method) : "-"}</td></tr>` +
+          `<td class="winter-tally-method ${method ? "is-set" : "is-none"}">${method ? escapeHtml(method).replaceAll("·", "·<wbr>") : "-"}</td></tr>` +
           (parts.length ? `<tr class="winter-tally-parts" hidden><td colspan="6">${escapeHtml(parts.join(", "))}</td></tr>` : "");
       };
       byId("winterTallyRows").innerHTML = lines.map(line => line.html()).join("");
