@@ -445,8 +445,8 @@
     </script>
     <script async src="./config.js?v=20261204-12" onload="finishWorkspaceConfig()" onerror="finishWorkspaceConfig()"></script>
     <style>html:not([data-season="hanjung"]) [data-season-only="hanjung"],html[data-season="hanjung"] [data-season-only="seojung"]{display:none!important}</style>
-  <link rel="stylesheet" href="./styles.css?v=20261215-2">
-    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261215-2">
+  <link rel="stylesheet" href="./styles.css?v=20261217-1">
+    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261217-1">
   </head>
   <body>
     <div class="app curing-workspace">
@@ -804,6 +804,18 @@
         </table>
       </div>
       <p id="winterTallyStatus" role="status"></p>
+    </dialog>
+
+    <dialog id="winterCompareDialog" class="winter-season-dialog winter-compare-dialog" data-season-only="hanjung" aria-labelledby="winterCompareTitle">
+      <div class="winter-compare-head">
+        <div class="winter-compare-nav">
+          <button id="winterComparePrev" class="small-button" type="button" aria-label="이전 날짜">‹</button>
+          <h2 id="winterCompareTitle"></h2>
+          <button id="winterCompareNext" class="small-button" type="button" aria-label="다음 날짜">›</button>
+        </div>
+        <button id="winterCompareClose" class="small-button" type="button" aria-label="닫기">×</button>
+      </div>
+      <div id="winterCompareCards" class="winter-compare-cards"></div>
     </dialog>
 
     <div id="photoViewer" class="photo-viewer" role="dialog" aria-modal="true" aria-label="사진 크게 보기" tabindex="-1" hidden>

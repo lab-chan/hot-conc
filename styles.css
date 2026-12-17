@@ -2673,7 +2673,7 @@ body:not(.admin-mode) .admin-only {
   /* A long season scrolls inside the table only: the title, the counts and the column heads stay in view. */
   .winter-tally-dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
   .winter-tally-table-wrap { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; }
-  .winter-tally-table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+  .winter-tally-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
   .winter-tally-table th {
     position: sticky; top: 0; padding: 6px; border-bottom: 1px solid var(--workspace-border);
     background: var(--surface); color: var(--muted); font-size: 12px; font-weight: 700; text-align: center; white-space: nowrap;
@@ -2687,10 +2687,75 @@ body:not(.admin-mode) .admin-only {
   .winter-tally-verdict.is-review { color: #a3aab4; }
   .winter-tally-verdict.is-none, .winter-tally-method.is-none { color: var(--muted); }
   .winter-tally-verdict.is-failed { color: var(--muted); font-size: 12px; }
-  /* Temperatures line up on their unit: right-aligned with figures of one width. */
-  .winter-tally-table th.winter-tally-number, .winter-tally-table td.winter-tally-number { padding-inline-end: 14px; text-align: end; }
+  /* Every column but the date is centred under its head; temperatures share one width, so their units still line up. */
+  .winter-tally-table th:nth-child(1) { width: 17%; }
+  .winter-tally-table th:nth-child(2) { width: 12%; }
+  .winter-tally-table th:nth-child(3) { width: 17%; }
+  .winter-tally-table th:nth-child(4) { width: 18%; }
+  .winter-tally-table th:nth-child(5) { width: 22%; }
+  .winter-tally-table th:nth-child(6) { width: 14%; }
+  .winter-tally-temperature { display: inline-block; min-width: 3.4em; text-align: end; }
   #winterTallyStatus { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
   #winterTallyStatus:empty { display: none; }
+  /* 두 지역 온도 (관리자 모드, 2026-12-17): the date of a tally line opens the two areas side by side. */
+  .winter-tally-compare-open {
+    padding: 0; border: 0; background: none; color: var(--workspace-blue); font: inherit; font-weight: 700;
+    text-decoration: underline; text-underline-offset: 3px; cursor: pointer;
+  }
+  .winter-tally-compare-open:focus-visible { outline: 2px solid var(--workspace-blue); outline-offset: 2px; }
+  .winter-compare-dialog { width: min(760px, calc(100% - 20px)); max-height: calc(100% - 20px); padding: 14px; }
+  .winter-compare-dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
+  .winter-compare-head { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+  .winter-compare-nav { display: flex; flex: 1 1 auto; align-items: center; justify-content: center; gap: 6px; min-width: 0; }
+  .winter-compare-nav h2 { font-size: 17px; font-weight: 850; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .winter-compare-head .small-button {
+    flex: 0 0 auto; min-width: 36px; min-height: 36px; padding: 0; border-color: var(--workspace-border); border-radius: 8px;
+    font-size: 20px; line-height: 1;
+  }
+  .winter-compare-nav .is-end { visibility: hidden; }
+  .winter-compare-cards {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 10px;
+    flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain;
+  }
+  .winter-compare-card { min-width: 0; padding: 10px; border: 1px solid var(--workspace-border); border-radius: 8px; }
+  .winter-compare-card.is-chosen { border-color: var(--workspace-blue); box-shadow: inset 0 0 0 1px var(--workspace-blue); }
+  .winter-compare-card-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+  .winter-compare-card-head h3 { margin: 0; font-size: 15px; font-weight: 800; }
+  .winter-compare-chosen {
+    padding: 1px 6px; border-radius: 999px; background: var(--workspace-blue); color: #fff; font-size: 11px; font-weight: 700;
+  }
+  .winter-compare-issued { margin-inline-start: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .winter-compare-card .winter-compare-numbers { margin: 6px 0 8px; color: var(--ink); font-size: 14px; font-variant-numeric: tabular-nums; }
+  .winter-compare-hours { margin-top: 6px; }
+  .winter-compare-label { display: block; margin-bottom: 2px; color: var(--muted); font-size: 12px; font-weight: 700; }
+  .winter-compare-hours ol {
+    display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); margin: 0; padding: 0; list-style: none;
+    font-variant-numeric: tabular-nums; text-align: center;
+  }
+  .winter-compare-hours li { display: flex; flex-direction: column; padding: 3px 0; border-bottom: 1px solid #eef1f5; }
+  .winter-compare-hours li span { margin-bottom: 2px; padding-bottom: 2px; border-bottom: 1px solid #d5dbe3; color: var(--muted); font-size: 11px; }
+  .winter-compare-hours li b { font-size: 14px; font-weight: 700; }
+  .winter-compare-hours li.is-different { background: #fff6cc; }
+  /* The original screen: room kept while it loads (the screens are about 1650×930), drawn at its own ratio. */
+  .winter-compare-shot {
+    display: grid; place-items: center; aspect-ratio: 1650 / 930; margin-top: 10px; overflow: hidden;
+    border-radius: 6px; background: #f6f7f9; color: var(--muted); font-size: 12px;
+  }
+  .winter-compare-shot-toggle { display: block; width: 100%; height: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; }
+  .winter-compare-shot-toggle img { display: block; width: 100%; height: 100%; object-fit: contain; }
+  /* Pressed: the card takes the whole width of a wider dialog; a phone scrolls the screen inside its box. */
+  .winter-compare-dialog:has(.is-large) { width: min(1240px, calc(100% - 20px)); }
+  .winter-compare-card:has(.is-large) { grid-column: 1 / -1; }
+  .winter-compare-shot.is-large { display: block; place-items: start; aspect-ratio: auto; overflow: auto; }
+  .winter-compare-shot.is-large .winter-compare-shot-toggle { height: auto; cursor: zoom-out; }
+  .winter-compare-shot.is-large img { height: auto; }
+}
+
+@media screen and (max-width: 639px) {
+  /* 두 지역 온도: the two areas one above the other. */
+  .winter-compare-cards { grid-template-columns: minmax(0, 1fr); }
+  .winter-compare-nav h2 { font-size: 16px; }
+  .winter-compare-shot.is-large .winter-compare-shot-toggle { width: 1000px; }
 }
 
 @media screen and (max-width: 500px) {

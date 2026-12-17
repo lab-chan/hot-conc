@@ -10100,9 +10100,9 @@ function drawPrintMainTextCanvas(ctx, text, x, y, width, height) {
   const fontPx = printPt(fontPt);
   const lineHeight = fontPx * (maxLines >= 3 ? 1 : 1.12);
   const measureCtx = getPrintTextMeasureContext(fontPt);
-  // 2줄은 넘치는 줄만 옆으로 좁혀(장평) 글자 높이를 지킵니다(사용자 결정 2026-12-15 시안 ‘다’).
-  const condense = explicitLineCount === 2;
-  const lineWidth = condense ? measureWidth / PRINT_TEXT_MIN_CONDENSE : measureWidth;
+  // 줄을 나눠 쓴 2·3줄은 넘치는 줄만 자간(-5%까지) → 장평(80%까지) 순으로 좁혀 글자 높이를 지킵니다(사용자 결정
+  // 2026-12-15 시안 ‘다’, 2026-12-17 자간 시안 가·나·다를 단계로). 크기 고르기·말줄임·그리기가 모두 getPrintLineFit을 씁니다.
+  const fitLines = explicitLineCount >= 2;
 
   ctx.save();
   const clipInsetX = printMm(0.15);
@@ -10114,13 +10114,13 @@ function drawPrintMainTextCanvas(ctx, text, x, y, width, height) {
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
 
-  const lines = getPrintCanvasLines(measureCtx, text, lineWidth, maxLines);
+  const lines = getPrintCanvasLines(measureCtx, text, measureWidth, maxLines, fitLines);
   const startY = y + height / 2 - ((lines.length - 1) * lineHeight) / 2;
 
   lines.forEach((line, index) => {
-    const lineMeasure = condense ? measureCtx.measureText(line).width : 0;
-    const scaleX = lineMeasure > measureWidth ? measureWidth / lineMeasure : 1;
-    fillPrintBodyText(ctx, line, textX, startY + index * lineHeight, fontPx, PRINT_BODY_FONT_FAMILY, scaleX);
+    const fit = fitLines ? getPrintLineFit(measureCtx, line, measureWidth) : null;
+    fillPrintBodyText(ctx, line, textX, startY + index * lineHeight, fontPx, PRINT_BODY_FONT_FAMILY,
+      fit?.scaleX ?? 1, fit?.offsets ?? null);
   });
 
   ctx.restore();
@@ -10131,25 +10131,75 @@ function drawPrintMainTextCanvas(ctx, text, x, y, width, height) {
 // 작은 글자도 이 크기 이상으로 재고 그린 뒤 줄여, 모든 크기를 같은 모양으로 씁니다. 고운바탕(휴대폰)에는 영향이 없습니다.
 const PRINT_TEXT_OUTLINE_MIN_PX = 32;
 const PRINT_TEXT_MIN_CONDENSE = 0.8;
+// 자간 하한: 글자 크기의 -5%(한글 문서의 자간 좁히기와 같은 뜻, 글자 사이마다).
+const PRINT_TEXT_MIN_TRACKING = -0.05;
 
 function getPrintTextRenderFactor(fontPx) {
   return fontPx > 0 && fontPx < PRINT_TEXT_OUTLINE_MIN_PX ? PRINT_TEXT_OUTLINE_MIN_PX / fontPx : 1;
 }
 
-function fillPrintBodyText(ctx, text, x, y, fontPx, fontFamily = PRINT_BODY_FONT_FAMILY, scaleX = 1) {
+// offsets: 자간을 준 줄의 글자별 시작 위치(글자 크기 배수, getPrintLineFit). 사파리의 letterSpacing 지원 차이를 피해
+// 글자를 하나씩 그립니다. 없으면 예전처럼 한 번에 그립니다.
+function fillPrintBodyText(ctx, text, x, y, fontPx, fontFamily = PRINT_BODY_FONT_FAMILY, scaleX = 1, offsets = null) {
   const factor = getPrintTextRenderFactor(fontPx);
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(scaleX / factor, 1 / factor);
   ctx.font = `${fontPx * factor}px ${fontFamily}`;
-  ctx.fillText(text, 0, 0);
+  if (offsets) {
+    splitPrintTextChars(text).forEach((char, index) => ctx.fillText(char, offsets[index] * fontPx * factor, 0));
+  } else {
+    ctx.fillText(text, 0, 0);
+  }
   ctx.restore();
+}
+
+// 글자 단위(서로게이트 쌍·결합 문자를 깨지 않음).
+let printTextSegmenter;
+function splitPrintTextChars(text) {
+  const value = String(text || "");
+  if (printTextSegmenter === undefined) {
+    printTextSegmenter = typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+      ? new Intl.Segmenter("ko", { granularity: "grapheme" }) : null;
+  }
+  return printTextSegmenter ? Array.from(printTextSegmenter.segment(value), (part) => part.segment) : Array.from(value);
+}
+
+// 한 줄이 maxWidth(측정 폭)에 들어가는 방법: 들어가면 그대로, 넘치면 넘치는 만큼만 ① 자간(글자 크기의 -5%까지)
+// ② 장평(80%까지). fits가 false면 80%로도 넘칩니다(그 줄은 더 작은 글자나 말줄임). 폭은 글자별로 잰 합에 자간을 더한
+// 값이고, 그리기는 같은 글자별 위치(offsets, 글자 크기 배수)를 씁니다.
+function getPrintLineFit(measurer, text, maxWidth) {
+  const natural = measurer.measureText(text).width;
+  if (natural <= maxWidth) return { fits: true, tracking: 0, scaleX: 1, offsets: null, width: natural };
+  const fontPx = measurer.fontPx;
+  const chars = splitPrintTextChars(text);
+  const advances = chars.map((char) => measurer.measureText(char).width);
+  const sum = advances.reduce((total, value) => total + value, 0);
+  const gaps = chars.length - 1;
+  const need = sum - maxWidth;
+  if (!(fontPx > 0) || gaps < 1 || need <= 0) {
+    // 글자 사이가 없거나(한 글자) 글자별 합은 들어가는 드문 경우: 장평만 씁니다.
+    const scaleX = maxWidth / natural;
+    return { fits: scaleX >= PRINT_TEXT_MIN_CONDENSE - 1e-9, tracking: 0, scaleX, offsets: null, width: natural };
+  }
+  const tracking = -Math.min(need / gaps / fontPx, -PRINT_TEXT_MIN_TRACKING);
+  const spacing = tracking * fontPx;
+  const width = sum + gaps * spacing;
+  const scaleX = width > maxWidth ? maxWidth / width : 1;
+  const offsets = [];
+  let position = 0;
+  advances.forEach((advance) => {
+    offsets.push(position / fontPx);
+    position += advance + spacing;
+  });
+  return { fits: scaleX >= PRINT_TEXT_MIN_CONDENSE - 1e-9, tracking, scaleX, offsets, width };
 }
 
 function getPrintTextMeasurer(ctx, fontPx, fontFamily = PRINT_BODY_FONT_FAMILY) {
   const factor = getPrintTextRenderFactor(fontPx);
   const font = `${fontPx * factor}px ${fontFamily}`;
   return {
+    fontPx,
     measureText(text) {
       // 측정 캔버스는 여럿이 함께 쓰므로 잴 때마다 글꼴을 다시 맞춥니다.
       ctx.font = font;
@@ -10171,11 +10221,11 @@ function getPrintCanvasFontPt(text, maxWidth = Infinity) {
   const segments = getExplicitPrintCanvasSegments(text);
   if (segments.length >= 3) return 9;
   if (segments.length === 2 && Number.isFinite(maxWidth)) {
-    // 장평 하한(80%)까지 좁혀 들어가면 그 크기를 씁니다. 더 긴 줄일 때만 글자 크기를 줄입니다.
+    // 자간(-5%)·장평(80%)까지 좁혀 들어가면 그 크기를 씁니다. 더 긴 줄일 때만 글자 크기를 줄입니다.
     const candidates = [13, 11.5, 10, 9];
     return candidates.find((fontPt) => {
       const measureCtx = getPrintTextMeasureContext(fontPt);
-      return segments.every((segment) => measureCtx.measureText(segment).width * PRINT_TEXT_MIN_CONDENSE <= maxWidth);
+      return segments.every((segment) => getPrintLineFit(measureCtx, segment, maxWidth).fits);
     }) || 9;
   }
   const lengthScore = getPrintTextLengthScore(text);
@@ -10194,7 +10244,8 @@ function getExplicitPrintCanvasSegments(value) {
   return segments;
 }
 
-function getPrintCanvasLines(ctx, value, maxWidth, maxLines) {
+// fitLines: 줄을 나눠 쓴 줄은 getPrintLineFit으로 좁혀서도 넘칠 때만 말줄임합니다(위치·내용 칸).
+function getPrintCanvasLines(ctx, value, maxWidth, maxLines, fitLines = false) {
   const segments = getExplicitPrintCanvasSegments(value);
   if (!segments.length) return [""];
 
@@ -10204,6 +10255,10 @@ function getPrintCanvasLines(ctx, value, maxWidth, maxLines) {
     const hasHiddenSegments = segments.length > maxLines;
     return segments.slice(0, maxLines).map((segment, index, visibleSegments) => {
       const isLastVisibleLine = index === visibleSegments.length - 1;
+      if (fitLines) {
+        const suffix = !getPrintLineFit(ctx, segment, maxWidth).fits || (hasHiddenSegments && isLastVisibleLine) ? "…" : "";
+        return suffix ? fitPrintLineWithSuffix(ctx, segment, maxWidth, suffix) : segment;
+      }
       const isTooWide = ctx.measureText(segment).width > maxWidth;
       const suffix = isTooWide || (hasHiddenSegments && isLastVisibleLine) ? "…" : "";
       return fitPrintCanvasText(ctx, segment, maxWidth, suffix);
@@ -10254,6 +10309,14 @@ function wrapPrintCanvasSegment(ctx, segment, maxWidth) {
   }
 
   return lines;
+}
+
+function fitPrintLineWithSuffix(measurer, text, maxWidth, suffix) {
+  const chars = splitPrintTextChars(text);
+  while (chars.length && !getPrintLineFit(measurer, `${chars.join("")}${suffix}`, maxWidth).fits) {
+    chars.pop();
+  }
+  return `${chars.join("")}${suffix}`;
 }
 
 function fitPrintCanvasText(ctx, text, maxWidth, suffix = "") {
@@ -16531,7 +16594,8 @@ if (document.documentElement.dataset.season === "hanjung") {
         if (!record) return null;
         try {
           const chart = standaloneForecastMeta(record, area, targetDate, slot, slotTime);
-          return { images: [chart], chartAssessment: standaloneForecastAssessment(record, chart, targetDate) ||
+          // record and slot ride along (also through selectFieldForecast's copies) for the admin two-area view.
+          return { images: [chart], record, slot, chartAssessment: standaloneForecastAssessment(record, chart, targetDate) ||
             weather.fieldForecastAssessment(targetDate, null) };
         } catch {
           invalid = true;
@@ -16541,7 +16605,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       const scheduled = [candidate("pm13", "13:00"), candidate("am07", "07:00")].filter(Boolean);
       const chosen = scheduled.length ? weather.selectFieldForecast(scheduled) : candidate("preview", null);
       if (!chosen) return { area, state: invalid ? "invalid" : "missing", assessment: null };
-      return { area, state: "", assessment: chosen.chartAssessment };
+      return { area, state: "", assessment: chosen.chartAssessment, record: chosen.record, slot: chosen.slot };
     }
 
     function tallyFromForecast(board, forecast, ownArea) {
@@ -16599,10 +16663,62 @@ if (document.documentElement.dataset.season === "hanjung") {
       if (!area) return [];
       const today = weather.dateKey();
       const { year } = workspaceFolder;
-      const dates = [...new Set([...index.keys()].map(key => key.split("|")[0]))]
-        .filter(date => date >= today && !boardDates.has(date) && (!year || date.slice(0, 4) === String(year)));
-      return dates.map(date => ({ date, average: tallyPickFromNumbers(index, area, date)?.assessment?.average }))
-        .filter(day => Number.isFinite(day.average));
+      const shown = date => date >= today && !boardDates.has(date) && (!year || date.slice(0, 4) === String(year));
+      const dates = [...new Set([...index.keys()].map(key => key.split("|")[0]))].filter(shown);
+      const days = dates.map(date => {
+        const picked = tallyPickFromNumbers(index, area, date);
+        return { date, average: picked?.assessment?.average, area: picked?.area };
+      }).filter(day => Number.isFinite(day.average));
+      // A date with neither a board nor its own evidence takes the daily mean of the latest record's outlook (the
+      // collector's 8 three-hour points of the next two days, 2026-12-17), so 내일·모레·글피 show after the morning
+      // collection. The tally line only: never the verdict, the evidence page or the print.
+      for (const outlook of tallyOutlookDays(index, area)) {
+        if (shown(outlook.date) && !days.some(day => day.date === outlook.date)) days.push({ ...outlook, area });
+      }
+      return days;
+    }
+
+    // The outlook of the area's record with the latest issuedAt among those that pass standaloneForecastMeta; empty
+    // when that record has none or its outlook is not exactly the agreed form (silently: older records have none).
+    function tallyOutlookDays(index, area) {
+      const code = forecastArchiveAreaCodes.get(area);
+      const slotTimes = { am07: "07:00", pm13: "13:00", preview: null };
+      let latest = null;
+      for (const [key, slots] of index) {
+        const [targetDate, areaCode] = key.split("|");
+        if (areaCode !== code || !(slots instanceof Map)) continue;
+        for (const [slotKey, record] of slots) {
+          const slot = slotKey.replace(/-three-hour$/, "");
+          if (!record || slotKey !== slot + "-three-hour" || !(slot in slotTimes)) continue;
+          try { standaloneForecastMeta(record, area, targetDate, slot, slotTimes[slot]); } catch { continue; }
+          const issued = Date.parse(record.issuedAt);
+          if (!latest || issued > latest.issued) latest = { record, targetDate, issued };
+        }
+      }
+      return latest ? tallyOutlookAverages(latest.record.outlook, latest.targetDate) : [];
+    }
+
+    // { days: [{ date: 타설일+1 or +2, points: [{ hour: 3…24, temp }] × 8 }] × 1~2 } in date order → daily means.
+    function tallyOutlookAverages(outlook, targetDate) {
+      const days = outlook?.days;
+      if (!outlook || typeof outlook !== "object" || !Array.isArray(days) || days.length < 1 || days.length > 2) return [];
+      const allowed = [weather.addDate(targetDate, 1), weather.addDate(targetDate, 2)];
+      const result = [];
+      for (const day of days) {
+        const date = day?.date;
+        if (typeof date !== "string" || !allowed.includes(date) || (result.length && date <= result[result.length - 1].date)) return [];
+        const points = day.points;
+        if (!Array.isArray(points) || points.length !== TALLY_DAY_HOURS.length) return [];
+        const temps = new Map();
+        for (const point of points) {
+          const { hour, temp } = point || {};
+          if (!TALLY_DAY_HOURS.includes(hour) || temps.has(hour) || typeof temp !== "number" || !Number.isFinite(temp) ||
+              temp < -90 || temp > 65) return [];
+          temps.set(hour, temp);
+        }
+        result.push({ date, average: [...temps.values()].reduce((sum, value) => sum + value, 0) / temps.size });
+      }
+      return result;
     }
 
     // Summaries from the shared list carry no forecastArea: one hanjung_room_forecast_areas call gives every board's
@@ -16669,7 +16785,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       // The usual reads download whole records; two at a time.
       const evidence = await tallyInPool(boards, index ? 6 : 2, board => tallyBoardEvidence(board, index));
       return { rows: boards.map((board, position) => ({ board, ...evidence[position] })),
-        ahead: tallyAheadDays(index, new Set(dates)) };
+        ahead: tallyAheadDays(index, new Set(dates)), index };
     }
 
     function tallyVerdict(row) {
@@ -16741,33 +16857,104 @@ if (document.documentElement.dataset.season === "hanjung") {
       return labels;
     }
 
-    function renderWinterTally(rows, ahead = []) {
+    // ── 두 지역 온도 (관리자 모드, 2026-12-17) ──
+    // The collected forecasts of both areas for one pour date, side by side: for each area the round its evidence page
+    // would use (tallyAssessmentFromNumbers on the numbers the tally already read), its 3-hour temperatures and its
+    // original screen. Three-hour records only: a date in another format or without evidence has no entry.
+    // 선택 is the area of the date's tally line (row.area), or for a date without boards the area tallyAheadDays picked.
+    // View only: nothing is stored.
+    let winterCompareDays = new Map();
+    const TALLY_DAY_HOURS = [3, 6, 9, 12, 15, 18, 21, 24];
+
+    function tallyCompareDays(index, lines) {
+      const days = new Map();
+      if (!index) return days;
+      for (const { date, area } of lines) {
+        if (!date || days.has(date)) continue;
+        const cards = weatherCaptureAreas.map(value => tallyAssessmentFromNumbers(index, value, date)).filter(found => found?.record);
+        if (cards.length) days.set(date, { date, chosen: area || "", cards });
+      }
+      return days;
+    }
+
+    // 타설일 03~24시 and 익일 03~18시, as the record holds them.
+    function tallyComparePoints(record, date) {
+      const days = Array.isArray(record?.temperatureForecast?.days) ? record.temperatureForecast.days : [];
+      const read = (key, hours) => {
+        const points = days.find(day => day?.date === key)?.points;
+        return hours.map(hour => ({ hour,
+          temp: weather.temperature((Array.isArray(points) ? points.find(point => point?.hour === hour) : null)?.temp) }));
+      };
+      return [read(date, TALLY_DAY_HOURS), read(weather.addDate(date, 1), TALLY_DAY_HOURS.slice(0, 6))];
+    }
+
+    function renderTallyCompare(day) {
+      const points = day.cards.map(card => tallyComparePoints(card.record, day.date));
+      // A cell is marked when both areas have it and their temperatures differ.
+      const differs = (row, column) => points.length > 1 && points.every(value => value[row][column].temp !== null) &&
+        new Set(points.map(value => value[row][column].temp)).size > 1;
+      const temperature = value => tallyTemperature(value) || "-";
+      return day.cards.map((card, position) => {
+        const issued = weather.localTime(card.record.issuedAt);
+        const when = issued ? `${Number(issued.slice(5, 7))}/${Number(issued.slice(8, 10))} ${issued.slice(11, 16)} 예보` : "";
+        const status = card.assessment?.status;
+        const [kind, label] = status === "applies" ? ["is-applies", "적용"] : status === "review" ? ["is-review", "제외"] : ["is-none", "-"];
+        const hours = (row, name) => `<div class="winter-compare-hours"><span class="winter-compare-label">${name}</span><ol>` +
+          points[position][row].map(({ hour, temp }, column) => `<li${differs(row, column) ? ' class="is-different"' : ""}>` +
+            `<span>${String(hour).padStart(2, "0")}</span><b>${temp === null ? "-" : temp}</b></li>`).join("") + "</ol></div>";
+        const chosen = card.area === day.chosen;
+        return `<section class="winter-compare-card${chosen ? " is-chosen" : ""}" data-compare-area="${escapeHtml(card.area)}">` +
+          `<div class="winter-compare-card-head"><h3>${escapeHtml(card.area.split(" ").pop())}</h3>` +
+          (chosen ? '<span class="winter-compare-chosen">선택</span>' : "") +
+          `<span class="winter-compare-issued">${escapeHtml(when)}</span></div>` +
+          `<p class="winter-compare-numbers">일평균 ${temperature(card.assessment?.average)} · 최저 ${temperature(card.assessment?.minimum24)} · ` +
+          `<span class="winter-tally-verdict ${kind}">${label}</span></p>` +
+          hours(0, "타설일") + hours(1, "익일") + '<div class="winter-compare-shot"></div></section>';
+      }).join("");
+    }
+
+    // The original screen of the round shown: its full record (about 0.5 MB), checked by forecastPng.
+    async function tallyCompareShot(date, card) {
+      const read = databaseForecastReader(date, card.area, null);
+      if (!read) throw new Error("기상증빙 저장소가 없습니다.");
+      const record = await read(date, null, card.slot + "-three-hour");
+      if (String(record?.imageSha256 || "").toLowerCase() !== String(card.record.imageSha256).toLowerCase()) {
+        throw new Error("기상증빙이 갱신되었습니다.");
+      }
+      return forecastPng(record, 10 * 1024 * 1024);
+    }
+
+    function renderWinterTally(rows, ahead = [], index = null) {
       const counts = tallySummary(rows);
       const days = tallyDays(rows);
+      winterCompareDays = tallyCompareDays(index, [...days.map(day => ({ date: day.date, area: day.row.area })), ...ahead]);
+      // In admin mode a date with collected three-hour forecasts opens the two-area view; otherwise the date is text.
+      const dateCell = date => isAdminMode && winterCompareDays.has(date)
+        ? `<button type="button" class="winter-tally-compare-open" data-compare-date="${escapeHtml(date)}">${escapeHtml(shortDay(date))}</button>`
+        : escapeHtml(shortDay(date));
       // 타설일 5일 :  전체 16, 적용 0, (보온 0, 증기 0) — the user's wording, 2026-12-14 (two spaces before 전체).
       byId("winterTallySummary").innerHTML = `<span><b>타설일</b>${days.filter(day => day.date).length}일 :</span>` +
         `<span class="winter-tally-all"><b>전체</b>${counts.all},</span><span><b>적용</b>${counts.applies},</span>` +
         `<span>(<b>보온</b>${counts.insulation}, <b>증기</b>${counts.steam})</span>`;
       const shortDay = date => date ? `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}` : "";
-      const aheadRow = ({ date, average }) => `<tr class="winter-tally-day is-ahead"><td class="winter-tally-date">${escapeHtml(shortDay(date))}</td>` +
+      const aheadRow = ({ date, average }) => `<tr class="winter-tally-day is-ahead"><td class="winter-tally-date">${dateCell(date)}</td>` +
         `<td class="winter-tally-count"></td><td class="winter-tally-verdict"></td>` +
-        `<td class="winter-tally-number">${tallyTemperature(average)}</td><td class="winter-tally-number"></td>` +
+        `<td class="winter-tally-number"><span class="winter-tally-temperature">${tallyTemperature(average)}</span></td><td class="winter-tally-number"></td>` +
         `<td class="winter-tally-method"></td></tr>`;
       const lines = [...days.map(day => ({ date: day.date, html: () => dayRow(day) })),
         ...ahead.map(day => ({ date: day.date, html: () => aheadRow(day) }))]
         .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
       const dayRow = ({ date, row, methods, parts, count }) => {
         const verdict = tallyVerdict(row);
-        const day = shortDay(date);
         const method = methods.map(value => winterCuringMethods.get(value).replace("양생", "")).join("·");
         // 제외 in light grey; no evidence (or not yet forecast) reads "-"; only a board that could not be read says so,
         // since that is a real failure.
         const label = verdict === "applies" ? "적용" : verdict === "review" ? "제외" : row.state === "unavailable" ? "불러오지 못함" : "-";
         const kind = verdict === "applies" ? "is-applies" : verdict === "review" ? "is-review" : label === "-" ? "is-none" : "is-failed";
-        const temperature = value => tallyTemperature(value) || "-";
+        const temperature = value => Number.isFinite(value) ? `<span class="winter-tally-temperature">${tallyTemperature(value)}</span>` : "-";
         // The structures of the date stay folded; tapping the date row (or Enter on it) shows them.
         const fold = parts.length ? ' tabindex="0" aria-expanded="false"' : "";
-        return `<tr class="winter-tally-day"${fold}><td class="winter-tally-date">${escapeHtml(day)}</td>` +
+        return `<tr class="winter-tally-day"${fold}><td class="winter-tally-date">${dateCell(date)}</td>` +
           `<td class="winter-tally-count">${count}</td>` +
           `<td class="winter-tally-verdict ${kind}">${label}</td>` +
           `<td class="winter-tally-number">${temperature(row.assessment?.average)}</td>` +
@@ -16792,13 +16979,14 @@ if (document.documentElement.dataset.season === "hanjung") {
         byId("winterTallySummary").textContent = "";
         byId("winterTallyRows").textContent = "";
         byId("winterTallyTable").hidden = true;
+        winterCompareDays = new Map();
         status.textContent = "불러오는 중…";
         if (!dialog.open) dialog.showModal();
         byId("winterTallyClose").focus();
         try {
-          const { rows, ahead } = await collectWinterTally();
+          const { rows, ahead, index } = await collectWinterTally();
           if (current !== run || !dialog.open) return;
-          renderWinterTally(rows, ahead);
+          renderWinterTally(rows, ahead, index);
           status.textContent = rows.length || ahead.length ? "" : "이 폴더에 한중 사진대지가 없습니다.";
         } catch {
           if (current === run) status.textContent = "집계를 불러오지 못했습니다. 연결을 확인한 뒤 다시 열어 주세요.";
@@ -16806,6 +16994,8 @@ if (document.documentElement.dataset.season === "hanjung") {
       });
       byId("winterTallyClose").addEventListener("click", () => dialog.close());
       const unfold = event => {
+        // The admin date button opens the two-area view; it never folds or unfolds the row.
+        if (event.target.closest?.(".winter-tally-compare-open")) return;
         const row = event.target.closest?.("tr.winter-tally-day[aria-expanded]");
         const parts = row?.nextElementSibling;
         if (!row || !parts?.classList.contains("winter-tally-parts")) return;
@@ -16818,9 +17008,109 @@ if (document.documentElement.dataset.season === "hanjung") {
       };
       byId("winterTallyRows").addEventListener("click", unfold);
       byId("winterTallyRows").addEventListener("keydown", unfold);
-      dialog.addEventListener("close", () => { run += 1; });
+      dialog.addEventListener("close", () => {
+        run += 1;
+        if (compare?.open) compare.close();
+      });
       dialog.addEventListener("keydown", event => {
         if (event.key === "Tab") trapDialogFocus(dialog, event);
+      });
+
+      // 두 지역 온도: a gallery of the dates in winterCompareDays, opened from a date button (admin mode only).
+      const compare = byId("winterCompareDialog");
+      if (!compare) return;
+      const cards = byId("winterCompareCards");
+      let compareDate = "";
+      let compareToken = 0;
+      let compareUrls = [];
+      let compareReturn = null;
+      const releaseCompare = () => {
+        compareToken += 1;
+        for (const url of compareUrls) URL.revokeObjectURL(url);
+        compareUrls = [];
+      };
+      const compareDates = () => [...winterCompareDays.keys()].sort();
+      const showCompare = date => {
+        const day = winterCompareDays.get(date);
+        if (!day) return;
+        releaseCompare();
+        const token = compareToken;
+        compareDate = date;
+        const dates = compareDates();
+        const at = dates.indexOf(date);
+        byId("winterCompareTitle").textContent = formatPrintDate(date);
+        for (const [id, target] of [["winterComparePrev", dates[at - 1]], ["winterCompareNext", dates[at + 1]]]) {
+          const button = byId(id);
+          button.disabled = !target;
+          button.classList.toggle("is-end", !target);
+        }
+        cards.innerHTML = renderTallyCompare(day);
+        day.cards.forEach((card, position) => {
+          const box = cards.children[position]?.querySelector(".winter-compare-shot");
+          if (!box) return;
+          // Only the date on screen is read; an answer that arrives after a move or a close is dropped.
+          tallyCompareShot(date, card).then(blob => {
+            if (token !== compareToken) return;
+            const url = URL.createObjectURL(blob);
+            compareUrls.push(url);
+            const toggle = document.createElement("button");
+            toggle.type = "button";
+            toggle.className = "winter-compare-shot-toggle";
+            toggle.setAttribute("aria-expanded", "false");
+            const image = document.createElement("img");
+            image.alt = `${card.area.split(" ").pop()} 기상청 원본 화면`;
+            image.src = url;
+            toggle.append(image);
+            box.replaceChildren(toggle);
+          }, () => {
+            if (token === compareToken) box.textContent = "불러오지 못함";
+          });
+        });
+      };
+      const moveCompare = step => {
+        const dates = compareDates();
+        const target = dates[dates.indexOf(compareDate) + step];
+        if (!target) return;
+        showCompare(target);
+        // A move to either end disables the button that was pressed; the focus goes to the other one.
+        const active = document.activeElement;
+        if (active?.disabled || !compare.contains(active)) {
+          const other = byId(step < 0 ? "winterCompareNext" : "winterComparePrev");
+          (other.disabled ? byId("winterCompareClose") : other).focus();
+        }
+      };
+      byId("winterTallyRows").addEventListener("click", event => {
+        const button = event.target.closest?.(".winter-tally-compare-open");
+        if (!button || !isAdminMode || !winterCompareDays.has(button.dataset.compareDate)) return;
+        compareReturn = button;
+        showCompare(button.dataset.compareDate);
+        if (!compare.open) compare.showModal();
+        byId("winterCompareClose").focus();
+      });
+      byId("winterComparePrev").addEventListener("click", () => moveCompare(-1));
+      byId("winterCompareNext").addEventListener("click", () => moveCompare(1));
+      byId("winterCompareClose").addEventListener("click", () => compare.close());
+      cards.addEventListener("click", event => {
+        const toggle = event.target.closest?.(".winter-compare-shot-toggle");
+        if (!toggle) return;
+        const large = toggle.parentElement.classList.toggle("is-large");
+        toggle.setAttribute("aria-expanded", String(large));
+        toggle.parentElement.scrollIntoView({ block: "nearest" });
+        toggle.parentElement.scrollLeft = 0;
+      });
+      compare.addEventListener("close", () => {
+        releaseCompare();
+        cards.textContent = "";
+        compareDate = "";
+        if (compareReturn?.isConnected && dialog.open) compareReturn.focus();
+        compareReturn = null;
+      });
+      compare.addEventListener("keydown", event => {
+        if (event.key === "Tab") trapDialogFocus(compare, event);
+        else if ((event.key === "ArrowLeft" || event.key === "ArrowRight") && !event.altKey && !event.ctrlKey && !event.metaKey) {
+          event.preventDefault();
+          moveCompare(event.key === "ArrowLeft" ? -1 : 1);
+        }
       });
     }
 
