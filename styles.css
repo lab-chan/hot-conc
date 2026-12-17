@@ -2760,29 +2760,34 @@ body:not(.admin-mode) .admin-only {
 
 /* Both dialogs follow their own width, not the screen's: on a folding phone they may take only one half of it. */
 @container winter-tally (max-width: 400px) {
-  /* 온도 집계 on a phone: the date with its weekday needs more of the row, so the cells sit closer and the long head wraps. */
+  /* 온도 집계 on a phone: the cells sit closer, and 타설 후 최저 gets the width its one line needs (사용자 지시 2026-12-17). */
   .winter-tally-table { font-size: 13px; }
   .winter-tally-table :is(th, td) { padding-inline: 2px; }
-  .winter-tally-table th { white-space: normal; word-break: keep-all; vertical-align: bottom; }
-  .winter-tally-table th:nth-child(1) { width: 23%; }
-  .winter-tally-table th:nth-child(2) { width: 11%; }
-  .winter-tally-table th:nth-child(3) { width: 14%; }
+  .winter-tally-table th:nth-child(1) { width: 23.5%; }
+  .winter-tally-table th:nth-child(2) { width: 10%; }
+  .winter-tally-table th:nth-child(3) { width: 13%; }
   .winter-tally-table th:nth-child(4) { width: 17%; }
-  .winter-tally-table th:nth-child(5) { width: 17%; }
-  .winter-tally-table th:nth-child(6) { width: 18%; }
+  .winter-tally-table th:nth-child(5) { width: 23.5%; }
+  .winter-tally-table th:nth-child(6) { width: 13%; }
   .winter-tally-temperature { min-width: 3.1em; }
   .winter-tally-table td.is-failed { word-break: normal; }
 }
-/* The small cover screen of a flip phone. */
-@container winter-tally (max-width: 270px) {
-  .winter-tally-table, .winter-tally-table th, .winter-tally-verdict.is-failed { font-size: 11px; }
+@container winter-tally (max-width: 275px) {
+  .winter-tally-table { font-size: 12px; }
+  .winter-tally-table th { font-size: 10.5px; }
   .winter-tally-table :is(th, td) { padding-inline: 1px; }
-  .winter-tally-table th:nth-child(1) { width: 25%; }
-  .winter-tally-table th:nth-child(2) { width: 12%; }
-  .winter-tally-table th:nth-child(3) { width: 13%; }
-  .winter-tally-table th:nth-child(4) { width: 18%; }
-  .winter-tally-table th:nth-child(5) { width: 18%; }
-  .winter-tally-table th:nth-child(6) { width: 14%; }
+}
+/* The small cover screen of a flip phone. */
+@container winter-tally (max-width: 250px) {
+  .winter-tally-table, .winter-tally-verdict.is-failed { font-size: 11px; }
+  .winter-tally-table th { font-size: 9.5px; }
+}
+@container winter-tally (max-width: 210px) {
+  .winter-tally-table, .winter-tally-verdict.is-failed { font-size: 10px; }
+  .winter-tally-table th { font-size: 8.5px; }
+  .winter-tally-table th:nth-child(2) { width: 9%; }
+  .winter-tally-table th:nth-child(4) { width: 18.5%; }
+  .winter-tally-table th:nth-child(6) { width: 12.5%; }
 }
 @container winter-compare (max-width: 590px) {
   /* 두 지역 온도: the two areas one above the other. */
