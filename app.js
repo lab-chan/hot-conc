@@ -17720,9 +17720,8 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
 
     // The counts on top are by part (one board, one part); the table has one row per pour date.
     function tallySummary(rows) {
-      const counts = { all: rows.length, applies: 0, insulation: 0, steam: 0 };
+      const counts = { all: rows.length, insulation: 0, steam: 0 };
       for (const row of rows) {
-        if (tallyVerdict(row) === "applies") counts.applies += 1;
         const method = row.board.curingMethod;
         if (method === "insulation" || method === "steam") counts[method] += 1;
       }
@@ -17746,7 +17745,7 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
           : day.rows[0];
         const methods = ["insulation", "steam"].filter(method => day.rows.some(row => row.board.curingMethod === method));
         const parts = [...new Set(day.rows.flatMap(row => tallyStructures(row.board.part)))];
-        return { date: day.date, row: shown, methods, parts, count: day.rows.length };
+        return { date: day.date, row: shown, methods, parts, count: day.rows.length, boards: day.rows.map(row => row.board) };
       });
     }
 
@@ -17857,10 +17856,20 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
       const dateCell = date => state.daySlotAdmin && winterCompareDays.has(date)
         ? `<button type="button" class="winter-tally-compare-open" data-compare-date="${escapeHtml(date)}">${escapeHtml(shortDay(date))}</button>`
         : escapeHtml(shortDay(date));
-      // 타설일 5일 :  전체 16, 적용 0, (보온 0, 증기 0) — the user's wording, 2026-12-14 (two spaces before 전체).
-      byId("winterTallySummary").innerHTML = `<span><b>타설일</b>${days.filter(day => day.date).length}일 :</span>` +
-        `<span class="winter-tally-all"><b>전체</b>${counts.all},</span><span><b>적용</b>${counts.applies},</span>` +
-        `<span>(<b>보온</b>${counts.insulation}, <b>증기</b>${counts.steam})</span>`;
+      // Two lines (사용자 결정 2026-12-21, 시안 결과/온도집계-표현-시안-*.png ①+③, 기호 '-'): the forecast verdict by
+      // date, then the curing actually chosen by part. They differ when a 제외 date was cured anyway; that count is
+      // shown faint in brackets and the 양생 cell of such a date is faint too.
+      //   - 타설일 8일 · 적용 1일 (타설부위 26건)
+      //   - 양생 4건 : 보온 4, 증기 0 (제외일 양생 2건)
+      const extra = days.filter(day => tallyVerdict(day.row) === "review").flatMap(day => day.boards)
+        .filter(board => winterCuringMethods.has(board.curingMethod)).length;
+      byId("winterTallySummary").innerHTML =
+        `<div class="winter-tally-line"><span><span class="winter-tally-mark">-</span> <b>타설일</b>${days.filter(day => day.date).length}일</span>` +
+        `<span class="winter-tally-sep">·</span><span><b>적용</b>${days.filter(day => tallyVerdict(day.row) === "applies").length}일</span>` +
+        `<span>(<b>타설부위</b>${counts.all}건)</span></div>` +
+        `<div class="winter-tally-line"><span><span class="winter-tally-mark">-</span> <b>양생</b>${counts.insulation + counts.steam}건 ` +
+        `<span class="winter-tally-sep">:</span></span><span><b>보온</b>${counts.insulation},</span><span><b>증기</b>${counts.steam}</span>` +
+        (extra ? `<span class="winter-tally-note">(제외일 양생 ${extra}건)</span>` : "") + "</div>";
       // 12/17(목) — with the weekday (사용자 지시 2026-12-17).
       const shortDay = date => date ? `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}` +
         `(${"일월화수목금토"[new Date(date + "T00:00:00Z").getUTCDay()]})` : "";
@@ -17888,7 +17897,7 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
           `<td class="winter-tally-verdict ${kind}">${label}</td>` +
           `<td class="winter-tally-number">${temperature(row.assessment?.average)}</td>` +
           `<td class="winter-tally-number">${temperature(row.assessment?.minimum24)}</td>` +
-          `<td class="winter-tally-method ${method ? "is-set" : "is-none"}">${method ? escapeHtml(method).replaceAll("·", "·<wbr>") : "-"}</td></tr>` +
+          `<td class="winter-tally-method ${method ? (verdict === "review" ? "is-set is-extra" : "is-set") : "is-none"}">${method ? escapeHtml(method).replaceAll("·", "·<wbr>") : "-"}</td></tr>` +
           (parts.length ? `<tr class="winter-tally-parts" hidden><td colspan="6">${escapeHtml(parts.join(", "))}</td></tr>` : "");
       };
       byId("winterTallyRows").innerHTML = lines.map(line => line.html()).join("");

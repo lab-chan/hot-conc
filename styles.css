@@ -2657,14 +2657,16 @@ body:not(.admin-mode) .admin-only {
   .winter-tally-head h2 { font-size: 17px; font-weight: 850; }
   #winterTallyScope { margin-inline-start: 4px; color: var(--muted); font-size: 13px; font-weight: 600; }
   #winterTallyClose { min-width: 36px; min-height: 36px; padding: 0; border-color: var(--workspace-border); border-radius: 8px; font-size: 20px; line-height: 1; }
+  /* Two lines, verdict then curing, each led by '-' (사용자 결정 2026-12-21): the colon and the dots as strong as the
+     words, the 제외일 양생 note as faint as 제외. */
   .winter-tally-summary {
-    display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin-bottom: 10px;
-    font-size: 15px; font-variant-numeric: tabular-nums;
+    display: flex; flex-direction: column; gap: 3px; margin-bottom: 10px; font-size: 15px; font-variant-numeric: tabular-nums;
   }
   .winter-tally-summary:empty { display: none; }
+  .winter-tally-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; }
   .winter-tally-summary b { margin-inline-end: 4px; font-weight: 800; }
-  /* Two spaces between "타설일 N일 :" and 전체 (사용자 지시 2026-12-14). */
-  .winter-tally-summary .winter-tally-all { margin-inline-start: 0.5em; }
+  .winter-tally-summary :is(.winter-tally-mark, .winter-tally-sep) { font-weight: 900; }
+  .winter-tally-note { color: #a3aab4; font-size: 13px; }
   /* A date collected ahead of its boards: faint, daily mean only. */
   .winter-tally-table tr.is-ahead td { color: #b8bec7; font-weight: 400; }
   .winter-tally-table tr.winter-tally-day[aria-expanded] { cursor: pointer; }
@@ -2691,6 +2693,8 @@ body:not(.admin-mode) .admin-only {
   .winter-tally-verdict.is-applies { color: #1f4fa3; font-weight: 800; }
   .winter-tally-verdict.is-review { color: #a3aab4; }
   .winter-tally-verdict.is-none, .winter-tally-method.is-none { color: var(--muted); }
+  /* A 제외 date cured anyway: its 보온·증기 as faint as its 제외 (the note on top counts these). */
+  .winter-tally-method.is-extra { color: #a3aab4; }
   .winter-tally-verdict.is-failed { color: var(--muted); font-size: 12px; }
   /* 보온·증기 and 불러오지 못함 take a second line rather than run into the next column. */
   .winter-tally-table td:is(.winter-tally-method, .is-failed) { white-space: normal; word-break: keep-all; }
