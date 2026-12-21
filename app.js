@@ -17718,16 +17718,6 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
       return status === "applies" ? "applies" : status === "review" ? "review" : "";
     }
 
-    // The counts on top are by part (one board, one part); the table has one row per pour date.
-    function tallySummary(rows) {
-      const counts = { all: rows.length, insulation: 0, steam: 0 };
-      for (const row of rows) {
-        const method = row.board.curingMethod;
-        if (method === "insulation" || method === "steam") counts[method] += 1;
-      }
-      return counts;
-    }
-
     // A date is 적용 when any of its boards is. Its numbers are those of the coldest board (lowest 타설 후 최저) among
     // the boards of that verdict: boards of one date can read different areas. Its 양생 lists the methods of all its boards.
     function tallyDays(rows) {
@@ -17849,27 +17839,26 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
     }
 
     function renderWinterTally(rows, ahead = [], index = null) {
-      const counts = tallySummary(rows);
       const days = tallyDays(rows);
       winterCompareDays = tallyCompareDays(index, [...days.map(day => ({ date: day.date, area: day.row.area })), ...ahead]);
       // In admin mode a date with collected three-hour forecasts opens the two-area view; otherwise the date is text.
       const dateCell = date => state.daySlotAdmin && winterCompareDays.has(date)
         ? `<button type="button" class="winter-tally-compare-open" data-compare-date="${escapeHtml(date)}">${escapeHtml(shortDay(date))}</button>`
         : escapeHtml(shortDay(date));
-      // Two lines (사용자 결정 2026-12-21, 시안 결과/온도집계-표현-시안-*.png ①+③, 기호 '-'): the forecast verdict by
-      // date, then the curing actually chosen by part. They differ when a 제외 date was cured anyway; that count is
-      // shown faint in brackets and the 양생 cell of such a date is faint too.
-      //   - 타설일 8일 · 적용 1일 (타설부위 26건)
-      //   - 양생 4건 : 보온 4, 증기 0 (제외일 양생 2건)
-      const extra = days.filter(day => tallyVerdict(day.row) === "review").flatMap(day => day.boards)
-        .filter(board => winterCuringMethods.has(board.curingMethod)).length;
+      // Two lines (사용자 결정 2026-12-21): every count but 타설 and 타설부위 is of the dates judged 적용 only. A board
+      // cured on a 제외 date is in no count (its 양생 cell below is faint); 제외 itself is the rest and is not written.
+      //   - 타설 8일 : 적용 1일 (타설부위 26건 中 적용 4건)
+      //   - 양생 4건 : 보온 4, 증기 0
+      const applied = days.filter(day => tallyVerdict(day.row) === "applies");
+      const appliedBoards = applied.flatMap(day => day.boards);
+      const cured = method => appliedBoards.filter(board => board.curingMethod === method).length;
       byId("winterTallySummary").innerHTML =
-        `<div class="winter-tally-line"><span><span class="winter-tally-mark">-</span> <b>타설일</b>${days.filter(day => day.date).length}일</span>` +
-        `<span class="winter-tally-sep">·</span><span><b>적용</b>${days.filter(day => tallyVerdict(day.row) === "applies").length}일</span>` +
-        `<span>(<b>타설부위</b>${counts.all}건)</span></div>` +
-        `<div class="winter-tally-line"><span><span class="winter-tally-mark">-</span> <b>양생</b>${counts.insulation + counts.steam}건 ` +
-        `<span class="winter-tally-sep">:</span></span><span><b>보온</b>${counts.insulation},</span><span><b>증기</b>${counts.steam}</span>` +
-        (extra ? `<span class="winter-tally-note">(제외일 양생 ${extra}건)</span>` : "") + "</div>";
+        `<div class="winter-tally-line"><span><span class="winter-tally-mark">-</span> <b>타설</b>${days.filter(day => day.date).length}일 ` +
+        `<span class="winter-tally-sep">:</span></span><span><b>적용</b>${applied.length}일</span>` +
+        `<span>(<b>타설부위</b>${rows.length}건 中 <b>적용</b>${appliedBoards.length}건)</span></div>` +
+        `<div class="winter-tally-line"><span><span class="winter-tally-mark">-</span> <b>양생</b>${cured("insulation") + cured("steam")}건 ` +
+        `<span class="winter-tally-sep">:</span></span><span><b>보온</b>${cured("insulation")},</span><span><b>증기</b>${cured("steam")}</span></div>`;
+      fitWinterTallySummary();
       // 12/17(목) — with the weekday (사용자 지시 2026-12-17).
       const shortDay = date => date ? `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}` +
         `(${"일월화수목금토"[new Date(date + "T00:00:00Z").getUTCDay()]})` : "";
@@ -17904,6 +17893,23 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
       byId("winterTallyTable").hidden = !rows.length && !ahead.length;
     }
 
+    // Each summary line stays on one line (사용자 지시 2026-12-21 '줄 넘어가는지 확인'): when one is wider than the
+    // dialog, both lines shrink together, 0.5px at a time down to 11px; only past that may a line wrap.
+    function fitWinterTallySummary() {
+      const box = byId("winterTallySummary");
+      if (!box?.firstElementChild || !box.isConnected) return;
+      box.style.fontSize = "";
+      box.classList.remove("is-wrapping");
+      const lines = [...box.children];
+      const over = () => lines.some(line => line.scrollWidth > line.clientWidth + 0.5);
+      let size = parseFloat(getComputedStyle(box).fontSize) || 15;
+      while (over() && size > 11) {
+        size = Math.max(11, size - 0.5);
+        box.style.fontSize = size + "px";
+      }
+      if (over()) box.classList.add("is-wrapping");
+    }
+
     function bindWinterTally() {
       const dialog = byId("winterTallyDialog");
       const open = byId("tallyButton");
@@ -17931,6 +17937,16 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
         }
       });
       byId("winterTallyClose").addEventListener("click", () => dialog.close());
+      // Folding or turning the phone changes the dialog width: fit the summary again.
+      if (typeof ResizeObserver === "function") {
+        let fitWidth = 0;
+        new ResizeObserver(entries => {
+          const width = Math.round(entries[0].contentRect.width);
+          if (width === fitWidth) return;
+          fitWidth = width;
+          fitWinterTallySummary();
+        }).observe(byId("winterTallySummary"));
+      }
       const unfold = event => {
         // The admin date button opens the two-area view; it never folds or unfolds the row.
         if (event.target.closest?.(".winter-tally-compare-open")) return;
