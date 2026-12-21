@@ -1896,6 +1896,9 @@ body.viewer-open {
   box-shadow: none;
 }
 
+/* The field's rounded border shows focus; the input's own square outline doubled it. */
+.standard-doc-search-field input:focus-visible { outline: none; }
+
 .standard-doc-search-count {
   min-width: 34px;
   color: var(--muted);
@@ -3454,7 +3457,6 @@ body:not(.admin-mode) .admin-only {
   .day-workspace .facility-slot .facility-preview { aspect-ratio: 23673 / 17131; min-height: 0; max-height: none; border-top: 1px solid var(--line); }
   .day-workspace .facility-slot .photo-preview-button img { width: 100%; height: 100%; aspect-ratio: auto; object-fit: fill; }
   .facility-slot[data-photo-drop] .facility-preview { outline: 2px dashed currentColor; outline-offset: -3px; }
-  .facility-slot .upload-row { grid-template-columns: repeat(auto-fit, minmax(52px, 1fr)); }
   .facility-slot .file-control { padding: 0 3px; }
   .facility-slot .day-card-body { padding: 5px; }
   #printPourDateButton { flex: 0 0 auto; width: 33px; min-height: 32px; margin-inline-end: 10px; padding: 0; border-color: var(--workspace-border); }

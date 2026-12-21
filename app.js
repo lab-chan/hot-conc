@@ -15390,9 +15390,9 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
         !(!file.type && /\.(jpe?g|png|webp|gif|avif|bmp)$/i.test(file.name || ""))) {
         return "사진은 JPG, PNG, WebP 또는 휴대폰 이미지 형식으로 첨부하세요.";
       }
-      if (file.size > 30 * 1024 * 1024 || (original && file.size > 15 * 1024 * 1024)) {
-        return original ? "캡처는 15MB 이하 원본으로 첨부하세요." : "30MB 이하 사진으로 첨부하세요.";
-      }
+      // 양생·근경·전경 사진은 1280×853 JPEG로 다시 그려 저장하므로 파일 크기로 막지 않습니다(서중과 같음).
+      // 원본을 그대로 보관하는 기상청 캡처만 크기를 제한합니다.
+      if (original && file.size > 15 * 1024 * 1024) return "캡처는 15MB 이하 원본으로 첨부하세요.";
       return "";
     }
 
@@ -15461,17 +15461,26 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
     async function imageFile(file, original) {
       const issue = winterPhotoFileIssue(file, original);
       if (issue) throw new Error(issue);
-      const image = original ? await loadPhotoImage(file) : await loadAttachedPhotoImage(file, 0.7);
-      if (original) return file;
-      const ratio = Math.min(1, 1280 / image.naturalWidth, 853 / image.naturalHeight);
-      const canvas = element("canvas");
-      canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio));
-      canvas.height = Math.max(1, Math.round(image.naturalHeight * ratio));
-      const context = getExportCanvasContext(canvas, { alpha: false });
-      context.fillStyle = "#fff";
-      context.fillRect(0, 0, canvas.width, canvas.height);
-      await drawResizedPhoto(context, image, file, ratio);
-      return encodePhotoJpeg(canvas, 0.7);
+      if (original) {
+        await loadPhotoImage(file);
+        return file;
+      }
+      try {
+        const image = await loadAttachedPhotoImage(file, 0.7);
+        const ratio = Math.min(1, 1280 / image.naturalWidth, 853 / image.naturalHeight);
+        const canvas = element("canvas");
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * ratio));
+        const context = getExportCanvasContext(canvas, { alpha: false });
+        context.fillStyle = "#fff";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        await drawResizedPhoto(context, image, file, ratio);
+        return await encodePhotoJpeg(canvas, 0.7);
+      } catch (error) {
+        // 크기 제한을 뺀 뒤, 아주 큰 사진을 이 기기가 줄이지 못하면 형식 문제가 아니라 크기 문제로 알립니다.
+        if (file.size > 30 * 1024 * 1024) throw new Error("사진이 너무 커서 이 기기에서 줄이지 못했습니다. 더 작은 사진으로 넣어 주세요.");
+        throw error;
+      }
     }
 
     function availableForWinterPhotoBatch(photo) {
