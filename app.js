@@ -92,6 +92,7 @@ const winterCuringMethods = new Map([["insulation", "보온양생"], ["steam", "
 const PHOTO_BOARD_LIST_EMPTY_TEXT = "등록된 사진대지가 없습니다.";
 const PHOTO_PREVIEW_EMPTY_TEXT = "사진대지를 선택하면 미리보기를 볼 수 있습니다.";
 const RAIN_HOLD_TEXT = "우천으로 인한 양생 대기";
+const RAIN_HOLD_CONTENT_TEXT = "우천 대기";
 const RAIN_HOLD_THUMBNAIL_TEXT = "우천\n양생 대기";
 const WEATHER_HOLD_ICONS = {
   rain: "☔",
@@ -7281,14 +7282,31 @@ function hasWinterPhotoSlotRecord(photo) {
     key !== "id" && value !== undefined && value !== null && value !== false && value !== "");
 }
 
-function getBoardYear(board) {
+// 한중은 겨울을 넘기므로 1~6월 타설은 전년도 폴더에 묶습니다(사용자 2026-12-23 ‘27년 넘어가도 2026 한중 폴더에 묶어’).
+// 서중(7~9월)은 타설 연도 그대로입니다.
+function workspaceYearOf(date, season) {
+  if (typeof date !== "string" || !isValidDateKey(date)) return "";
+  const year = date.slice(0, 4);
+  return season === "hanjung" && date.slice(5, 7) <= "06" ? String(Number(year) - 1) : year;
+}
+
+function workspacePageSeason() {
+  return document.documentElement.dataset.season === "hanjung" ? "hanjung" : "seojung";
+}
+
+function workspaceOtherSeason() {
+  return workspacePageSeason() === "hanjung" ? "seojung" : "hanjung";
+}
+
+function getBoardYear(board, season) {
   const date = board?.pourDate;
   if (typeof date !== "string") return "";
-  if (!workspaceDateYears.has(date)) {
+  const key = season === "hanjung" ? "h" + date : date;
+  if (!workspaceDateYears.has(key)) {
     if (workspaceDateYears.size >= 1024) workspaceDateYears.clear();
-    workspaceDateYears.set(date, isValidDateKey(date) ? date.slice(0, 4) : "");
+    workspaceDateYears.set(key, workspaceYearOf(date, season));
   }
-  return workspaceDateYears.get(date);
+  return workspaceDateYears.get(key);
 }
 
 const workspaceDateYears = new Map();
@@ -7455,9 +7473,9 @@ function rememberWorkspaceListView(destination, keepListView = true, anchorRow =
     let summerRows;
     let summerYears;
     if (canCarrySummer) {
-      summerYears = [...new Set(boardList.map(getBoardYear).filter(Boolean))];
+      summerYears = [...new Set(boardList.map(board => getBoardYear(board, "seojung")).filter(Boolean))];
       if (workspaceFolder.season !== "hanjung") {
-        const matching = workspaceFolder.year ? boardList.filter(board => getBoardYear(board) === workspaceFolder.year) : boardList;
+        const matching = workspaceFolder.year ? boardList.filter(board => getBoardYear(board, "seojung") === workspaceFolder.year) : boardList;
         if (matching.length <= 400) summerRows = matching.map(summarizeSummerBoard);
       }
     }
@@ -7835,10 +7853,12 @@ function bindWorkspaceLibrary(season, render, createBoard, guardNavigation, init
 function renderWorkspaceFolders(inventory, knownYears) {
   const nav = document.getElementById("boardYearFilters");
   const year = workspaceFolder.year;
-  const currentYear = getSeoulTodayDateKey().slice(0, 4);
+  const pageSeason = workspacePageSeason();
+  const currentYear = workspaceYearOf(getSeoulTodayDateKey(), pageSeason);
   renderSummerSeasonPeriod(year || currentYear);
   const years = knownYears || [...new Set([
-    year, currentYear, ...inventory.map(getBoardYear), ...otherSeasonBoards.map(getBoardYear), ...carriedSummerYears,
+    year, currentYear, ...inventory.map(board => getBoardYear(board, pageSeason)),
+    ...otherSeasonBoards.map(board => getBoardYear(board, workspaceOtherSeason())), ...carriedSummerYears,
   ].filter(Boolean))].sort().reverse();
   const signature = [year, currentYear, workspaceFolder.season, ...years].join("|");
   if (signature === renderedWorkspaceFolders) return;
@@ -8044,7 +8064,7 @@ function narrowWorkspaceFolderRows(season, folders) {
   for (const element of list.children) {
     const key = element.dataset.listKey;
     if (!key || !element.classList.contains("board-list-item")) return false;
-    const matches = getBoardYear(element.dataset) === year && (!leaf || key.startsWith(leaf + ":"));
+    const matches = getBoardYear(element.dataset, key.startsWith("hanjung:") ? "hanjung" : "seojung") === year && (!leaf || key.startsWith(leaf + ":"));
     (matches ? visible : removed).push(element);
   }
   if (!visible.length) return false;
@@ -8067,7 +8087,7 @@ function narrowWorkspaceFolderRows(season, folders) {
 }
 
 function matchesOtherSeasonBoardSearch(board, query) {
-  return (!workspaceFolder.year || getBoardYear(board) === workspaceFolder.year) &&
+  return (!workspaceFolder.year || getBoardYear(board, workspaceOtherSeason()) === workspaceFolder.year) &&
     (!query.text || matchesBoardSearch(query, board.pourDate, board.searchText || normalizeSearchText(board.title), normalizeSearchText(board.method)));
 }
 
@@ -8302,7 +8322,7 @@ function normalizeBoardPeriodRange(from = "", to = "", { fromInvalid = false, to
 }
 
 function getVisibleBoardList(boards = boardList, weatherMismatches) {
-  const source = workspaceFolder.year ? boards.filter(board => getBoardYear(board) === workspaceFolder.year) : boards;
+  const source = workspaceFolder.year ? boards.filter(board => getBoardYear(board, "seojung") === workspaceFolder.year) : boards;
   const searched = getBoardSearchFilteredList(source);
   if (!isAdminMode || !weatherMismatchFilterActive) return searched;
   return searched.filter(board => (weatherMismatches ? weatherMismatches.get(board) : getRainAuditStats([board]).mismatch) > 0);
@@ -10160,7 +10180,10 @@ function drawPrintBlockCanvas(ctx, day, x, y, photos, allowPhotos, photoType = a
     PRINT_BODY_FONT_FAMILY
   );
   drawCenteredPrintText(ctx, "내  용", x, contentY, labelW, contentH, 13, PRINT_BODY_FONT_FAMILY);
-  const content = printContext?.dayContent?.[day] ?? getPhotoTypeConfig(photoType).contentText;
+  // 서중 우천 대기 일차의 내용은 ‘우천 대기’(사용자 2026-12-23 ‘습윤양생은 우천 대기로 바꿔’). 양생 사진을 넣으면 대기가 풀립니다.
+  const holdEntry = printContext ? printContext.entries?.[day] : getEntry(day);
+  const content = printContext?.dayContent?.[day]
+    ?? (normalizePhotoType(photoType) === PHOTO_TYPES.CURING && isRainHoldEntry(holdEntry) ? RAIN_HOLD_CONTENT_TEXT : getPhotoTypeConfig(photoType).contentText);
   drawPrintMainTextCanvas(ctx, content, x + labelW, contentY, mainW + dayW, contentH);
 }
 
@@ -12243,58 +12266,6 @@ if (document.documentElement.dataset.season === "hanjung") {
       })[status] || "기상자료 부족 · 판정 보류";
     }
 
-    function evidenceSeries(forecast) {
-      return asSeries((forecast?.days || []).flatMap(day => {
-        const midnight = parseLocal(day.date + "T00:00");
-        return midnight === null ? [] : day.points.map(({ hour, temp }) => ({
-          time: new Date(midnight + hour * HOUR).toISOString(), temp,
-        }));
-      }));
-    }
-
-    function evidenceAssessment(pourDate, forecast, windowForecast = forecast) {
-      const midnight = parseLocal(pourDate + "T00:00");
-      // All 24-hour windows for same-day completions fall inside these two forecast days.
-      const end = midnight === null ? null : midnight + 48 * HOUR;
-      const daySeries = evidenceSeries(forecast);
-      const series = windowForecast === forecast ? daySeries : evidenceSeries(windowForecast);
-      const midnightTemperature = temperature(windowForecast?.targetMidnightC);
-      if (midnight !== null && midnightTemperature !== null) series.set(midnight, midnightTemperature);
-      const samples = readHours(daySeries, meanHours(pourDate));
-      const average = samples.complete ? samples.values.reduce((sum, value) => sum + value, 0) / samples.values.length : null;
-      const firstDay = readHours(series, windowHours(midnight));
-      const bothDays = readHours(series, windowHours(midnight, 48));
-      const hourly = windowForecast?.intervalHours === 1;
-      const minimum24 = hourly && firstDay.complete ? Math.min(...firstDay.values) : null;
-      const minimum48 = hourly && bothDays.complete ? Math.min(...bothDays.values) : null;
-      const coldAverage = average !== null && average <= 4;
-      const coldWindow = bothDays.values.some(temp => temp <= 0) ||
-        (midnight !== null && [...daySeries].some(([at, temp]) => at >= midnight && at <= end && temp <= 0));
-      const later = windowForecast?.afterWindowDailyMinimum ?? forecast?.afterWindowDailyMinimum;
-      const laterTemperature = end !== null && later?.date === dateKey(end) ? temperature(later.temp) : null;
-      const coldAfterWindow = laterTemperature !== null && laterTemperature <= 0;
-      const sufficient = average !== null && minimum48 !== null && laterTemperature !== null;
-      const status = coldAverage || coldWindow || coldAfterWindow ? "applies" : sufficient ? "review" : "insufficient";
-      const result = status === "applies" ? "적용" : status === "review" ? "제외" : "";
-      const scope = "타설일 00시 기준";
-      const coverage = minimum48 !== null ? "24시간·48시간 정시 예보 최저" :
-        minimum24 !== null ? "48시간 정시 예보 일부 누락" : "24시간·48시간 정시 예보 일부 누락";
-      const freezeNotice = coldAfterWindow
-        ? `${later.date.slice(5).replace("-", ".")} 최저 ${laterTemperature}℃ · 초기동해 확인` : "";
-      return {
-        status, result, freezeNotice,
-        forecastIssuedAt: (bothDays.values.length && windowForecast?.issuedAt) || forecast?.issuedAt || "",
-        windowSourceUrl: windowForecast?.sourceUrl || "",
-        windowRawSha256: windowForecast?.rawSha256 || "",
-        average, minimum24, minimum48,
-        startAt: midnight === null ? null : new Date(midnight).toISOString(),
-        endAt: end === null ? null : new Date(end).toISOString(),
-        basis: forecast?.label || "",
-        minimumBasis: [scope, coverage, bothDays.values.length && windowForecast?.label].filter(Boolean).join(" · "),
-        note: "24시간 이후 초기동해 위험과 현장 조건 별도 확인",
-      };
-    }
-
     function fieldForecastAssessment(pourDate, forecast) {
       const nextDay = addDate(pourDate, 1);
       const dayHours = [3, 6, 9, 12, 15, 18, 21, 24];
@@ -12385,7 +12356,7 @@ if (document.documentElement.dataset.season === "hanjung") {
 
     root.HanjungWeather = {
       STANDARD, FORECAST_URL, OBSERVATION_URL, HOUR, dateKey, parseLocal, addDate, localTime, labelTime,
-      temperature, evaluate, assessmentText, evidenceAssessment, fieldForecastAssessment, selectFieldForecast, gridKey, forecastMatches, observationMatches,
+      temperature, evaluate, assessmentText, fieldForecastAssessment, selectFieldForecast, gridKey, forecastMatches, observationMatches,
     };
   })(globalThis);
 
@@ -15366,7 +15337,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       const inventory = winterListInventory();
       const { year, season } = workspaceFolder;
       renderWorkspaceFolders(inventory);
-      const boards = (season === "seojung" ? [] : inventory).filter(board => !year || getBoardYear(board) === year)
+      const boards = (season === "seojung" ? [] : inventory).filter(board => !year || getBoardYear(board, "hanjung") === year)
         .filter(board => matchesWinterBoardSearch(board, query));
       const sharingLoading = Boolean(cloud && !sharedWinterCatalogReady && !cloudCatalogError);
       const busy = String(winterCatalogLoading || sharingLoading);
@@ -18813,16 +18784,17 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       return own;
     }
 
-    // Pour dates from today on whose evidence is already collected but that have no board yet, shown faint with the
-    // daily mean (사용자 지시 2026-12-14) and the 타설 후 최저 (2026-12-17). A date leaves once it has passed or once a board is made for it.
-    // With no board there is no area: the default 장군면, then the same auto-pick as a board's print.
-    function tallyAheadDays(index, boardDates) {
+    // Pour dates from today on whose evidence is already collected, shown faint with the daily mean (사용자 지시 2026-12-14)
+    // and the 타설 후 최저 (2026-12-17). A date with no board gets its own faint line; a date whose boards have no numbers
+    // yet (made ahead of the collection) shows these numbers faint in its own line (사용자 2026-12-23 ‘예보 숫자 보임’).
+    // A date leaves once it has passed. The area: the default 장군면, then the same auto-pick as a board's print.
+    function tallyAheadDays(index) {
       if (!index || !automaticForecastEvidence || workspaceFolder.season === "seojung") return [];
       const area = weatherCaptureAreas.find(value => value.split(" ").pop() === "장군면") || weatherCaptureAreas[0];
       if (!area) return [];
       const today = weather.dateKey();
       const { year } = workspaceFolder;
-      const shown = date => date >= today && !boardDates.has(date) && (!year || date.slice(0, 4) === String(year));
+      const shown = date => date >= today && (!year || workspaceYearOf(date, "hanjung") === String(year));
       const dates = [...new Set([...index.keys()].map(key => key.split("|")[0]))].filter(shown);
       const days = dates.map(date => {
         const picked = tallyPickFromNumbers(index, area, date);
@@ -18933,7 +18905,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     function tallyBoards() {
       const { year, season } = workspaceFolder;
       if (season === "seojung") return [];
-      return winterListInventory().filter(board => !year || getBoardYear(board) === year)
+      return winterListInventory().filter(board => !year || getBoardYear(board, "hanjung") === year)
         .sort((a, b) => String(a.pourDate || "").localeCompare(String(b.pourDate || "")) ||
           String(a.part || "").localeCompare(String(b.part || ""), "ko"));
     }
@@ -18952,7 +18924,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       // The usual reads download whole records; two at a time.
       const evidence = await tallyInPool(boards, index ? 6 : 2, board => tallyBoardEvidence(board, index));
       return { rows: boards.map((board, position) => ({ board, ...evidence[position] })),
-        ahead: tallyAheadDays(index, new Set(dates)), index };
+        ahead: tallyAheadDays(index), index };
     }
 
     function tallyVerdict(row) {
@@ -19080,9 +19052,12 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       return forecastPng(record, 10 * 1024 * 1024);
     }
 
-    function renderWinterTally(rows, ahead = [], index = null) {
+    function renderWinterTally(rows, aheadAll = [], index = null) {
       const days = tallyDays(rows);
-      winterCompareDays = tallyCompareDays(index, [...days.map(day => ({ date: day.date, area: day.row.area })), ...ahead]);
+      const boardDates = new Set(days.map(day => day.date));
+      const aheadByDate = new Map(aheadAll.map(day => [day.date, day]));
+      const ahead = aheadAll.filter(day => !boardDates.has(day.date));
+      winterCompareDays = tallyCompareDays(index, [...days.map(day => ({ date: day.date, area: day.row.area || aheadByDate.get(day.date)?.area })), ...ahead]);
       // In admin mode a date with collected three-hour forecasts opens the two-area view; otherwise the date is text.
       const dateCell = date => state.daySlotAdmin && winterCompareDays.has(date)
         ? `<button type="button" class="winter-tally-compare-open" data-compare-date="${escapeHtml(date)}">${escapeHtml(shortDay(date))}</button>`
@@ -19121,13 +19096,18 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         const label = verdict === "applies" ? "적용" : verdict === "review" ? "제외" : row.state === "unavailable" ? "불러오지 못함" : "-";
         const kind = verdict === "applies" ? "is-applies" : verdict === "review" ? "is-review" : label === "-" ? "is-none" : "is-failed";
         const temperature = value => Number.isFinite(value) ? `<span class="winter-tally-temperature">${tallyTemperature(value)}</span>` : "-";
+        // Boards made ahead of their evidence: the collected forecast numbers, faint, never a verdict.
+        const early = !verdict && row.state !== "unavailable" && !Number.isFinite(row.assessment?.average) &&
+          !Number.isFinite(row.assessment?.minimum24) ? aheadByDate.get(date) : null;
+        const earlyNumber = value => Number.isFinite(value)
+          ? `<span class="winter-tally-temperature winter-tally-early">${tallyTemperature(value)}</span>` : "-";
         // The structures of the date stay folded; tapping the date row (or Enter on it) shows them.
         const fold = parts.length ? ' tabindex="0" aria-expanded="false"' : "";
         return `<tr class="winter-tally-day"${fold}><td class="winter-tally-date">${dateCell(date)}</td>` +
           `<td class="winter-tally-count">${count}</td>` +
           `<td class="winter-tally-verdict ${kind}">${label}</td>` +
-          `<td class="winter-tally-number">${temperature(row.assessment?.average)}</td>` +
-          `<td class="winter-tally-number">${temperature(row.assessment?.minimum24)}</td>` +
+          `<td class="winter-tally-number">${early ? earlyNumber(early.average) : temperature(row.assessment?.average)}</td>` +
+          `<td class="winter-tally-number">${early ? earlyNumber(early.minimum) : temperature(row.assessment?.minimum24)}</td>` +
           `<td class="winter-tally-method ${method ? (verdict === "review" ? "is-set is-extra" : "is-set") : "is-none"}">${method ? escapeHtml(method).replaceAll("·", "·<wbr>") : "-"}</td></tr>` +
           (parts.length ? `<tr class="winter-tally-parts" hidden><td colspan="6">${escapeHtml(parts.join(", "))}</td></tr>` : "");
       };

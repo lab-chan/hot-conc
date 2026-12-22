@@ -2669,6 +2669,7 @@ body:not(.admin-mode) .admin-only {
   .winter-tally-summary :is(.winter-tally-mark, .winter-tally-sep) { font-weight: 900; }
   /* A date collected ahead of its boards: faint, daily mean only. */
   .winter-tally-table tr.is-ahead td { color: #b8bec7; font-weight: 400; }
+  .winter-tally-table .winter-tally-early { color: #b8bec7; font-weight: 400; }
   .winter-tally-table tr.winter-tally-day[aria-expanded] { cursor: pointer; }
   .winter-tally-table tr.winter-tally-day[aria-expanded="true"] td { border-bottom: 0; padding-bottom: 2px; }
   .winter-tally-table tr.winter-tally-day:focus-visible { outline: 2px solid var(--accent, #1f4fa3); outline-offset: -2px; }
