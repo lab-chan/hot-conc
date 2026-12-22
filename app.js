@@ -12548,7 +12548,8 @@ function ledgerFromRow(row, { partial = false, rise = null } = {}) {
   const airs = numbers("air");
   const concretes = numbers("concrete");
   const risen = air && time && Number.isFinite(rise) ? Number(air) + rise : null;
-  const airTop = airs.length > 1 ? Math.max(...airs, risen ?? -Infinity) : risen;
+  // 예보를 읽지 못했으면(rise가 NaN) 측정이 여럿이어도 대기 최고를 비웁니다(빈 칸만 채우므로 나중에 예보로 채워지게).
+  const airTop = Number.isNaN(rise) ? null : airs.length > 1 ? Math.max(...airs, risen ?? -Infinity) : risen;
   const specs = [...new Set(measures.map(item => String(item?.spec || "").trim()).filter(Boolean))];
   const values = {
     spec: specs.join(", "), volume: partial ? "" : ledgerQuantity(row?.volume),
@@ -12649,9 +12650,15 @@ function ledgerTidyPart(text) {
   return getExplicitPrintCanvasSegments(text).map(line => {
     let depth = 0, out = "";
     const chars = [...line.replace(/\s+/g, " ").trim()];
+    // 짝이 맞는 괄호만 괄호로 봅니다(‘(세종 A1,A2’처럼 닫지 않은 괄호 뒤도 정리되게).
+    const paired = new Set(), open = [];
     chars.forEach((char, index) => {
-      if (char === "(") depth++;
-      if (char === ")") depth = Math.max(0, depth - 1);
+      if (char === "(") open.push(index);
+      else if (char === ")" && open.length) { paired.add(open.pop()); paired.add(index); }
+    });
+    chars.forEach((char, index) => {
+      if (char === "(" && paired.has(index)) depth++;
+      if (char === ")" && paired.has(index)) depth = Math.max(0, depth - 1);
       if (char === " " && !depth && out.endsWith(" ")) return;
       if (char === " " && !depth && chars[index - 1] === "," ) { out += " "; return; }
       out += char;
@@ -12670,7 +12677,7 @@ const LEDGER_PART_TEXT_WIDTH = 24107 - 10772 - 282;
 const LEDGER_PART_MAX_LINES = 5;
 const LEDGER_PART_SIZES = [1100, 1000, 900];
 function ledgerWordsOf(text) {
-  return String(text).match(/(?:[^\s(]*\([^)]*\)?)+[^\s(]*|\S+/g) || [];
+  return String(text).match(/(?:[^\s(]*\([^)]*\))+[^\s(]*|\S+/g) || [];
 }
 function ledgerWrapPart(lines, measure, width = LEDGER_PART_TEXT_WIDTH) {
   if (typeof measure !== "function") return { lines: lines.slice(0, LEDGER_PART_MAX_LINES), size: 1100 };
@@ -12678,6 +12685,9 @@ function ledgerWrapPart(lines, measure, width = LEDGER_PART_TEXT_WIDTH) {
     const room = width * 1100 / size;
     const fits = text => measure(text) <= room;
     const out = [];
+    // 낱말 가운데서 자른 다음 줄의 번호(5줄 넘어 다시 이을 때 띄어쓰기 없이 붙이려고).
+    const glued = new Set();
+    let glueNext = false;
     for (const line of lines) {
       if (fits(line)) { out.push(line); continue; }
       let current = "";
@@ -12695,11 +12705,18 @@ function ledgerWrapPart(lines, measure, width = LEDGER_PART_TEXT_WIDTH) {
           for (let index = end; index > Math.ceil(end * 0.5); index--) {
             if (hangul(chars[index - 1]) !== hangul(chars[index])) { end = index; break; }
           }
-          if (end < chars.length) { place(chars.slice(0, end).join("")); place(chars.slice(end).join("")); return; }
+          if (end < chars.length) {
+            const head = chars.slice(0, end).join(""), tail = chars.slice(end).join("");
+            if (head.trim()) place(head.trim());
+            glueNext = !/\s$/.test(head) && !/^\s/.test(tail);
+            if (tail.trim()) place(tail.trim());
+            glueNext = false;
+            return;
+          }
         }
         const next = current ? current + " " + piece : piece;
         if (!current || fits(next)) current = next;
-        else { out.push(current); current = piece; }
+        else { out.push(current); if (glueNext) glued.add(out.length); current = piece; }
       };
       for (const unit of line.split(/(?<=,) (?![^(]*\))/)) {
         const joined = current ? current + " " + unit : unit;
@@ -12710,7 +12727,7 @@ function ledgerWrapPart(lines, measure, width = LEDGER_PART_TEXT_WIDTH) {
       if (current) out.push(current);
     }
     const squeeze = Math.min(1, ...out.map(text => room / measure(text)));
-    return { lines: out, size, ok: out.length <= 4 && squeeze >= 0.9 };
+    return { lines: out, size, glued, ok: out.length <= 4 && squeeze >= 0.9 };
   };
   // 괄호를 떼지 않고 11·10·9pt를 먼저 보고, 어느 크기도 안 되면 괄호 앞 나눔을 허락해 11pt부터 다시 봅니다.
   let best = null;
@@ -12722,7 +12739,17 @@ function ledgerWrapPart(lines, measure, width = LEDGER_PART_TEXT_WIDTH) {
     if (best.ok) break;
   }
   const out = best.lines;
-  if (out.length > LEDGER_PART_MAX_LINES) out.splice(LEDGER_PART_MAX_LINES - 1, Infinity, out.slice(LEDGER_PART_MAX_LINES - 1).join(" "));
+  if (out.length > LEDGER_PART_MAX_LINES) {
+    // 5줄을 넘는 아주 긴 위치(약 110자 이상)는 마지막 줄을 장평 80%까지 줄여 들어가는 데서 ‘…’로 끊습니다. 쪽 그림과
+    // 한글 파일이 같은 글자를 쓰게 여기서 끊습니다(예전에는 쪽 그림만 끊고 한글 파일은 전부 넣어 서로 달랐음).
+    const room = width * 1100 / best.size / 0.8;
+    const tail = out.slice(LEDGER_PART_MAX_LINES - 1).reduce((text, line, index) =>
+      text + (index && !best.glued.has(LEDGER_PART_MAX_LINES - 1 + index) ? " " : "") + line, "");
+    const chars = splitPrintTextChars(tail);
+    let end = chars.length;
+    while (end > 1 && measure(chars.slice(0, end).join("").trimEnd() + "…") > room) end--;
+    out.splice(LEDGER_PART_MAX_LINES - 1, Infinity, chars.slice(0, end).join("").trimEnd() + "…");
+  }
   return { lines: out, size: best.size };
 }
 function hanjungLedgerContent({ pourDate = "", pourPart = "", ledger = null, ledgerMethod = "", days = 0, measure = null } = {}) {
@@ -12732,7 +12759,8 @@ function hanjungLedgerContent({ pourDate = "", pourPart = "", ledger = null, led
     : Number.isSafeInteger(days) && days > 0 ? days : 0;
   return {
     ...(({ lines, size }) => ({ parts: lines, partSize: size }))(ledgerWrapPart(ledgerTidyPart(pourPart), measure)),
-    date: isValidDateKey(pourDate) ? pourDate : "",
+    // 타설 일자는 사진대지·양생관리 현황·기상증빙과 같은 ‘2026. 12. 18. (금)’(사용자 2026-12-22 ‘요일 붙여 맞춰’).
+    date: isValidDateKey(pourDate) ? formatPrintDate(pourDate) : "",
     method: String(ledgerMethod || ""),
     time: values.pourStart || values.pourEnd ? `${values.pourStart}~${values.pourEnd}` : "",
     spec: values.spec,
@@ -12760,7 +12788,10 @@ function ledgerLayout(content) {
   const block = LEDGER_CHECK_BLOCK - (partHeight - LEDGER_PART_ROW);
   const each = Math.floor(block / count);
   const checkHeights = Array.from({ length: count }, (_, index) => index === count - 1 ? block - each * (count - 1) : each);
-  return { partHeight, checkHeights, block };
+  // 점검일지 글자(기본 10pt, 줄 간격 130%, 위아래 여백 141씩)가 줄 높이에 안 들어가면(양생 약 9일 이상, 부위가 여러 줄이면
+  // 더 일찍) 들어갈 만큼만 0.5pt씩 줄입니다(5pt까지). 한글 파일도 같은 크기라 칸이 늘어 쪽을 넘지 않습니다.
+  const checkSize = Math.min(1000, Math.max(500, Math.floor((Math.min(...checkHeights) - 282) / 1.3 / 50) * 50));
+  return { partHeight, checkHeights, block, checkSize };
 }
 
 // ── 타설 엑셀(xlsx) 읽기: 라이브러리 없이 ZIP 중앙 디렉터리 → deflate-raw 풀기 → XML. 시트 하나만 읽습니다. ──
@@ -12851,7 +12882,8 @@ async function readLedgerWorkbook(buffer, sheetName) {
     }
     row.date = xlsxDateKey(row.date);
     const head = byLine.get(mergedPartRows.get(row.row));
-    if (head && !String(row.part || "").trim() && (!row.date || row.date === head.date)) {
+    // 병합 아래 칸에 엑셀이 옛 위치 글자를 남겨 두는 일이 있어(2026 탭 F494) 위치 글자는 보지 않습니다.
+    if (head && (!row.date || row.date === head.date)) {
       head.measures.push({ concrete: row.concrete, air: row.air, spec: row.spec });
       continue;
     }
@@ -13988,7 +14020,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       const title = write("한중콘크리트 관리대장", FORM_BODY_WIDTH / 2, 5511 + 2040, 2400, { head: true, bold: true, align: "center" });
       line(0.4, title.x, Y(5511 + 2040 + 260), title.x + title.width, Y(5511 + 2040 + 260));
 
-      const { partHeight, checkHeights } = ledgerLayout(content);
+      const { partHeight, checkHeights, checkSize } = ledgerLayout(content);
       const heights = [3657, partHeight, 1982, 1982, 2199, 2215, 2161, 2281, 3864, 3476, 2158, 2158, ...checkHeights, 12037];
       const tops = [LEDGER_TABLE_TOP];
       for (const height of heights) tops.push(tops[tops.length - 1] + height);
@@ -14021,7 +14053,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       cells.push([first, 0, 1, count, 11, []], [first, 8, 1, count, 6, []], [first, 14, 1, count, 12, []]);
       for (let index = 0; index < count; index++) {
         const row = content.checks[index] || {};
-        const small = t => [{ t: t || "", size: 1000 }];
+        const small = t => [{ t: t || "", size: checkSize }];
         cells.push([first + index, 1, 1, 1, 4, small(row.dayDate)], [first + index, 2, 3, 1, 4, small(row.dayTime)],
           [first + index, 5, 1, 1, 4, []], [first + index, 6, 2, 1, 4, []],
           [first + index, 9, 1, 1, 4, small(row.nightDate)], [first + index, 10, 2, 1, 4, small(row.nightTime)],
@@ -14520,6 +14552,17 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         section: hwpxReplace(ledger.section, run, `charPrIDRef="${id}"><hp:t>@@part@@`) };
     }
 
+    // 점검일지 줄의 글자(charPr 26, 10pt)를 쪽 그림과 같은 크기로(ledgerLayout의 checkSize).
+    function hwpxLedgerCheckSize(ledger, size) {
+      if (!size || size === 1000) return ledger;
+      const original = /<hh:charPr id="26" height="1000"[\s\S]*?<\/hh:charPr>/.exec(ledger.charPr)?.[0];
+      if (!original || !ledger.row.includes('charPrIDRef="26"') || !ledger.firstRow.includes('charPrIDRef="26"')) throw new Error("한글 양식 원본이 예상과 다릅니다.");
+      const id = ledger.base.charPr + (ledger.charPr.match(/<hh:charPr id=/g) || []).length;
+      const swap = text => text.replaceAll('charPrIDRef="26"', `charPrIDRef="${id}"`);
+      return { ...ledger, charPr: ledger.charPr + original.replace('id="26" height="1000"', `id="${id}" height="${size}"`),
+        row: swap(ledger.row), firstRow: swap(ledger.firstRow) };
+    }
+
     function hwpxTokens(source, values) {
       return source.replace(/@@(\w+)@@/g, (_, name) => {
         if (!(name in values)) throw new Error("한글 양식 원본이 예상과 다릅니다.");
@@ -14610,7 +14653,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       // 타설 위치를 10·9pt로 줄였으면 그 크기의 글자 모양(11pt 원본 30번을 본뜬 것)을 하나 더 붙여 씁니다.
       if (ledgerCount) await ensurePrintBodyFont();
       const ledgerContent = ledgerCount ? ledgerContentOf(snapshot) : null;
-      const ledgerUsed = ledgerCount ? hwpxLedgerPartSize(ledger, ledgerContent.partSize) : null;
+      const ledgerUsed = ledgerCount
+        ? hwpxLedgerCheckSize(hwpxLedgerPartSize(ledger, ledgerContent.partSize), ledgerLayout(ledgerContent).checkSize) : null;
       const baseHeader = ledgerCount ? hwpxLedgerHeader(template.get("Contents/header.xml"), ledgerUsed) : template.get("Contents/header.xml");
       const { header, ...paras } = hwpxHeader(baseHeader, (ledgerCount ? 1 : 0) + 1 + (formCount ? 1 : 0) + (evidenceCount ? 1 : 0));
       const sections = ledgerCount ? [hwpxLedgerSection(ledgerUsed, ledgerContent)] : [];
@@ -15390,7 +15434,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       if (!time) return null;
       // 예보를 읽지 못했으면(연결 끊김·시간 초과) 대기 최고를 비워 둡니다. 10년 표로 채우면 ‘빈 칸만 채움’이라
       // 다음에 다시 넣어도 예보 값으로 바뀌지 않기 때문입니다. 10년 표는 서버에 그날 예보가 없을 때만 씁니다.
-      if (index === LEDGER_FORECAST_FAILED) return null;
+      if (index === LEDGER_FORECAST_FAILED) return NaN;
       let rise = null;
       try {
         const area = localWeatherCaptureArea(board);
@@ -15399,7 +15443,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         const record = index ? tallyPickFromNumbers(index, area, board.pourDate)?.record : null;
         const points = record?.temperatureForecast?.days?.find?.(day => day?.date === board.pourDate)?.points;
         rise = ledgerForecastRise(points, time.start, time.end);
-      } catch { return null; }
+      } catch { return NaN; }
       return rise ?? ledgerTableRise(time.start, time.end);
     }
 
@@ -15464,7 +15508,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           if (!rows) missingSheets.add(year);
           const match = rows && matchLedgerRow(rows, target.pourDate, target.part);
           if (!match) noRow++;
-          else plans.push({ id: target.id, year, rows, pourDate: target.pourDate });
+          else plans.push({ id: target.id, year, rows, pourDate: target.pourDate, summaryRow: match.row.row });
         }
         const dates = plans.map(plan => plan.pourDate).sort();
         const index = plans.length && automaticForecastEvidence
@@ -15484,7 +15528,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         const rowUse = new Map();
         for (const plan of plans) {
           const board = plan.failed ? null : plan.remote || ledgerLocalBoard(plan.id);
-          if (!board) continue;
+          // 공유본을 못 읽은 대지는 목록 요약으로 맞춘 행을 쓰는 것으로 셉니다(수량을 한 대지에 몰아 주지 않게).
+          if (!board) { if (plan.failed) rowUse.set(plan.year + ":" + plan.summaryRow, (rowUse.get(plan.year + ":" + plan.summaryRow) || 0) + 1); continue; }
           if (!ledgerApplies(board)) { plan.skip = true; continue; }
           const match = matchLedgerRow(plan.rows, board.pourDate, board.part);
           if (!match) { plan.noRow = true; continue; }
@@ -15579,24 +15624,26 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     // 관리대장 줄을 조금 벗어나 놓아도(일차 칸·빈 곳) 엑셀이면 관리대장으로 읽습니다. 사진 칸의 ‘사진 파일만’ 안내나
     // 브라우저가 파일을 내려받는 일 없이. 끌어오는 중에는 파일 형식(items[].type)으로 엑셀인지 압니다.
     const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    // 대화상자·사진 보기가 열려 있으면 받지 않되, 엑셀 끌기는 그때도 막아 브라우저가 파일을 열거나 내려받지 않게 합니다.
+    const ledgerDropBlocked = () => Boolean(document.querySelector("dialog[open]") || isViewerOpen());
     const draggingExcel = event => state.daySlotAdmin && Boolean(current()) &&
       Array.from(event.dataTransfer?.items || []).some(item => item.kind === "file" && item.type === XLSX_TYPE);
     document.addEventListener("dragover", event => {
       if (!draggingExcel(event)) return;
       event.preventDefault();
       event.stopPropagation();
-      event.dataTransfer.dropEffect = "copy";
+      event.dataTransfer.dropEffect = ledgerDropBlocked() ? "none" : "copy";
       const panel = byId("winterLedger");
       panel?.classList.toggle("is-drop-target", Boolean(panel.contains(event.target)));
     }, true);
     document.addEventListener("drop", event => {
-      if (!state.daySlotAdmin || !current() || document.querySelector("dialog[open]") || isViewerOpen()) return;
+      if (!state.daySlotAdmin || !current()) return;
       const file = Array.from(event.dataTransfer?.files || []).find(isLedgerExcel);
       if (!file) return;
       event.preventDefault();
       event.stopPropagation();
       byId("winterLedger")?.classList.remove("is-drop-target");
-      void importLedgerExcel(file);
+      if (!ledgerDropBlocked()) void importLedgerExcel(file);
     }, true);
 
     // 엑셀 파일을 복사해 붙여넣으면(Ctrl+V) 관리대장으로 읽어 대지 전부를 채웁니다(관리자 모드, 입력칸 안 제외).
@@ -16963,6 +17010,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       // 보이는 일차가 모두 기온 상승 대기인 대지는 양생관리 현황 쪽이 없으므로 근경·전경 칸도 뺍니다(사진은 대지에 그대로,
       // 일차를 하나 풀면 다시 보임, 2026-12-22). 칸이 없으면 일차 칸 고르기가 근경·전경 선택을 풉니다.
       if (board && !ledgerApplies(board)) {
+        if (state.pasteSlot?.facilityKey) clearPhotoPasteSlot();
         byId("summaryList")?.querySelector(":scope > .facility-thumbnail-slot")?.remove();
         renderedFacility.clear();
         return;
@@ -19220,6 +19268,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     // 표준양식 쪽은 늘 붙고, 등록한 근경·전경만 그 칸에 들어갑니다. 공유본의 사진을 아직 못 받은 칸은 일차 사진처럼 출력을 막습니다.
     function facilityOutput(board) {
       const result = {};
+      // 현황 쪽이 없는 대지(보이는 일차가 모두 기온 상승 대기)는 숨긴 근경·전경을 출력에 쓰지 않습니다(못 불러와도 막지 않음).
+      if (!ledgerApplies(board)) return result;
       for (const key of WINTER_FACILITY_KEYS) {
         const photo = facilitySlot(board, key);
         if (!hasPhotoAttachment(photo)) continue;
@@ -19230,7 +19280,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     }
 
     function facilityBusy(board) {
-      return WINTER_FACILITY_KEYS.some(key => state.busy.has(facilityToken(board, key)));
+      return ledgerApplies(board) && WINTER_FACILITY_KEYS.some(key => state.busy.has(facilityToken(board, key)));
     }
 
     function outputData(board, forecast) {
