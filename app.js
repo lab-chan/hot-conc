@@ -9325,7 +9325,7 @@ function createWorkspacePreviewImage(src, position, label) {
 const previewHeaders = new WeakMap();
 
 // formPages: 사진대지 쪽 바로 뒤(기상증빙 앞)의 한중 표준양식 쪽 수. 그 쪽에는 타설일 덧그림을 얹지 않습니다.
-function renderWorkspacePreviewPages(area, pages, printContext, evidenceLabels = [], partial = false, formPages = 0) {
+function renderWorkspacePreviewPages(area, pages, printContext, evidenceLabels = [], partial = false, formPages = 0, ledgerPages = 0) {
   const firstEvidence = pages.length - evidenceLabels.length;
   const firstForm = firstEvidence - formPages;
   const previousHeader = previewHeaders.get(area);
@@ -9333,15 +9333,18 @@ function renderWorkspacePreviewPages(area, pages, printContext, evidenceLabels =
     previousHeader.pourPart === printContext.pourPart && previousHeader.date === printContext.pourDate;
   const frames = pages.map((src, index) => {
     const evidence = evidenceLabels[index - firstEvidence];
-    const form = !evidence && index >= firstForm && index < firstEvidence;
-    const label = evidence || (form ? "한중콘크리트 양생관리 현황" : `사진대지 ${index + 1}쪽`);
+    // 한중 관리대장은 맨 앞 쪽입니다(ledgerPages). 부분 그리기 중에도 첫 쪽이면 관리대장입니다.
+    const ledger = index < ledgerPages;
+    const form = !evidence && !ledger && index >= firstForm && index < firstEvidence;
+    const label = ledger ? "한중콘크리트 관리대장" : evidence || (form ? "한중콘크리트 양생관리 현황" : `사진대지 ${index + 1 - ledgerPages}쪽`);
     const existing = area.children[index];
     const image = existing?.firstElementChild;
     if (sameHeader && existing?.classList.contains("print-preview-page") &&
         image?.getAttribute("src") === src && image.alt === label) return existing;
     const frame = document.createElement("div");
     frame.className = "print-preview-page";
-    if (evidence) frame.dataset.forecastPage = "";
+    if (ledger) frame.dataset.ledgerPage = "";
+    else if (evidence) frame.dataset.forecastPage = "";
     else if (form) frame.dataset.formPage = "";
     else frame.dataset.photoPage = "";
     frame.append(createWorkspacePreviewImage(src, index + 1, label));
@@ -9369,9 +9372,22 @@ function updateWorkspacePreviewPourDate(area) {
   for (const frame of area.querySelectorAll("[data-photo-page]")) {
     let layer = frame.querySelector(".print-preview-pour-date");
     if (!layer && printPourDateVisible) {
+      // 덧그림은 아래 쪽 그림과 같은 배율로 그립니다(한중 12px/mm, 서중은 화면 배율). 배율이 낮으면 바탕체가 작은
+      // 크기용 모양으로 그려져, 켜는 순간 현장명까지 모양이 바뀌었습니다(사용자 지적 2026-12-21).
+      const pageImage = frame.querySelector("img.print-raster-page");
+      if (pageImage && !pageImage.complete) {
+        const retry = () => updateWorkspacePreviewPourDate(area);
+        pageImage.addEventListener("load", retry, { once: true });
+        pageImage.addEventListener("error", retry, { once: true });
+        continue;
+      }
+      const scale = pageImage?.naturalWidth > 0
+        ? Math.round(100 * pageImage.naturalWidth / PRINT_PAGE_WIDTH_MM) / 100 : PRINT_MM_SCALE_EXPORT;
+      if (header.layer && header.layerScale !== scale) header.layer = null;
       if (!header.layer) {
         const previousScale = printMmScale;
-        printMmScale = PRINT_MM_SCALE_EXPORT;
+        printMmScale = scale;
+        header.layerScale = scale;
         try {
           const rowY = getPrintProjectNameY();
           const top = Math.floor(rowY) - 1;
@@ -9386,7 +9402,9 @@ function updateWorkspacePreviewPourDate(area) {
           header.layer = document.createElement("img");
           header.layer.className = "print-preview-pour-date";
           header.layer.alt = `타설일 ${formatPrintDate(header.date)}`;
-          header.layer.style.top = `${100 * top / Math.round(printMm(PRINT_PAGE_HEIGHT_MM))}%`;
+          // 쪽 그림에는 위아래 1px 테가 있어, 그림 안쪽 높이(틀 높이 - 2px) 기준으로 놓습니다.
+          const ratio = top / Math.round(printMm(PRINT_PAGE_HEIGHT_MM));
+          header.layer.style.top = `calc(${100 * ratio}% + ${1 - 2 * ratio}px)`;
           header.layer.src = canvas.toDataURL();
         } finally {
           printMmScale = previousScale;
@@ -9792,6 +9810,7 @@ async function createPrintPageImage(group, photos, photoType = activePhotoType, 
   const scale = options.scale || PRINT_MM_SCALE_EXPORT;
   const quality = options.quality || PRINT_EXPORT_JPEG_QUALITY;
 
+  await ensurePrintTitleFont();
   await ensurePrintBodyFont();
   const canvas = drawPrintPage(group, photos, true, photoType, scale, options.printContext || null);
   return await canvasToJpegDataUrl(canvas, quality);
@@ -9802,6 +9821,30 @@ async function createPrintPageImage(group, photos, photoType = activePhotoType, 
 // document.fonts only after it has fully loaded within the time limit: a face still loading would hold
 // document.fonts.ready, which the 한중 output awaits, and could arrive between the pages of one PDF. On a timeout or a
 // failure the device font is kept for the rest of the session, as before 20261212-1.
+// 제목(사진대지·양생관리 현황): HY헤드라인M. 윈도 크롬은 설치된 이 글꼴을 font-family 이름으로는 못 찾고 local()로만
+// 찾습니다(2026-12-17 확인, 2026-12-21 사진대지 제목도 그래서 맑은 고딕 900으로 나오던 것을 고침). 한 가지 굵기뿐이라 굵게를
+// 주지 않습니다(주면 가짜 굵게). 없는 기기는 맑은 고딕 굵게(예전과 같음). 본문 글꼴처럼 첫 쪽을 그리기 전에 정합니다.
+const PRINT_TITLE_FONT_ALIAS = "HotConc Print Title";
+let printTitleFontPromise = null;
+let printTitleFontLoaded = false;
+function ensurePrintTitleFont() {
+  printTitleFontPromise ||= (async () => {
+    try {
+      if (typeof FontFace !== "function" || !document.fonts?.add) return;
+      const face = new FontFace(PRINT_TITLE_FONT_ALIAS, 'local("HY헤드라인M"), local("HYHeadLine-Medium")');
+      await face.load();
+      document.fonts.add(face);
+      printTitleFontLoaded = true;
+    } catch { /* 맑은 고딕 굵게로 그립니다. */ }
+  })();
+  return printTitleFontPromise;
+}
+
+function getPrintTitleFont(fontPx, fallbackWeight = "900") {
+  return printTitleFontLoaded ? `${fontPx}px "${PRINT_TITLE_FONT_ALIAS}", "Malgun Gothic", sans-serif`
+    : `${fallbackWeight} ${fontPx}px "Malgun Gothic", "Apple SD Gothic Neo", sans-serif`;
+}
+
 function ensurePrintBodyFont() {
   printBodyFontPromise ||= loadPrintBodyFont();
   return printBodyFontPromise;
@@ -9997,7 +10040,7 @@ function drawPrintTitle(ctx) {
 
   ctx.save();
   ctx.fillStyle = "#000000";
-  ctx.font = `900 ${fontPx}px "HYHeadLine-M", "Malgun Gothic", sans-serif`;
+  ctx.font = getPrintTitleFont(fontPx);
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
   ctx.fillText("사 진 대 지", pageWidth / 2, titleY);
@@ -10255,20 +10298,106 @@ function getPrintTextRenderFactor(fontPx) {
   return fontPx > 0 && fontPx < PRINT_TEXT_OUTLINE_MIN_PX ? PRINT_TEXT_OUTLINE_MIN_PX / fontPx : 1;
 }
 
+// 바탕체 '+'는 글자 칸(0.83em) 왼쪽에 붙어 있어(왼쪽 여백 0.05em, 오른쪽 0.26em) ‘10+660’이 ‘10+ 660’처럼 벌어져
+// 보였습니다(사용자 지적 2026-12-21). 글자 칸·잰 폭·줄 맞춤은 그대로 두고 '+'만 칸 가운데로 옮겨 그립니다. 잉크가 이미
+// 가운데인 글꼴(고운바탕 등)은 옮길 양이 0이라 예전과 같습니다. 반환값은 지금 글꼴에서 '+'를 오른쪽으로 옮길 양입니다.
+function getPrintPlusNudge(ctx) {
+  const align = ctx.textAlign;
+  ctx.textAlign = "left";
+  try {
+    const metrics = ctx.measureText("+");
+    const nudge = (metrics.width - metrics.actualBoundingBoxRight + metrics.actualBoundingBoxLeft) / 2;
+    return Number.isFinite(nudge) && Math.abs(nudge) > metrics.width * 0.02 ? nudge : 0;
+  } finally {
+    ctx.textAlign = align;
+  }
+}
+
+// ctx.fillText와 같되(정렬·기준선 그대로) '+'만 칸 가운데로 그립니다.
+function fillPrintTextRun(ctx, text, x, y) {
+  const value = String(text ?? "");
+  const nudge = value.includes("+") ? getPrintPlusNudge(ctx) : 0;
+  if (!nudge) return ctx.fillText(value, x, y);
+  const align = ctx.textAlign;
+  const width = ctx.measureText(value).width;
+  let position = align === "right" || align === "end" ? x - width : align === "center" ? x - width / 2 : x;
+  ctx.textAlign = "left";
+  try {
+    for (const run of value.split(/(\+)/)) {
+      if (!run) continue;
+      ctx.fillText(run, run === "+" ? position + nudge : position, y);
+      position += ctx.measureText(run).width;
+    }
+  } finally {
+    ctx.textAlign = align;
+  }
+}
+
 // offsets: 자간을 준 줄의 글자별 시작 위치(글자 크기 배수, getPrintLineFit). 사파리의 letterSpacing 지원 차이를 피해
 // 글자를 하나씩 그립니다. 없으면 예전처럼 한 번에 그립니다.
 function fillPrintBodyText(ctx, text, x, y, fontPx, fontFamily = PRINT_BODY_FONT_FAMILY, scaleX = 1, offsets = null) {
   const factor = getPrintTextRenderFactor(fontPx);
+  if (factor !== 1 && fillPrintBodyTextLayer(ctx, text, x, y, fontPx, fontFamily, scaleX, offsets, factor)) return;
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(scaleX / factor, 1 / factor);
   ctx.font = `${fontPx * factor}px ${fontFamily}`;
   if (offsets) {
-    splitPrintTextChars(text).forEach((char, index) => ctx.fillText(char, offsets[index] * fontPx * factor, 0));
+    const nudge = String(text).includes("+") ? getPrintPlusNudge(ctx) : 0;
+    splitPrintTextChars(text).forEach((char, index) =>
+      ctx.fillText(char, offsets[index] * fontPx * factor + (char === "+" ? nudge : 0), 0));
   } else {
-    ctx.fillText(text, 0, 0);
+    fillPrintTextRun(ctx, text, 0, 0);
   }
   ctx.restore();
+}
+
+// 캔버스 변환으로 줄여 그리면 Chrome은 줄인 뒤의 화소 크기로 글자 모양을 골라 작은 크기용 바탕체가 그대로 나왔습니다
+// (Chrome 159, 2026-12-21 확인: 서중 미리보기(4~6px/mm)와 타설일 덧그림의 현장명이 PDF와 다른 모양). 그래서 큰 글자를
+// 따로 그린 뒤 그림으로 줄여 붙입니다. 배치(정렬·기준선·장평·글자별 위치)는 위의 변환 방식과 같습니다.
+// PDF·인쇄(12px/mm)는 9pt도 32px 이상이라 이 길로 오지 않습니다. 그리지 못하면 false(예전 방식으로 그림).
+let printTextLayerCanvas = null;
+function fillPrintBodyTextLayer(ctx, text, x, y, fontPx, fontFamily, scaleX, offsets, factor) {
+  const value = String(text ?? "");
+  if (!value || typeof document === "undefined") return !value;
+  const align = ctx.textAlign;
+  if (offsets && !["left", "start"].includes(align)) return false;
+  const big = fontPx * factor;
+  const font = `${big}px ${fontFamily}`;
+  const layer = printTextLayerCanvas ||= document.createElement("canvas");
+  let layerCtx = layer.getContext("2d");
+  if (!layerCtx) return false;
+  layerCtx.font = font;
+  const chars = offsets ? splitPrintTextChars(value) : null;
+  const width = chars
+    ? chars.reduce((end, char, index) => Math.max(end, offsets[index] * big + layerCtx.measureText(char).width), 0)
+    : layerCtx.measureText(value).width;
+  const pad = Math.ceil(big / 2);
+  const layerW = Math.ceil(width) + pad * 2;
+  const layerH = Math.ceil(big * 2) + pad * 2;
+  if (!(layerW > 0 && layerH > 0) || layerW * layerH > 16e6) return false;
+  layer.width = layerW;
+  layer.height = layerH;
+  layerCtx = layer.getContext("2d");
+  layerCtx.clearRect(0, 0, layerW, layerH);
+  layerCtx.font = font;
+  layerCtx.fillStyle = ctx.fillStyle;
+  layerCtx.textAlign = "left";
+  layerCtx.textBaseline = ctx.textBaseline;
+  const originY = pad + big;
+  if (chars) {
+    const nudge = value.includes("+") ? getPrintPlusNudge(layerCtx) : 0;
+    chars.forEach((char, index) => layerCtx.fillText(char, pad + offsets[index] * big + (char === "+" ? nudge : 0), originY));
+  } else fillPrintTextRun(layerCtx, value, pad, originY);
+  const shift = align === "right" || align === "end" ? -width : align === "center" ? -width / 2 : 0;
+  const sx = scaleX / factor;
+  const sy = 1 / factor;
+  ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(layer, x + (shift - pad) * sx, y - originY * sy, layerW * sx, layerH * sy);
+  ctx.restore();
+  return true;
 }
 
 // 글자 단위(서로게이트 쌍·결합 문자를 깨지 않음).
@@ -12308,11 +12437,437 @@ const HANJUNG_FORM_FOOTER = `세종~포천(세종~천안) 건설공사 제2공�
 const HANJUNG_FORM_TEMPERATURE = "□ 내부온도 확인결과 : 최저온도 :      ℃ / 최고온도 :      ℃";
 
 function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } = {}) {
-  const date = /^\d{4}-\d{2}-\d{2}$/.test(pourDate) ? pourDate.slice(2).replaceAll("-", ".") : "";
+  // 날짜는 사진대지·기상증빙과 같은 ‘2026. 12. 18. (금)’(사용자 지시 2026-12-21 ‘다 고쳐’, 전에는 양식 예시의 ‘26.12.18’).
+  const date = isValidDateKey(pourDate) ? formatPrintDate(pourDate) : "";
   const parts = getExplicitPrintCanvasSegments(pourPart).filter(Boolean).slice(0, 3);
   const heater = HANJUNG_FORM_HEATERS.get(curingMethod);
   return { date, parts, install: "비닐 + 양생포 + 천막" + (heater ? " + " + heater : "") };
 }
+
+// ── 한중콘크리트 관리대장(붙임 3, 2026-12-22) ──
+// 사용자 타설 엑셀(시트 이름 = 타설일의 연도)의 한 행과 앱 대지로 관리대장 한 쪽을 채웁니다. 계산은 모두 정해진 규칙이고
+// 예보는 앱이 증빙에 쓰는 회차의 3시간 기온입니다(서버에 없으면 10년 표). 값은 board.ledger에 글자로 둡니다.
+// 대기 최고 대체 표: 12·1·2월 ‘시작 정시(0~23) × 경과(0~12시간)’의 평균 상승폭(℃). 프로그램/도구/대기상승폭-10년표.cjs가
+// Open-Meteo archive(현장 좌표 시간별 기온, 2016-12 ~ 2026-02)로 만든 값입니다.
+const LEDGER_AIR_RISE_10Y = [[0,0.1,0.2,0.2,0.3,0.3,0.4,0.4,0.5,1,2.3,3.9,5.1],[0,0.1,0.2,0.2,0.3,0.3,0.4,0.5,1.1,2.5,4,5.3,6.1],[0,0.1,0.2,0.2,0.3,0.4,0.5,1.1,2.6,4.2,5.5,6.3,6.8],[0,0.1,0.2,0.3,0.3,0.4,1.2,2.8,4.4,5.7,6.5,6.9,7.1],[0,0.1,0.2,0.3,0.4,1.3,2.9,4.6,5.8,6.7,7.1,7.2,7.3],[0,0.1,0.2,0.4,1.4,3.1,4.7,6,6.8,7.3,7.4,7.4,7.4],[0,0.1,0.4,1.5,3.2,4.8,6.1,6.9,7.4,7.5,7.5,7.5,7.5],[0,0.3,1.5,3.2,4.9,6.2,7,7.5,7.6,7.6,7.6,7.6,7.6],[0,1.3,3.1,4.7,6,6.9,7.3,7.4,7.5,7.5,7.5,7.5,7.5],[0,1.8,3.4,4.7,5.6,6,6.2,6.2,6.2,6.2,6.2,6.2,6.2],[0,1.7,3,3.8,4.3,4.4,4.4,4.4,4.4,4.4,4.4,4.4,4.4],[0,1.3,2.2,2.6,2.7,2.7,2.7,2.7,2.7,2.7,2.8,2.8,2.8],[0,0.9,1.3,1.4,1.4,1.4,1.4,1.4,1.5,1.5,1.5,1.5,1.5],[0,0.5,0.6,0.6,0.6,0.6,0.6,0.6,0.6,0.6,0.6,0.6,0.6],[0,0.1,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2],[0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,0.1,0.1,0.1],[0,0,0,0.1,0.1,0.1,0.2,0.2,0.2,0.2,0.2,0.2,0.2],[0,0.1,0.2,0.3,0.3,0.3,0.4,0.4,0.4,0.4,0.4,0.5,0.5],[0,0.3,0.4,0.5,0.5,0.5,0.6,0.6,0.6,0.6,0.7,0.7,0.7],[0,0.3,0.4,0.4,0.5,0.5,0.6,0.6,0.6,0.6,0.7,0.7,1],[0,0.1,0.1,0.2,0.2,0.3,0.3,0.3,0.4,0.4,0.5,0.8,1.9],[0,0.1,0.2,0.2,0.3,0.3,0.3,0.4,0.4,0.5,0.9,2.1,3.6]];
+// board.ledger의 칸(모두 글자). manual[칸]이 true면 엑셀을 다시 읽어도 그 칸을 덮지 않습니다.
+const LEDGER_FIELDS = ["spec", "volume", "pourStart", "pourEnd", "airMin", "airMax", "prodMin", "prodMax", "pourMin", "pourMax", "demoldStrength"];
+// 콘크리트 온도는 엑셀의 값 하나(X)에서 고정 폭으로 네 칸(사용자 결정 2026-12-22 ‘예시에 맞춘 고정 폭’).
+const LEDGER_CONCRETE_OFFSETS = { pourMin: 0, pourMax: 1.3, prodMin: 1.8, prodMax: 4.3 };
+
+// 소수 첫째 자리 반올림 글자(14.7 + 1.3 → "16.0", -0 → "0.0"). 숫자가 아니면 "".
+function ledgerDecimal(value) {
+  const number = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
+  if (!Number.isFinite(number)) return "";
+  const rounded = Math.round(number * 10 + Math.sign(number) * 1e-7) / 10;
+  return (Object.is(rounded, -0) ? 0 : rounded).toFixed(1).replace(/^-0\.0$/, "0.0");
+}
+
+// 수량은 엑셀 그대로(소수가 있으면 둘째 자리까지).
+function ledgerQuantity(value) {
+  const number = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
+  if (!Number.isFinite(number) || number <= 0) return "";
+  return String(Math.round(number * 100) / 100);
+}
+
+// 엑셀 Z 타설시간: 숫자 HHMMHHMM(앞 0이 빠짐, 8151550 → 08:15~15:50). 틀리면 null.
+function parseLedgerPourTime(value) {
+  const digits = String(value ?? "").trim();
+  // 숫자라 앞 0이 빠집니다: 08:15~15:50 → 8151550, 00:30~01:20 → 300120.
+  if (!/^\d{5,8}$/.test(digits)) return null;
+  const full = digits.padStart(8, "0");
+  const times = [full.slice(0, 4), full.slice(4)].map(part => [Number(part.slice(0, 2)), Number(part.slice(2))]);
+  if (times.some(([hour, minute]) => hour > 24 || minute > 59 || (hour === 24 && minute))) return null;
+  const [start, end] = times.map(([hour, minute]) => String(hour).padStart(2, "0") + ":" + String(minute).padStart(2, "0"));
+  return { start, end };
+}
+
+function ledgerMinutes(value) {
+  const match = /^(\d{2}):(\d{2})$/.exec(String(value || ""));
+  return match ? Number(match[1]) * 60 + Number(match[2]) : null;
+}
+
+// 위치 비교 글자: 공백·줄바꿈·쉼표를 모두 지움.
+function ledgerPartKey(value) {
+  return String(value || "").normalize("NFC").replace(/[\s,，]+/g, "");
+}
+
+// 같은 타설일 행 중에서 위치가 같은 행, 없으면 서로 포함하는 행. 후보가 정확히 하나일 때만 고릅니다(후보 자동 연결 금지).
+// 엑셀 행이 대지보다 넓으면(한 행이 대지 둘을 덮음) partial: 수량은 나눌 수 없어 비웁니다.
+function matchLedgerRow(rows, pourDate, part) {
+  const key = ledgerPartKey(part);
+  if (!key || !pourDate) return null;
+  const sameDay = (rows || []).filter(row => row?.date === pourDate && ledgerPartKey(row.part));
+  const exact = sameDay.filter(row => ledgerPartKey(row.part) === key);
+  if (exact.length) return exact.length === 1 ? { row: exact[0], partial: false } : null;
+  const loose = sameDay.filter(row => {
+    const other = ledgerPartKey(row.part);
+    return other.includes(key) || key.includes(other);
+  });
+  return loose.length === 1 ? { row: loose[0], partial: ledgerPartKey(loose[0].part).length > key.length } : null;
+}
+
+// 예보 상승폭: 타설 시작~종료 사이 3시간 예보(점 사이 직선)의 최고 − 시작 시각 값, 0보다 작으면 0. 구간을 덮지 못하면 null.
+function ledgerForecastRise(points, start, end) {
+  const from = ledgerMinutes(start), to = ledgerMinutes(end);
+  if (from === null || to === null || to < from) return null;
+  const known = (Array.isArray(points) ? points : [])
+    .map(point => ({ at: Number(point?.hour) * 60,
+      temp: typeof point?.temp === "number" ? point.temp : typeof point?.temp === "string" && point.temp.trim() ? Number(point.temp) : NaN }))
+    .filter(point => Number.isFinite(point.at) && Number.isFinite(point.temp))
+    .sort((a, b) => a.at - b.at);
+  if (known.length < 2 || from < known[0].at || to > known[known.length - 1].at) return null;
+  const at = minute => {
+    const next = known.findIndex(point => point.at >= minute);
+    if (known[next].at === minute) return known[next].temp;
+    const before = known[next - 1], after = known[next];
+    return before.temp + (after.temp - before.temp) * (minute - before.at) / (after.at - before.at);
+  };
+  const startTemp = at(from);
+  const high = Math.max(at(to), ...known.filter(point => point.at > from && point.at < to).map(point => point.temp));
+  return Math.max(0, high - startTemp);
+}
+
+// 10년 표: 시작 시각을 가까운 정시로, 경과를 가까운 시간(0~12)으로 반올림해 찾습니다.
+function ledgerTableRise(start, end) {
+  const from = ledgerMinutes(start), to = ledgerMinutes(end);
+  if (from === null || to === null) return null;
+  const elapsed = Math.min(12, Math.round(((to - from + 1440) % 1440) / 60));
+  return LEDGER_AIR_RISE_10Y[Math.round(from / 60) % 24][elapsed];
+}
+
+// 엑셀 한 행 → 관리대장 칸(대기 최고는 rise가 있을 때만). partial이면 수량을 비웁니다.
+// 병합된 아래 행의 측정(row.measures)이 있으면: 대기 최저 = 잰 값 중 최저, 대기 최고 = (첫 측정 + 상승폭)과 잰 값 최고 중 큰 것.
+// 콘크리트는 타설 최저 = 잰 값 최저, 타설 최고 = max(잰 값 최고, 최저 + 1.3), 생산은 그 둘에 +1.8 / +3.0
+// (측정이 하나면 예전과 같은 X~X+1.3, X+1.8~X+4.3). 규격이 다르면 ‘, ’로 잇습니다.
+function ledgerFromRow(row, { partial = false, rise = null } = {}) {
+  const time = parseLedgerPourTime(row?.time);
+  const measures = [row, ...(Array.isArray(row?.measures) ? row.measures : [])];
+  const numbers = name => measures.map(item => ledgerDecimal(item?.[name])).filter(Boolean).map(Number);
+  const air = ledgerDecimal(row?.air);
+  const airs = numbers("air");
+  const concretes = numbers("concrete");
+  const risen = air && time && Number.isFinite(rise) ? Number(air) + rise : null;
+  const airTop = airs.length > 1 ? Math.max(...airs, risen ?? -Infinity) : risen;
+  const specs = [...new Set(measures.map(item => String(item?.spec || "").trim()).filter(Boolean))];
+  const values = {
+    spec: specs.join(", "), volume: partial ? "" : ledgerQuantity(row?.volume),
+    pourStart: time?.start || "", pourEnd: time?.end || "",
+    airMin: airs.length ? ledgerDecimal(Math.min(...airs)) : "",
+    airMax: airs.length && airTop !== null ? ledgerDecimal(airTop) : "",
+    demoldStrength: "",
+  };
+  if (concretes.length) {
+    const low = Math.min(...concretes);
+    const high = Math.max(Math.max(...concretes), low + LEDGER_CONCRETE_OFFSETS.pourMax);
+    values.pourMin = ledgerDecimal(low + LEDGER_CONCRETE_OFFSETS.pourMin);
+    values.pourMax = ledgerDecimal(high);
+    values.prodMin = ledgerDecimal(low + LEDGER_CONCRETE_OFFSETS.prodMin);
+    values.prodMax = ledgerDecimal(high + LEDGER_CONCRETE_OFFSETS.prodMax - LEDGER_CONCRETE_OFFSETS.pourMax);
+  } else for (const name of Object.keys(LEDGER_CONCRETE_OFFSETS)) values[name] = "";
+  return values;
+}
+
+// 엑셀 값을 대지 관리대장에 합칩니다: 손으로 고친 칸(manual)과 엑셀에 없는 탈형 강도는 그대로. 바뀐 것이 없으면 null.
+// 엑셀은 빈 칸만 채웁니다(사용자 결정 2026-12-22 ‘빈 칸만 채워’): 한 번 채운 칸은 엑셀이 바뀌거나 비어도 그대로이고,
+// 고치려면 대지 카드에서 손으로 고치거나 칸을 비운 뒤 엑셀을 다시 넣습니다. 채운 칸이 없으면 저장하지 않습니다.
+function mergeLedgerValues(previous, values, source) {
+  const ledger = normalizeLedgerRecord(previous);
+  const next = { ...ledger, manual: { ...ledger.manual } };
+  let filled = false;
+  for (const name of LEDGER_FIELDS) {
+    if (name === "demoldStrength" || ledger.manual[name] || ledger[name] || !values[name]) continue;
+    next[name] = values[name];
+    filled = true;
+  }
+  if (!filled) return null;
+  next.source = source;
+  return next;
+}
+
+function normalizeLedgerRecord(value) {
+  const input = value && typeof value === "object" ? value : {};
+  const result = {};
+  for (const name of LEDGER_FIELDS) result[name] = typeof input[name] === "string" ? input[name].replace(/[\u0000-\u001f]/g, "").trim().slice(0, 40) : "";
+  result.manual = {};
+  for (const name of LEDGER_FIELDS) if (input.manual?.[name] === true) result.manual[name] = true;
+  const source = input.source;
+  result.source = source && typeof source === "object" && typeof source.sheet === "string" && Number.isSafeInteger(source.row)
+    ? { sheet: source.sheet, row: source.row } : null;
+  return result;
+}
+
+// 점검일지: 야간은 타설일 ~ 마지막 전날 18:00, 주간은 다음 날 ~ 마지막 날 08:00, 같은 날짜끼리 한 줄.
+// 3일이면 1줄(주간 빈칸, 야간 타설일), 2·3줄(둘 다), 4줄(주간만). 날짜는 ‘25.12.30’.
+// days: 양생한 일차 수(1일차부터 이어짐) 또는 양생한 일차의 0부터 센 번호 목록(기온 상승 대기 일차는 빠짐, 2026-12-22).
+// 일차 i(타설일 + i일)는 그날 18:00 야간 점검과 다음 날 08:00 주간 점검이고, 같은 날짜끼리 한 줄입니다.
+function ledgerCheckRows(pourDate, days) {
+  const offsets = Array.isArray(days) ? [...new Set(days.filter(day => Number.isSafeInteger(day) && day >= 0))].sort((a, b) => a - b)
+    : Number.isSafeInteger(days) && days > 0 ? Array.from({ length: days }, (_, index) => index) : [];
+  if (!isValidDateKey(pourDate) || !offsets.length) return [];
+  const short = key => key.slice(2).replaceAll("-", ".");
+  const at = offset => {
+    const date = new Date(Date.UTC(Number(pourDate.slice(0, 4)), Number(pourDate.slice(5, 7)) - 1, Number(pourDate.slice(8, 10)) + offset));
+    return short(date.toISOString().slice(0, 10));
+  };
+  const cured = new Set(offsets);
+  const rows = [];
+  for (let offset = offsets[0]; offset <= offsets[offsets.length - 1] + 1; offset++) {
+    const morning = cured.has(offset - 1), night = cured.has(offset);
+    if (!morning && !night) continue;
+    rows.push({ dayDate: morning ? at(offset) : "", dayTime: morning ? "08:00" : "",
+      nightDate: night ? at(offset) : "", nightTime: night ? "18:00" : "" });
+  }
+  return rows;
+}
+
+// 양식의 빈칸(공백 7칸) 자리에 값을 가운데로 넣습니다. 값이 없으면 공백 그대로.
+function ledgerBlank(value, width = 7) {
+  const text = String(value || "");
+  if (!text) return " ".repeat(width);
+  const left = Math.max(1, Math.floor((width - text.length) / 2));
+  return " ".repeat(left) + text + " ".repeat(Math.max(1, width - text.length - left));
+}
+
+// 관리대장 쪽과 한글 파일이 같은 글자를 씁니다. 빈 값은 빈칸이고 안내 문구는 넣지 않습니다.
+// 칸에 단위까지 적어도(‘60 m3’, ‘6.1MPa’, ‘9℃’) 양식의 단위와 겹치지 않게 끝의 단위를 떼고 찍습니다.
+const LEDGER_UNITS = {
+  volume: /\s*(?:m3|m\^3|m³|㎥|루베)\s*$/iu,
+  demoldStrength: /\s*(?:mpa|㎫)\s*$/iu,
+  temperature: /\s*(?:℃|°\s*c|도)\s*$/iu,
+};
+function ledgerUnitless(values) {
+  const result = { ...values };
+  for (const name of ["airMin", "airMax", "prodMin", "prodMax", "pourMin", "pourMax"]) result[name] = result[name].replace(LEDGER_UNITS.temperature, "");
+  result.volume = result.volume.replace(LEDGER_UNITS.volume, "");
+  result.demoldStrength = result.demoldStrength.replace(LEDGER_UNITS.demoldStrength, "");
+  return result;
+}
+// 관리대장 타설 위치(2026-12-22 사용자 ‘자동 줄나눔이랑 띄어쓰기 정리’): 대지 부위 글자를 관리대장 쪽에서만 정리합니다
+// (대지·사진대지 글자는 그대로). 겹친 공백은 하나, 괄호 밖 쉼표 뒤는 한 칸, ‘)’ 바로 뒤에 글자가 붙으면 한 칸.
+function ledgerTidyPart(text) {
+  return getExplicitPrintCanvasSegments(text).map(line => {
+    let depth = 0, out = "";
+    const chars = [...line.replace(/\s+/g, " ").trim()];
+    chars.forEach((char, index) => {
+      if (char === "(") depth++;
+      if (char === ")") depth = Math.max(0, depth - 1);
+      if (char === " " && !depth && out.endsWith(" ")) return;
+      if (char === " " && !depth && chars[index - 1] === "," ) { out += " "; return; }
+      out += char;
+      const next = chars[index + 1];
+      if (char === "," && !depth && next && next !== " ") out += " ";
+      if (char === ")" && !depth && next && /[0-9A-Za-z\uac00-\ud7a3]/.test(next)) out += " ";
+    });
+    return out.replace(/ ,/g, ",").replace(/ +/g, " ").trim();
+  }).filter(Boolean);
+}
+// 칸(글자 폭 LEDGER_PART_TEXT_WIDTH, 11pt 기준)에 맞게 줄을 나눕니다. 쉼표 뒤를 먼저, 그다음 띄어쓰기에서 나누고 괄호 안은
+// 나누지 않습니다. 줄마다 자간·장평을 조금(90%까지) 줄여 들어가고 4줄 안이면 11pt, 아니면 10pt·9pt로 다시 나눕니다
+// (사진대지 글자 규칙과 같은 순서). 9pt에서도 넘치는 줄은 쪽 그림이 장평 80%까지 줄이고, 줄 수는 5줄까지(남는 것은 마지막 줄).
+// 나눈 줄과 크기를 쪽 그림과 한글 파일이 똑같이 씁니다(한글은 이 문단이 ‘자간 줄여 한 줄’이라 다시 나누지 않음).
+const LEDGER_PART_TEXT_WIDTH = 24107 - 10772 - 282;
+const LEDGER_PART_MAX_LINES = 5;
+const LEDGER_PART_SIZES = [1100, 1000, 900];
+function ledgerWordsOf(text) {
+  return String(text).match(/(?:[^\s(]*\([^)]*\)?)+[^\s(]*|\S+/g) || [];
+}
+function ledgerWrapPart(lines, measure, width = LEDGER_PART_TEXT_WIDTH) {
+  if (typeof measure !== "function") return { lines: lines.slice(0, LEDGER_PART_MAX_LINES), size: 1100 };
+  const wrap = (size, cutParen) => {
+    const room = width * 1100 / size;
+    const fits = text => measure(text) <= room;
+    const out = [];
+    for (const line of lines) {
+      if (fits(line)) { out.push(line); continue; }
+      let current = "";
+      const place = piece => {
+        // 혼자서도 칸을 넘는 낱말은 마지막 수단으로 ‘(’ 앞에서 나눕니다(예: ‘STA.10+180~10+290’ / ‘(세종,포천 진입로)’).
+        const cut = piece.indexOf("(");
+        if (cutParen && measure(piece) * 0.9 > room && cut > 0) { place(piece.slice(0, cut)); place(piece.slice(cut)); return; }
+        // 띄어쓰기 없이 긴 낱말(예: ‘세종휴게소U형측구덮개및STA.7+691…’)은 칸에 들어가는 데까지 자르되, 그 뒤쪽 절반 안에
+        // 영문·숫자와 한글이 바뀌는 자리가 있으면 거기서 자릅니다(‘STA.10+180~10+290’ / ‘연속배수시설기초’).
+        if (cutParen && measure(piece) * 0.9 > room) {
+          const chars = splitPrintTextChars(piece);
+          let end = 1;
+          while (end < chars.length && measure(chars.slice(0, end + 1).join("")) <= room) end++;
+          const hangul = char => /[\uac00-\ud7a3]/.test(char);
+          for (let index = end; index > Math.ceil(end * 0.5); index--) {
+            if (hangul(chars[index - 1]) !== hangul(chars[index])) { end = index; break; }
+          }
+          if (end < chars.length) { place(chars.slice(0, end).join("")); place(chars.slice(end).join("")); return; }
+        }
+        const next = current ? current + " " + piece : piece;
+        if (!current || fits(next)) current = next;
+        else { out.push(current); current = piece; }
+      };
+      for (const unit of line.split(/(?<=,) (?![^(]*\))/)) {
+        const joined = current ? current + " " + unit : unit;
+        if (!current && fits(unit) || current && fits(joined)) { current = joined; continue; }
+        if (fits(unit)) { if (current) out.push(current); current = unit; continue; }
+        for (const word of ledgerWordsOf(unit)) place(word);
+      }
+      if (current) out.push(current);
+    }
+    const squeeze = Math.min(1, ...out.map(text => room / measure(text)));
+    return { lines: out, size, ok: out.length <= 4 && squeeze >= 0.9 };
+  };
+  // 괄호를 떼지 않고 11·10·9pt를 먼저 보고, 어느 크기도 안 되면 괄호 앞 나눔을 허락해 11pt부터 다시 봅니다.
+  let best = null;
+  for (const cutParen of [false, true]) {
+    for (const size of LEDGER_PART_SIZES) {
+      best = wrap(size, cutParen);
+      if (best.ok) break;
+    }
+    if (best.ok) break;
+  }
+  const out = best.lines;
+  if (out.length > LEDGER_PART_MAX_LINES) out.splice(LEDGER_PART_MAX_LINES - 1, Infinity, out.slice(LEDGER_PART_MAX_LINES - 1).join(" "));
+  return { lines: out, size: best.size };
+}
+function hanjungLedgerContent({ pourDate = "", pourPart = "", ledger = null, ledgerMethod = "", days = 0, measure = null } = {}) {
+  const values = ledgerUnitless(normalizeLedgerRecord(ledger));
+  const pair = (low, high) => `․최저온도 :${ledgerBlank(low)}℃        ․ 최고온도 :${ledgerBlank(high)}℃`;
+  const count = Array.isArray(days) ? new Set(days.filter(day => Number.isSafeInteger(day) && day >= 0)).size
+    : Number.isSafeInteger(days) && days > 0 ? days : 0;
+  return {
+    ...(({ lines, size }) => ({ parts: lines, partSize: size }))(ledgerWrapPart(ledgerTidyPart(pourPart), measure)),
+    date: isValidDateKey(pourDate) ? pourDate : "",
+    method: String(ledgerMethod || ""),
+    time: values.pourStart || values.pourEnd ? `${values.pourStart}~${values.pourEnd}` : "",
+    spec: values.spec,
+    volume: values.volume ? values.volume + " m3" : "",
+    air: pair(values.airMin, values.airMax),
+    production: pair(values.prodMin, values.prodMax),
+    placing: pair(values.pourMin, values.pourMax),
+    curing: `․총${ledgerBlank(count || "")}일(10℃이상 유지일수)`,
+    demold: `․ 거푸집 및 동바리 탈형시 :${ledgerBlank(values.demoldStrength)}Mpa`,
+    checks: ledgerCheckRows(pourDate, Array.isArray(days) ? days : count),
+    attachment: `▣ 첨 부 : 1. 자동온도기록 Data(${count || 5}일)`,
+  };
+}
+
+// 관리대장 표의 줄 높이(HWPUNIT, 원본 hwpx 값). 타설 위치가 두세 줄이면 그 줄이 높아지고, 점검일지 줄(기본 5줄, 날이 많으면
+// 늘어남)이 원본 점검일지 높이(16580)에서 그만큼을 나눠 써 표 전체 높이(58732)는 그대로 한 쪽에 들어갑니다.
+const LEDGER_PART_ROW = 1982;
+const LEDGER_CHECK_BLOCK = 16580;
+function ledgerLayout(content) {
+  const lines = Math.max(1, content?.parts?.length || 0);
+  // 줄 간격은 글자 크기의 160%(한글 문단 모양과 같음).
+  const size = LEDGER_PART_SIZES.includes(content?.partSize) ? content.partSize : 1100;
+  const partHeight = Math.max(LEDGER_PART_ROW, (lines - 1) * size * 1.6 + size + 282);
+  const count = Math.max(5, content?.checks?.length || 0);
+  const block = LEDGER_CHECK_BLOCK - (partHeight - LEDGER_PART_ROW);
+  const each = Math.floor(block / count);
+  const checkHeights = Array.from({ length: count }, (_, index) => index === count - 1 ? block - each * (count - 1) : each);
+  return { partHeight, checkHeights, block };
+}
+
+// ── 타설 엑셀(xlsx) 읽기: 라이브러리 없이 ZIP 중앙 디렉터리 → deflate-raw 풀기 → XML. 시트 하나만 읽습니다. ──
+async function readXlsxEntries(buffer, wanted) {
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  let end = -1;
+  for (let at = bytes.length - 22; at >= Math.max(0, bytes.length - 65557); at--) {
+    if (view.getUint32(at, true) === 0x06054b50) { end = at; break; }
+  }
+  if (end < 0) throw new Error("엑셀 파일(xlsx)을 읽지 못했습니다.");
+  const count = view.getUint16(end + 10, true);
+  let at = view.getUint32(end + 16, true);
+  const decoder = new TextDecoder();
+  const result = new Map();
+  for (let index = 0; index < count; index++) {
+    if (view.getUint32(at, true) !== 0x02014b50) throw new Error("엑셀 파일(xlsx)을 읽지 못했습니다.");
+    const method = view.getUint16(at + 10, true);
+    const size = view.getUint32(at + 20, true);
+    const nameLength = view.getUint16(at + 28, true), extraLength = view.getUint16(at + 30, true), commentLength = view.getUint16(at + 32, true);
+    const offset = view.getUint32(at + 42, true);
+    const name = decoder.decode(bytes.subarray(at + 46, at + 46 + nameLength));
+    at += 46 + nameLength + extraLength + commentLength;
+    if (!wanted(name)) continue;
+    const start = offset + 30 + view.getUint16(offset + 26, true) + view.getUint16(offset + 28, true);
+    const data = bytes.subarray(start, start + size);
+    if (method === 0) result.set(name, decoder.decode(data));
+    else if (method === 8) {
+      const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+      result.set(name, decoder.decode(await new Response(stream).arrayBuffer()));
+    } else throw new Error("엑셀 파일(xlsx)을 읽지 못했습니다.");
+  }
+  return result;
+}
+
+function xlsxXml(text) {
+  const document = new DOMParser().parseFromString(text, "application/xml");
+  if (document.getElementsByTagName("parsererror").length) throw new Error("엑셀 파일(xlsx)을 읽지 못했습니다.");
+  return document;
+}
+
+// 엑셀 날짜 일련번호(1899-12-30 기준) → "YYYY-MM-DD".
+function xlsxDateKey(value) {
+  const serial = Number(value);
+  if (!Number.isFinite(serial) || serial < 1) return "";
+  return new Date(Date.UTC(1899, 11, 30) + Math.floor(serial) * 86_400_000).toISOString().slice(0, 10);
+}
+
+// 시트 sheetName의 C 타설일·F 위치·J 타설량·M 규격·X 콘크리트 온도·Y 대기온도·Z 타설시간. 시트가 없으면 null.
+async function readLedgerWorkbook(buffer, sheetName) {
+  const base = await readXlsxEntries(buffer, name => ["xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl/sharedStrings.xml"].includes(name));
+  const workbook = xlsxXml(base.get("xl/workbook.xml") || "");
+  const sheet = [...workbook.getElementsByTagName("sheet")].find(node => (node.getAttribute("name") || "").trim() === sheetName);
+  if (!sheet) return null;
+  const relation = sheet.getAttribute("r:id") ||
+    sheet.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id");
+  const target = [...xlsxXml(base.get("xl/_rels/workbook.xml.rels") || "").getElementsByTagName("Relationship")]
+    .find(node => node.getAttribute("Id") === relation)?.getAttribute("Target") || "";
+  const path = target.startsWith("/") ? target.slice(1) : "xl/" + target.replace(/^\.\//, "");
+  const strings = base.has("xl/sharedStrings.xml")
+    ? [...xlsxXml(base.get("xl/sharedStrings.xml")).getElementsByTagName("si")].map(item =>
+      [...item.getElementsByTagName("t")].filter(node => node.parentNode?.localName !== "rPh").map(node => node.textContent).join(""))
+    : [];
+  const sheetText = (await readXlsxEntries(buffer, name => name === path)).get(path);
+  if (!sheetText) throw new Error("엑셀 시트를 읽지 못했습니다.");
+  const wantedColumns = { C: "date", F: "part", J: "volume", M: "spec", X: "concrete", Y: "air", Z: "time" };
+  const sheetXml = xlsxXml(sheetText);
+  // 위치(F) 칸이 아래 행과 병합된 타설은 아래 행에 두 번째 측정(콘크리트·대기 온도, 다른 규격)이 있습니다
+  // (예: 2026 탭 590~591행, 같은 타설에 17.8℃·5℃와 15.2℃·8℃). 그 행은 위 행의 measures에 붙입니다.
+  const mergedPartRows = new Map();
+  for (const merge of sheetXml.getElementsByTagName("mergeCell")) {
+    const match = /^F(\d+):F(\d+)$/.exec(merge.getAttribute("ref") || "");
+    if (!match) continue;
+    for (let line = Number(match[1]) + 1; line <= Number(match[2]); line++) mergedPartRows.set(line, Number(match[1]));
+  }
+  const rows = [];
+  const byLine = new Map();
+  for (const rowNode of sheetXml.getElementsByTagName("row")) {
+    const row = { row: Number(rowNode.getAttribute("r")) };
+    for (const cell of rowNode.getElementsByTagName("c")) {
+      const column = /^([A-Z]+)\d+$/.exec(cell.getAttribute("r") || "")?.[1];
+      const name = wantedColumns[column];
+      if (!name) continue;
+      const type = cell.getAttribute("t");
+      const raw = type === "inlineStr" ? [...cell.getElementsByTagName("t")].map(node => node.textContent).join("")
+        : cell.getElementsByTagName("v")[0]?.textContent ?? "";
+      row[name] = type === "s" ? strings[Number(raw)] ?? "" : raw;
+    }
+    row.date = xlsxDateKey(row.date);
+    const head = byLine.get(mergedPartRows.get(row.row));
+    if (head && !String(row.part || "").trim() && (!row.date || row.date === head.date)) {
+      head.measures.push({ concrete: row.concrete, air: row.air, spec: row.spec });
+      continue;
+    }
+    if (row.date && String(row.part || "").trim()) {
+      row.measures = [];
+      rows.push(row);
+      byLine.set(row.row, row);
+    }
+  }
+  return rows;
+}
+
+// 시험·점검용(서버에 닿지 않는 계산만).
+window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledgerForecastRise, ledgerTableRise, ledgerFromRow,
+  mergeLedgerValues, normalizeLedgerRecord, ledgerCheckRows, ledgerDecimal, hanjungLedgerContent, ledgerLayout, readLedgerWorkbook,
+  ledgerTidyPart, ledgerWrapPart });
 
   /* 한중 PDF 출력 */
   /* 한중 출력: 외부 라이브러리 없이 같은 스냅샷을 A4 PDF와 시스템 인쇄에 사용한다. */
@@ -12411,6 +12966,11 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
         forecastAssessment: normalizeForecastAssessment(input.forecastAssessment),
         facility: Object.fromEntries(["near", "far"].flatMap(key =>
           input.facility?.[key] instanceof Blob ? [[key, input.facility[key]]] : [])),
+        ledger: normalizeLedgerRecord(input.ledger),
+        withLedger: input.withLedger === true,
+        // 양생관리 현황(붙임 4): 보이는 일차가 모두 기온 상승 대기인 대지는 붙이지 않습니다(사용자 2026-12-22 ‘현황도 빼’).
+        withForm: input.withForm !== false,
+        ledgerMethod: text(input.ledgerMethod),
       });
     }
 
@@ -12535,11 +13095,14 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
       return time ? `(조회일 : ${time} 예보)` : "";
     }
 
+    // 3시간 형식 증빙 쪽도 사진대지 쪽과 같은 12px/mm로 그립니다(2026-12-21 ‘다 고쳐’: 전에는 6px/mm라 글자와 기상청
+    // 그림(시간별 원본 1606px이 약 1063px로)이 사진대지보다 거칠었음). 배치는 예전 단위 그대로, 화소만 늘립니다.
     function createForecastCanvas(pourDate, issuedAt, area, title) {
       const canvas = document.createElement("canvas");
-      canvas.width = WIDTH;
-      canvas.height = HEIGHT;
+      canvas.width = WIDTH * FORECAST_PAGE_DENSITY;
+      canvas.height = HEIGHT * FORECAST_PAGE_DENSITY;
       const ctx = getExportCanvasContext(canvas);
+      ctx.scale(FORECAST_PAGE_DENSITY, FORECAST_PAGE_DENSITY);
       ctx.imageSmoothingQuality = "high";
       ctx.fillStyle = "#fff";
       ctx.fillRect(0, 0, WIDTH, HEIGHT);
@@ -12888,6 +13451,7 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
     const pastObservationMetricsShift = -17.25;
     const pastObservationRuleShift = -21;
     const pastObservationDensity = 2;
+    const FORECAST_PAGE_DENSITY = 2;
     const pastObservationBottom = 297 - 12;
     const pastObservationGap = 8;
 
@@ -13136,7 +13700,8 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
 
     async function getForecastPages(snapshot, sections, shouldAbort) {
       if (!sections.every(section => section.src instanceof Blob)) return renderForecastPages(snapshot, sections, shouldAbort);
-      const key = imageSignature([snapshot.pourDate, snapshot.forecastAssessment, sections], true);
+      // 배율을 열쇠에 넣어, 이 기기에 둔 예전 6px/mm 쪽을 다시 쓰지 않습니다(앱 판 번호는 배포 때만 바뀜).
+      const key = imageSignature([snapshot.pourDate, snapshot.forecastAssessment, sections, { density: FORECAST_PAGE_DENSITY }], true);
       let pages = forecastPageCache.get(key) ?? await forecastPageDeviceCache.read(key);
       if (!pages) {
         pages = await renderForecastPages(snapshot, sections, shouldAbort);
@@ -13186,19 +13751,11 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
     const formPageCache = new Map();
     let formHeadline = null;
 
-    // 윈도 크롬은 설치된 HY헤드라인M을 font-family 이름으로는 못 찾고 local()로는 찾습니다(2026-12-17 확인).
-    // 글꼴이 없는 기기는 맑은 고딕 굵게(사진대지 제목과 같은 대체 글꼴)로 그립니다.
+    // 제목 글꼴은 사진대지 제목과 같은 것을 씁니다(ensurePrintTitleFont). 없는 기기는 맑은 고딕 굵게.
     function loadFormHeadline() {
-      formHeadline ??= (async () => {
-        try {
-          const face = new FontFace("HanjungFormHeadline", 'local("HY헤드라인M"), local("HYHeadLine-Medium")');
-          await face.load();
-          document.fonts.add(face);
-          return { head: '"HanjungFormHeadline", "Malgun Gothic", sans-serif', headWeight: "" };
-        } catch {
-          return { head: '"Malgun Gothic", "Apple SD Gothic Neo", sans-serif', headWeight: "bold" };
-        }
-      })();
+      formHeadline ??= ensurePrintTitleFont().then(() => printTitleFontLoaded
+        ? { head: `"${PRINT_TITLE_FONT_ALIAS}", "Malgun Gothic", sans-serif`, headWeight: "" }
+        : { head: '"Malgun Gothic", "Apple SD Gothic Neo", sans-serif', headWeight: "bold" });
       return formHeadline;
     }
 
@@ -13222,14 +13779,16 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
-      drawFormPage(ctx, scale, content, images, { body: `"휴먼명조", ${PRINT_BODY_FONT_FAMILY}`, ...headline });
+      // 본문은 사진대지와 같은 글꼴(2026-12-21: 전에는 휴먼명조가 먼저라 한글이 깔린 PC만 휴먼명조, 나머지는 바탕체였음).
+      drawFormPage(ctx, scale, content, images, { body: PRINT_BODY_FONT_FAMILY, ...headline });
       const page = await canvasToJpegDataUrl(canvas, PRINT_EXPORT_JPEG_QUALITY);
       formPageCache.set(key, page);
       if (formPageCache.size > 3) formPageCache.delete(formPageCache.keys().next().value);
       return page;
     }
 
-    function drawFormPage(ctx, scale, content, images, fonts) {
+    // 양식 쪽 그리기 도구(현황·관리대장 공용): HWPUNIT 좌표 → 쪽 그림 픽셀, 선·칸·글자.
+    function formDrawTools(ctx, scale, fonts) {
       const px = hu => hu / FORM_HU_PER_MM * scale;
       const X = hu => FORM_BODY_LEFT_MM * scale + px(hu);
       const Y = hu => FORM_BODY_TOP_MM * scale + px(hu);
@@ -13247,13 +13806,13 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
         if (sides.includes("l")) line(width, x1, y1, x1, y2);
         if (sides.includes("r")) line(width, x2, y1, x2, y2);
       };
-      const setFont = (size, head = false, bold = false) => {
+      const setFont = (size, head = false, bold = false, family = "") => {
         const weight = head ? (bold ? "bold" : fonts.headWeight || "normal") : bold ? "bold" : "normal";
-        ctx.font = `${weight} ${px(size)}px ${head ? fonts.head : fonts.body}`;
+        ctx.font = `${weight} ${px(size)}px ${family || (head ? fonts.head : fonts.body)}`;
       };
       // 앞 공백은 글자 크기의 반(한글 양식의 공백 폭)으로 들여 씁니다.
-      const write = (value, left, baseline, size, { head = false, bold = false, align = "left", tracking = 0, maxRight = 0 } = {}) => {
-        setFont(size, head, bold);
+      const write = (value, left, baseline, size, { head = false, bold = false, align = "left", tracking = 0, maxRight = 0, family = "" } = {}) => {
+        setFont(size, head, bold, family);
         const lead = value.length - value.trimStart().length;
         const body = value.trimStart();
         const chars = splitPrintTextChars(body);
@@ -13278,20 +13837,28 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
           ctx.save();
           ctx.translate(x, Y(baseline));
           ctx.scale(fit.scaleX, 1);
-          if (fit.offsets) splitPrintTextChars(text).forEach((char, index) => ctx.fillText(char, fit.offsets[index] * px(size), 0));
-          else ctx.fillText(text, 0, 0);
+          const nudge = text.includes("+") ? getPrintPlusNudge(ctx) : 0;
+          if (fit.offsets) splitPrintTextChars(text).forEach((char, index) =>
+            ctx.fillText(char, fit.offsets[index] * px(size) + (char === "+" ? nudge : 0), 0));
+          else fillPrintTextRun(ctx, text, 0, 0);
           ctx.restore();
           return { x, width: fit.width * fit.scaleX };
         }
         if (tracking) {
           let position = x;
+          const nudge = body.includes("+") ? getPrintPlusNudge(ctx) : 0;
           chars.forEach((char, index) => {
-            ctx.fillText(char, position, Y(baseline));
+            ctx.fillText(char, position + (char === "+" ? nudge : 0), Y(baseline));
             position += advances[index] + spacing;
           });
-        } else ctx.fillText(body, x, Y(baseline));
+        } else fillPrintTextRun(ctx, body, x, Y(baseline));
         return { x, width: width * scaleX, offsets };
       };
+      return { px, X, Y, line, box, setFont, write };
+    }
+
+    function drawFormPage(ctx, scale, content, images, fonts) {
+      const { px, X, Y, line, box, setFont, write } = formDrawTools(ctx, scale, fonts);
       ctx.save();
       ctx.fillStyle = "#000";
       ctx.strokeStyle = "#000";
@@ -13360,6 +13927,154 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
       ctx.restore();
     }
 
+    // 한중콘크리트 관리대장 쪽(맨 앞, 2026-12-22). 자리·크기·선·글자 크기는 붙임 3 원본 hwpx의 수치(HWPUNIT)입니다: 표는 18줄 ×
+    // 15칸(점검일지 두 칸도 같은 표의 칸), 왼쪽 140·위 9351+140에서 시작합니다. 글꼴은 현황 쪽과 같은 규칙(본문 바탕체,
+    // 제목 HY헤드라인M, 원본의 한양중고딕 줄은 맑은 고딕).
+    const LEDGER_COLUMNS = [0, 1405, 6418, 6984, 10772, 14211, 19535, 24107, 24859, 25705, 30271, 34683, 37667, 42780, 47893, 49414];
+    const LEDGER_TABLE_TOP = 9351 + 140;
+    // 원본 테두리(borderFill)별 선 굵기(mm, 0은 없음): 왼쪽·오른쪽·위·아래.
+    const LEDGER_BORDERS = { 4: [0.12, 0.12, 0.12, 0.12], 6: [0.12, 0.12, 0, 0], 7: [0.12, 0.3, 0.12, 0.12], 8: [0.3, 0.12, 0.12, 0.12],
+      9: [0.3, 0.3, 0.3, 0.12], 10: [0.3, 0.3, 0.12, 0], 11: [0.3, 0.12, 0, 0], 12: [0.12, 0.3, 0, 0], 13: [0.3, 0.3, 0, 0.3] };
+    const LEDGER_GOTHIC = '"Malgun Gothic", "Apple SD Gothic Neo", sans-serif';
+    const ledgerPageCache = new Map();
+
+    async function renderLedgerPage(snapshot, shouldAbort) {
+      // 줄나눔이 글자 폭을 재므로 본문 글꼴을 먼저 받습니다.
+      const [headline] = await Promise.all([loadFormHeadline(), ensurePrintBodyFont()]);
+      if (shouldAbort()) return null;
+      const content = ledgerContentOf(snapshot);
+      const key = JSON.stringify(content);
+      const cached = ledgerPageCache.get(key);
+      if (cached) return cached;
+      const scale = PRINT_MM_SCALE_OUTPUT;
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(PRINT_PAGE_WIDTH_MM * scale);
+      canvas.height = Math.round(PRINT_PAGE_HEIGHT_MM * scale);
+      const ctx = getExportCanvasContext(canvas, { alpha: false });
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      drawLedgerPage(ctx, scale, content, { body: PRINT_BODY_FONT_FAMILY, ...headline });
+      const page = await canvasToJpegDataUrl(canvas, PRINT_EXPORT_JPEG_QUALITY);
+      ledgerPageCache.set(key, page);
+      if (ledgerPageCache.size > 3) ledgerPageCache.delete(ledgerPageCache.keys().next().value);
+      return page;
+    }
+
+    function drawLedgerPage(ctx, scale, content, fonts) {
+      const tools = formDrawTools(ctx, scale, fonts);
+      const { px, X, Y, line, box, setFont } = tools;
+      // 양식의 ‘․’(한 점 이끌기표)는 한글에서 가운데 점으로 보이지만 바탕체 그림에서는 바닥 점이라 쪽 그림만 ‘·’로 씁니다.
+      const write = (value, ...rest) => tools.write(String(value).replaceAll("\u2024", "\u00b7"), ...rest);
+      ctx.save();
+      ctx.fillStyle = "#000";
+      ctx.strokeStyle = "#000";
+      ctx.textBaseline = "alphabetic";
+      ctx.textAlign = "left";
+      // 붙임 3 머리표(왼쪽 정렬 줄, 바깥 여백 140): 파란 칸 6252 · 사이 565 · 제목 칸 41088, 높이 2731.
+      const tableLeft = 140, tableTop = 140, tableBottom = tableTop + 2731;
+      const blueRight = tableLeft + 6252, titleLeft = blueRight + 565, titleRight = tableLeft + 47905;
+      ctx.fillStyle = "#000080";
+      ctx.fillRect(X(tableLeft), Y(tableTop), X(blueRight) - X(tableLeft), Y(tableBottom) - Y(tableTop));
+      ctx.fillStyle = "#000";
+      box(0.12, tableLeft, tableTop, blueRight, tableBottom);
+      box(0.3, blueRight, tableTop, titleLeft, tableBottom, "lr");
+      box(0.3, titleLeft, tableTop, titleRight, tableBottom);
+      const headBaseline = tableTop + 141 + (2731 - 282 - 1600) / 2 + 1360;
+      ctx.fillStyle = "#fff";
+      write("붙임 3", (tableLeft + blueRight) / 2, headBaseline, 1600, { head: true, align: "center" });
+      ctx.fillStyle = "#000";
+      write("한중콘크리트 관리대장", titleLeft + 141 + 400, headBaseline, 1600, { head: true });
+      // 큰 제목(24pt 굵게, 밑줄).
+      const title = write("한중콘크리트 관리대장", FORM_BODY_WIDTH / 2, 5511 + 2040, 2400, { head: true, bold: true, align: "center" });
+      line(0.4, title.x, Y(5511 + 2040 + 260), title.x + title.width, Y(5511 + 2040 + 260));
+
+      const { partHeight, checkHeights } = ledgerLayout(content);
+      const heights = [3657, partHeight, 1982, 1982, 2199, 2215, 2161, 2281, 3864, 3476, 2158, 2158, ...checkHeights, 12037];
+      const tops = [LEDGER_TABLE_TOP];
+      for (const height of heights) tops.push(tops[tops.length - 1] + height);
+      const label = (t, size = 1100) => ({ t, size, bold: true, track: -0.05 });
+      const value = (t, extra = {}) => ({ t, size: 1100, bold: true, track: -0.05, ...extra });
+      const indented = t => value(t, { left: 748 });
+      const cells = [
+        [0, 0, 15, 1, 9, [{ t: "한중콘크리트 관리대장", size: 2000, bold: true }]],
+        [1, 0, 4, 1, 8, [label("타  설  위  치")]], [1, 4, 3, 1, 4, "part"], [1, 7, 4, 1, 4, [label("양 생 방 법")]],
+        [1, 11, 4, 1, 7, [{ t: content.method, size: 1100, track: -0.05 }]],
+        [2, 0, 4, 1, 8, [label("타  설  일  자")]], [2, 4, 3, 1, 4, [value(content.date)]],
+        [2, 7, 4, 1, 4, [label("타설시작 및 종료시각", 1000)]], [2, 11, 4, 1, 7, [value(content.time || "～")]],
+        [3, 0, 4, 1, 8, [label("콘크리트 종류")]], [3, 4, 3, 1, 4, [value(content.spec)]], [3, 7, 4, 1, 4, [label("타 설 수 량")]],
+        [3, 11, 4, 1, 7, [value(content.volume)]],
+        [4, 0, 4, 1, 8, [label("타설시 대기온도")]], [4, 4, 11, 1, 7, [indented(content.air)]],
+        [5, 0, 3, 2, 8, [label("콘크리트"), { ...label("온   도"), v: 1760 }]], [5, 3, 1, 1, 4, [label("생 산")]],
+        [5, 4, 11, 1, 7, [indented(content.production)]],
+        [6, 3, 1, 1, 4, [label("타 설")]], [6, 4, 11, 1, 7, [indented(content.placing)]],
+        [7, 0, 4, 1, 8, [label("양  생  기  간")]], [7, 4, 11, 1, 7, [indented(content.curing)]],
+        [8, 0, 4, 1, 8, [label("양생종료 후"), { ...label("압축강도"), v: 1760 }]],
+        [8, 4, 11, 1, 7, [indented(content.demold),
+          { t: "  ※ 현장 양생조건과 동일하게 양생한 공시체의 압축강도", size: 1000, left: 748, v: 1760, family: LEDGER_GOTHIC, track: -0.01 }]],
+        [9, 0, 15, 1, 10, [{ t: "양생관리 점검일지", size: 1300, bold: true, track: -0.05 }]],
+        [10, 0, 1, 2, 11, []], [10, 1, 1, 2, 4, [label("일 자")]], [10, 2, 3, 2, 4, [label("시 간(주간)")]], [10, 5, 3, 1, 4, [label("확 인")]],
+        [10, 8, 1, 2, 6, []], [10, 9, 1, 2, 4, [label("일 자")]], [10, 10, 2, 2, 4, [label("시 간(야간)")]], [10, 12, 2, 1, 4, [label("확 인")]],
+        [10, 14, 1, 2, 12, []],
+        [11, 5, 1, 1, 4, [label("책임자")]], [11, 6, 2, 1, 4, [label("감독원")]], [11, 12, 1, 1, 4, [label("책임자")]], [11, 13, 1, 1, 4, [label("감독원")]],
+      ];
+      const first = 12, count = checkHeights.length;
+      cells.push([first, 0, 1, count, 11, []], [first, 8, 1, count, 6, []], [first, 14, 1, count, 12, []]);
+      for (let index = 0; index < count; index++) {
+        const row = content.checks[index] || {};
+        const small = t => [{ t: t || "", size: 1000 }];
+        cells.push([first + index, 1, 1, 1, 4, small(row.dayDate)], [first + index, 2, 3, 1, 4, small(row.dayTime)],
+          [first + index, 5, 1, 1, 4, []], [first + index, 6, 2, 1, 4, []],
+          [first + index, 9, 1, 1, 4, small(row.nightDate)], [first + index, 10, 2, 1, 4, small(row.nightTime)],
+          [first + index, 12, 1, 1, 4, []], [first + index, 13, 1, 1, 4, []]);
+      }
+      const note = { size: 1100, left: 1124 };
+      cells.push([first + count, 0, 15, 1, 13, [
+        { ...note, t: "※ 최소 5일간, 일 2회 이상(주, 야간) 감독원 및 양생관리 책임자 점검․확인", bold: true, family: LEDGER_GOTHIC },
+        { ...note, t: content.attachment, bold: true, v: 4400 },
+        { ...note, t: "           2. 양생사진첩", bold: true, v: 6160 },
+        { ...note, t: "           3. 양생관련 도면", bold: true, v: 7920 },
+        { ...note, t: "           4. 압축강도시험 결과치", bold: true, v: 9680 },
+      ]]);
+      const strokes = [];
+      for (const [row, column, columns, rows, border, lines] of cells) {
+        const left = 140 + LEDGER_COLUMNS[column], right = 140 + LEDGER_COLUMNS[column + columns];
+        const top = tops[row], bottom = tops[row + rows];
+        const [l, r, t, b] = LEDGER_BORDERS[border];
+        if (l) strokes.push([l, left, top, left, bottom]);
+        if (r) strokes.push([r, right, top, right, bottom]);
+        if (t) strokes.push([t, left, top, right, top]);
+        if (b) strokes.push([b, left, bottom, right, bottom]);
+        if (lines === "part") {
+          // 타설 위치: 줄마다 가운데. 칸보다 길면 칸 안에서 자간·장평을 줄이고 그래도 넘치면 말줄임(현황 쪽과 같은 규칙).
+          const parts = content.parts;
+          const size = LEDGER_PART_SIZES.includes(content.partSize) ? content.partSize : 1100;
+          const contentHeight = (Math.max(1, parts.length) - 1) * size * 1.6 + size;
+          const start = top + 141 + (bottom - top - 282 - contentHeight) / 2;
+          parts.forEach((part, index) => {
+            const baseline = start + index * size * 1.6 + size * 0.85;
+            setFont(size, false, true);
+            const width = splitPrintTextChars(part).reduce((sum, char) => sum + ctx.measureText(char).width, 0) * 0.95;
+            if (width <= px(right - left - 282)) write(part, (left + right) / 2, baseline, size, { bold: true, align: "center", tracking: -0.05 });
+            else write(part, left + 141, baseline, size, { bold: true, maxRight: right - 141 });
+          });
+          continue;
+        }
+        if (!lines.length) continue;
+        const contentHeight = Math.max(...lines.map(item => (item.v || 0) + item.size));
+        const start = top + 141 + (bottom - top - 282 - contentHeight) / 2;
+        for (const item of lines) {
+          if (!item.t) continue;
+          const baseline = start + (item.v || 0) + item.size * 0.85;
+          const options = { bold: Boolean(item.bold), tracking: item.track || 0, family: item.family || "" };
+          if (item.left !== undefined) write(item.t, left + 141 + item.left, baseline, item.size, options);
+          else write(item.t, (left + right) / 2, baseline, item.size, { ...options, align: "center" });
+        }
+      }
+      // 가는 선을 먼저, 굵은 선(0.3mm)을 나중에 그려 겹치는 곳은 굵은 선이 보입니다.
+      strokes.sort((a, b) => a[0] - b[0]).forEach(([width, x1, y1, x2, y2]) => line(width, X(x1), Y(y1), X(x2), Y(y2)));
+      ctx.restore();
+    }
+
     async function renderPages(snapshot, shouldAbort, onPhotoPages) {
       if (document.fonts?.ready) await document.fonts.ready;
       const slots = snapshot.photos.map((_, index) => index + 1);
@@ -13382,7 +14097,13 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
       });
       // Earlier misses on a long board must not evict pages this render can still reuse.
       const cachedPages = new Map(photoPageCache);
+      // 관리대장(붙임 3)이 맨 앞: 관리대장 → 사진대지 → 양생관리 현황 → 기상증빙(관리대장의 첨부 순서, 2026-12-22).
       const pages = [];
+      if (snapshot.withLedger) {
+        const ledger = await renderLedgerPage(snapshot, shouldAbort);
+        if (!ledger) return null;
+        pages.push(ledger);
+      }
       for (const group of getPrintPageGroups(photoType, printContext)) {
         if (shouldAbort()) return null;
         const page = await getPhotoPage(snapshot, group, printContext, shouldAbort, cachedPages);
@@ -13393,10 +14114,12 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
         if (onPhotoPages && !shouldAbort()) onPhotoPages(pages.slice());
       }
       if (shouldAbort()) return null;
-      const form = await renderFormPage(snapshot, shouldAbort);
-      if (!form) return null;
-      pages.push(form);
-      if (onPhotoPages && !shouldAbort()) onPhotoPages(pages.slice(), 1);
+      if (snapshot.withForm) {
+        const form = await renderFormPage(snapshot, shouldAbort);
+        if (!form) return null;
+        pages.push(form);
+        if (onPhotoPages && !shouldAbort()) onPhotoPages(pages.slice(), 1);
+      }
       const evidence = forecastImageSections(snapshot);
       if (evidence.length) {
         if (shouldAbort()) return null;
@@ -13568,7 +14291,7 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
         ? pastObservationPackage(snapshot, evidence) : forecastPackage(snapshot, evidence);
       return Object.freeze({
         snapshot, evidenceLabels: Object.freeze(evidenceLabels), pages: Object.freeze(pages), filename: name, pageCount: pages.length,
-        formPageCount: 1,
+        formPageCount: snapshot.withForm ? 1 : 0, ledgerPageCount: snapshot.withLedger ? 1 : 0,
         hasEmbeddedOriginals: attachments.length > 0,
         get blob() {
           if (!pdf) pdf = pdfBlob(pages, attachments, provenance);
@@ -13753,6 +14476,95 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
       return hwpxOneLinePara(section, `<hp:t>${hwpxText(HANJUNG_FORM_FOOTER)}</hp:t>`, HWPX_FOOTER_PARA, footerPara);
     }
 
+    // 관리대장 구역(맨 앞, 2026-12-22): 원본 붙임 3의 표에 글자만 넣습니다. 틀은 프로그램/도구/한중-관리대장-틀.py가 만든
+    // hanjung-ledger-template.js(번호를 바꾼 구역과 header에 덧붙일 정의). 점검일지는 날 수만큼 줄을 만들고(기본 5줄),
+    // 줄 높이는 쪽 그림과 같은 ledgerLayout이라 표 전체 높이가 원본과 같아 한 쪽에 들어갑니다.
+    const HWPX_LEDGER_TEMPLATE_URL = "./assets/hanjung-ledger-template.js?v=20261222-1";
+
+    function hwpxLedgerHeader(source, ledger) {
+      let header = source;
+      const grow = (pattern, open, expected, added, close) => {
+        const count = Number(pattern.exec(header)?.[1]);
+        if (count !== expected) throw new Error("한글 양식 원본이 예상과 다릅니다.");
+        const more = (added.match(new RegExp(`<hh:${open} id=`, "g")) || []).length;
+        if (!more) return;
+        header = hwpxReplace(header, pattern.exec(header)[0], pattern.exec(header)[0].replace(`"${count}"`, `"${count + more}"`));
+        header = hwpxReplace(header, close, added + close);
+      };
+      for (const [lang, added] of Object.entries(ledger.fonts)) {
+        const pattern = new RegExp(`<hh:fontface lang="${lang}" fontCnt="(\\d+)">`);
+        const count = Number(pattern.exec(header)?.[1]);
+        if (count !== ledger.base["font:" + lang]) throw new Error("한글 양식 원본이 예상과 다릅니다.");
+        const more = (added.match(/<hh:font id=/g) || []).length;
+        if (!more) continue;
+        const open = pattern.exec(header)[0];
+        const start = header.indexOf(open);
+        const end = header.indexOf("</hh:fontface>", start);
+        header = header.slice(0, start) + open.replace(`"${count}"`, `"${count + more}"`) +
+          header.slice(start + open.length, end) + added + header.slice(end);
+      }
+      grow(/<hh:borderFills itemCnt="(\d+)">/, "borderFill", ledger.base.borderFill, ledger.borderFill, "</hh:borderFills>");
+      grow(/<hh:charProperties itemCnt="(\d+)">/, "charPr", ledger.base.charPr, ledger.charPr, "</hh:charProperties>");
+      grow(/<hh:paraProperties itemCnt="(\d+)">/, "paraPr", ledger.base.paraPr, ledger.paraPr, "</hh:paraProperties>");
+      return header;
+    }
+
+    function hwpxLedgerPartSize(ledger, size) {
+      if (!size || size === 1100) return ledger;
+      const original = /<hh:charPr id="30" height="1100"[\s\S]*?<\/hh:charPr>/.exec(ledger.charPr)?.[0];
+      const run = 'charPrIDRef="30"><hp:t>@@part@@';
+      if (!original || !ledger.section.includes(run)) throw new Error("한글 양식 원본이 예상과 다릅니다.");
+      const id = ledger.base.charPr + (ledger.charPr.match(/<hh:charPr id=/g) || []).length;
+      return { ...ledger,
+        charPr: ledger.charPr + original.replace('id="30" height="1100"', `id="${id}" height="${size}"`),
+        section: hwpxReplace(ledger.section, run, `charPrIDRef="${id}"><hp:t>@@part@@`) };
+    }
+
+    function hwpxTokens(source, values) {
+      return source.replace(/@@(\w+)@@/g, (_, name) => {
+        if (!(name in values)) throw new Error("한글 양식 원본이 예상과 다릅니다.");
+        return values[name];
+      });
+    }
+
+    function hwpxLedgerSection(ledger, content) {
+      const { partHeight, checkHeights, block } = ledgerLayout(content);
+      const count = checkHeights.length;
+      const checks = checkHeights.map((height, index) => {
+        const row = content.checks[index] || {};
+        return hwpxTokens(index ? ledger.row : ledger.firstRow, {
+          row: String(12 + index), height: String(height), span: String(count), block: String(block),
+          dayDate: hwpxText(row.dayDate), dayTime: hwpxText(row.dayTime), nightDate: hwpxText(row.nightDate), nightTime: hwpxText(row.nightTime),
+        });
+      }).join("");
+      const tableHeight = [3657, partHeight, 1982, 1982, 2199, 2215, 2161, 2281, 3864, 3476, 2158, 2158, ...checkHeights, 12037]
+        .reduce((sum, value) => sum + value, 0);
+      return hwpxTokens(ledger.section, {
+        part: content.parts.map(hwpxText).join("<hp:lineBreak/>"), method: hwpxText(content.method), date: hwpxText(content.date),
+        time: hwpxText(content.time || "～"), spec: hwpxText(content.spec), volume: hwpxText(content.volume),
+        air: hwpxText(content.air), production: hwpxText(content.production), placing: hwpxText(content.placing),
+        curing: hwpxText(content.curing), demold: hwpxText(content.demold), attachment: hwpxText(content.attachment),
+        partHeight: String(partHeight), tableHeight: String(tableHeight), rowCount: String(12 + count + 1), lastRow: String(12 + count),
+        checks,
+      });
+    }
+
+    // 타설 위치 줄나눔용 폭 재기: 쪽 그림과 같은 글꼴(본문 바탕체 굵게 11pt)을 1100px로 재어 HWPUNIT 그대로 씁니다.
+    let ledgerMeasureContext = null;
+    function ledgerMeasurePart(text) {
+      ledgerMeasureContext ||= document.createElement("canvas").getContext("2d");
+      ledgerMeasureContext.font = `bold 1100px ${PRINT_BODY_FONT_FAMILY}`;
+      const chars = splitPrintTextChars(text);
+      // 쪽 그림이 ‘가운데 한 줄로 들어가는지’ 보는 셈과 같게(글자 폭 합 × 0.95).
+      return chars.reduce((sum, char) => sum + ledgerMeasureContext.measureText(char).width, 0) * 0.95;
+    }
+    function ledgerContentOf(snapshot) {
+      return hanjungLedgerContent({ pourDate: snapshot.pourDate, pourPart: snapshot.pourPart, ledger: snapshot.ledger,
+        ledgerMethod: snapshot.ledgerMethod, measure: ledgerMeasurePart,
+        // 기온 상승으로 인한 양생 대기 일차는 양생 일수·점검일지·온도기록 일수에서 뺍니다(사용자 결정 2026-12-22).
+        days: snapshot.photos.flatMap((photo, index) => photo.warmHold ? [] : [index]) });
+    }
+
     async function hwpxJpeg(source, label) {
       let bytes = source instanceof Blob ? new Uint8Array(await readBlobAsArrayBuffer(source))
         : decodeBase64Bytes(source.slice(source.indexOf(",") + 1));
@@ -13777,7 +14589,10 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
       const { pages, snapshot } = result;
       const evidenceCount = result.evidenceLabels.length;
       const formCount = result.formPageCount;
-      const photoCount = pages.length - evidenceCount - formCount;
+      const ledgerCount = result.ledgerPageCount || 0;
+      const ledger = global.HANJUNG_LEDGER_TEMPLATE;
+      if (ledgerCount && !ledger?.section) throw new Error("한글 양식을 불러오지 못했습니다. 화면을 다시 열어 주세요.");
+      const photoCount = pages.length - evidenceCount - formCount - ledgerCount;
       const images = [];
       const addImage = async (source, label) => {
         const image = await hwpxJpeg(source, label);
@@ -13792,8 +14607,14 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
         }
         return hwpxImageSection(formTemplate, pictures);
       };
-      const { header, ...paras } = hwpxHeader(template.get("Contents/header.xml"), 1 + (formCount ? 1 : 0) + (evidenceCount ? 1 : 0));
-      const sections = [await pageSection(pages.slice(0, photoCount))];
+      // 타설 위치를 10·9pt로 줄였으면 그 크기의 글자 모양(11pt 원본 30번을 본뜬 것)을 하나 더 붙여 씁니다.
+      if (ledgerCount) await ensurePrintBodyFont();
+      const ledgerContent = ledgerCount ? ledgerContentOf(snapshot) : null;
+      const ledgerUsed = ledgerCount ? hwpxLedgerPartSize(ledger, ledgerContent.partSize) : null;
+      const baseHeader = ledgerCount ? hwpxLedgerHeader(template.get("Contents/header.xml"), ledgerUsed) : template.get("Contents/header.xml");
+      const { header, ...paras } = hwpxHeader(baseHeader, (ledgerCount ? 1 : 0) + 1 + (formCount ? 1 : 0) + (evidenceCount ? 1 : 0));
+      const sections = ledgerCount ? [hwpxLedgerSection(ledgerUsed, ledgerContent)] : [];
+      sections.push(await pageSection(pages.slice(ledgerCount, ledgerCount + photoCount)));
       if (formCount) {
         const pictures = {};
         for (const key of ["near", "far"]) {
@@ -13804,7 +14625,7 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
         }
         sections.push(hwpxFormSection(formTemplate, hanjungFormContent(snapshot), pictures, paras));
       }
-      if (evidenceCount) sections.push(await pageSection(pages.slice(photoCount + formCount)));
+      if (evidenceCount) sections.push(await pageSection(pages.slice(ledgerCount + photoCount + formCount)));
       const sectionNames = sections.map((_, index) => `Contents/section${index}.xml`);
       const imageItems = images.map((_, index) =>
         `<opf:item id="image${index + 1}" href="BinData/image${index + 1}.jpg" media-type="image/jpg" isEmbeded="1"/>`).join("");
@@ -13817,7 +14638,7 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
       const sectionPart = '<rdf:Description rdf:about=""><ns0:hasPart xmlns:ns0="http://www.hancom.co.kr/hwpml/2016/meta/pkg#" rdf:resource="Contents/section0.xml"/></rdf:Description><rdf:Description rdf:about="Contents/section0.xml"><rdf:type rdf:resource="http://www.hancom.co.kr/hwpml/2016/meta/pkg#SectionFile"/></rdf:Description>';
       const rdf = hwpxReplace(template.get("META-INF/container.rdf"), sectionPart,
         sectionNames.map(name => sectionPart.replaceAll("Contents/section0.xml", name)).join(""));
-      const formIndex = formCount ? 1 : -1;
+      const formIndex = formCount ? (ledgerCount ? 2 : 1) : -1;
       const preview = formIndex > 0
         ? sections[formIndex].replace(/<hp:lineBreak\/>/g, "\n").replace(/<\/hp:p>/g, "\n").replace(/<[^>]+>/g, "")
           .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\n{3,}/g, "\n\n").trim().slice(0, 1000)
@@ -13840,7 +14661,8 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
       const generation = ++downloadGeneration;
       let result;
       try {
-        [result] = await Promise.all([build(snapshot), loadScript(HWPX_TEMPLATE_URL)]);
+        [result] = await Promise.all([build(snapshot), loadScript(HWPX_TEMPLATE_URL),
+          snapshot?.withLedger ? loadScript(HWPX_LEDGER_TEMPLATE_URL) : null]);
       } catch (error) {
         if (generation === downloadGeneration) throw error;
       }
@@ -14501,7 +15323,291 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
       applyWinterCuringMethodUi(board);
       applyWinterPourDateUi(board);
       renderLocalForecastArea(board, site);
+      renderLedger();
       renderSaveRetry();
+    }
+
+    // ── 한중콘크리트 관리대장 칸(대지 카드, 2026-12-22) ──
+    // 엑셀이 채우거나 손으로 적은 칸은 board.ledger에 저장돼 다른 기기와 같이 쓰입니다(서버는 payload를 그대로 보관).
+    // 손으로 고친 칸은 manual로 표시해 엑셀을 다시 읽어도 덮지 않고, 칸을 비우면 다시 엑셀 값을 받습니다.
+    const LEDGER_DECIMAL_FIELDS = new Set(["airMin", "airMax", "prodMin", "prodMax", "pourMin", "pourMax"]);
+    const ledgerDirty = new WeakSet();
+    let ledgerSaveTimer = 0;
+
+    function renderLedger() {
+      const panel = byId("winterLedger");
+      if (!panel) return;
+      const board = current();
+      const ledger = normalizeLedgerRecord(board?.ledger);
+      // 관리대장 칸은 관리자 모드에서만 보이고 고칩니다(화면은 body.admin-mode, 출력 쪽은 모드와 관계없음).
+      panel.hidden = Boolean(board) && !ledgerApplies(board);
+      const editable = Boolean(board && state.daySlotAdmin);
+      for (const input of panel.querySelectorAll("input[data-ledger]")) {
+        input.disabled = !editable;
+        const value = ledger[input.dataset.ledger] || "";
+        if (input.value !== value && document.activeElement !== input) input.value = value;
+      }
+    }
+
+    function handleLedgerInput(event) {
+      const input = event.target.closest?.("input[data-ledger]");
+      const board = current();
+      if (!input || !board || !state.daySlotAdmin) return;
+      const name = input.dataset.ledger;
+      if (!LEDGER_FIELDS.includes(name)) return;
+      let value = input.value.trim();
+      // 온도 칸은 입력을 마치면 소수 첫째 자리로 맞춥니다(‘9’ → ‘9.0’).
+      if (event.type === "change" && LEDGER_DECIMAL_FIELDS.has(name) && ledgerDecimal(value)) {
+        value = ledgerDecimal(value);
+        input.value = value;
+      }
+      const ledger = normalizeLedgerRecord(board.ledger);
+      if (ledger[name] !== value || Boolean(ledger.manual[name]) !== Boolean(value)) {
+        ledger[name] = value;
+        if (value) ledger.manual[name] = true;
+        else delete ledger.manual[name];
+        board.ledger = ledger;
+        ledgerDirty.add(board);
+      }
+      // 칸을 떠날 때(change) 저장하고, 치는 중에도 1.5초 멈추면 저장합니다(칸을 떠나기 전에 탭을 닫거나
+      // 관리자 모드를 꺼도 남게). 제목 저장 길(typing)은 부위만 쓰므로 쓰지 않습니다.
+      window.clearTimeout(ledgerSaveTimer);
+      if (event.type === "change") {
+        if (ledgerDirty.delete(board)) void updateBoard(board);
+        return;
+      }
+      ledgerSaveTimer = window.setTimeout(() => {
+        if (ledgerDirty.delete(board) && state.boards.get(board.id) === board) void updateBoard(board);
+      }, 1500);
+    }
+
+    // 대기 최고 = 대기온도(엑셀 Y) + 상승폭. 상승폭은 대지의 예보 지역·증빙에 쓰는 회차(온도 집계와 같은 고르기)의 3시간 예보,
+    // 서버에 그 날 예보가 없으면 10년 표.
+    // index: 한꺼번에 채울 때 날짜 범위로 한 번 읽은 숫자 사본(없으면 이 대지 날짜만 읽음, null이면 읽지 못한 것).
+    const LEDGER_FORECAST_FAILED = Symbol("forecast read failed");
+    async function ledgerAirRise(board, row, index) {
+      const time = parseLedgerPourTime(row.time);
+      if (!time) return null;
+      // 예보를 읽지 못했으면(연결 끊김·시간 초과) 대기 최고를 비워 둡니다. 10년 표로 채우면 ‘빈 칸만 채움’이라
+      // 다음에 다시 넣어도 예보 값으로 바뀌지 않기 때문입니다. 10년 표는 서버에 그날 예보가 없을 때만 씁니다.
+      if (index === LEDGER_FORECAST_FAILED) return null;
+      let rise = null;
+      try {
+        const area = localWeatherCaptureArea(board);
+        if (index === undefined) index = area && automaticForecastEvidence ? await readTallyEvidenceNumbers(board.pourDate, board.pourDate) : null;
+        else if (!area) index = null;
+        const record = index ? tallyPickFromNumbers(index, area, board.pourDate)?.record : null;
+        const points = record?.temperatureForecast?.days?.find?.(day => day?.date === board.pourDate)?.points;
+        rise = ledgerForecastRise(points, time.start, time.end);
+      } catch { return null; }
+      return rise ?? ledgerTableRise(time.start, time.end);
+    }
+
+    function isLedgerExcel(file) {
+      return /\.xlsx$/i.test(file?.name || "") || file?.type === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    }
+
+    // 타설 엑셀은 관리대장 줄에 끌어다 놓거나 붙여넣어 넣습니다(버튼 없음). 한 번 넣으면 이 기기에서 보이는 살아 있는
+    // 한중 대지 전부를 같은 규칙으로 채웁니다(사용자 지시 2026-12-22 ‘한꺼번에 채워’). 대지마다 타설일 연도의 시트를 읽고,
+    // 맞는 행이 하나로 정해질 때만 채우며, 바뀐 것이 없는 대지는 저장하지 않습니다. 이 기기에 요약만 있는 공유 대지(또는
+    // 서버보다 뒤처진 사본)는 바뀔 것이 있을 때만 목록에서 누를 때와 같은 길(refreshCloudBoards)로 받은 뒤 채웁니다.
+    let ledgerImportRunning = false;
+
+    // 보이는 일차가 모두 ‘기온 상승으로 인한 양생 대기’인 대지(한중 미적용)는 관리대장이 없습니다:
+    // 쪽을 붙이지 않고, 카드 칸을 숨기고, 엑셀로 채우지 않습니다(사용자 결정 2026-12-22 ‘기온 상승 대기 대지는 관리대장 빼’).
+    function ledgerApplies(board) {
+      const slots = visiblePhotoSlots(board);
+      return !(slots.length && slots.every(photo => photo?.warmHold));
+    }
+
+    function ledgerImportTargets() {
+      return winterListInventory().filter(board => accessible(board) && !board.deletedAt &&
+        isValidDateKey(board.pourDate) && /\S/u.test(board.part || ""));
+    }
+
+    // 이 기기에 있는 최신 전체 대지(서버보다 뒤처진 동기화 사본은 아님). 없으면 null.
+    function ledgerLocalBoard(id) {
+      const local = state.boards.get(id);
+      if (!local || !accessible(local) || local.deletedAt) return null;
+      const summary = sharedWinterCatalog.get(id);
+      if (summary && local.cloudLink?.author === accountScope() && !hasUnsavedWinterEdits(local) &&
+          summary.remoteRevision > local.cloudLink.remoteRevision) return null;
+      return restoreWinterStoredRecord("boards", local);
+    }
+
+    async function readLedgerSharedBoard(id) {
+      const [row] = await winterRoomRpc(cloud, "get", { p_id: safeSegment(id) });
+      return row?.id === id && row.payload?.schema === 1 && row.payload.board?.id === id ? row.payload.board : null;
+    }
+
+    async function importLedgerExcel(file) {
+      if (!file || !state.daySlotAdmin) return;
+      if (ledgerImportRunning) return report("타설 엑셀을 읽는 중입니다.");
+      ledgerImportRunning = true;
+      if (current()) byId("winterLedger").open = true;
+      try {
+        const buffer = await file.arrayBuffer();
+        const sheets = new Map();
+        const sheetRows = year => {
+          if (!sheets.has(year)) sheets.set(year, readLedgerWorkbook(buffer, year));
+          return sheets.get(year);
+        };
+        let filled = 0, noRow = 0, failed = 0;
+        // 1) 요약(타설일·부위)으로 먼저 맞춰, 맞는 행이 없는 대지는 받지 않습니다.
+        const plans = [];
+        const missingSheets = new Set();
+        for (const target of ledgerImportTargets()) {
+          const local = ledgerLocalBoard(target.id);
+          if (local && !ledgerApplies(local)) continue;
+          const year = target.pourDate.slice(0, 4);
+          const rows = await sheetRows(year);
+          if (!rows) missingSheets.add(year);
+          const match = rows && matchLedgerRow(rows, target.pourDate, target.part);
+          if (!match) noRow++;
+          else plans.push({ id: target.id, year, rows, pourDate: target.pourDate });
+        }
+        const dates = plans.map(plan => plan.pourDate).sort();
+        const index = plans.length && automaticForecastEvidence
+          ? await readTallyEvidenceNumbers(dates[0], dates[dates.length - 1]).catch(() => LEDGER_FORECAST_FAILED) : null;
+        // 2) 이 기기에 최신 전체본이 없는 대지는 공유본을 읽어 둡니다(관리대장 없는 대지 거르기·행 나눠 쓰기 세기에 씀).
+        for (const plan of plans) {
+          if (ledgerLocalBoard(plan.id)) continue;
+          try {
+            plan.remote = cloud ? await readLedgerSharedBoard(plan.id) : null;
+            if (!plan.remote) plan.failed = true;
+          } catch {
+            plan.failed = true;
+          }
+        }
+        // 엑셀 한 행을 관리대장이 있는 대지 둘 이상이 함께 쓰면 그 행의 수량은 대지별로 나눌 수 없어 비웁니다
+        // (행 글자 길이가 아니라 실제로 그 행에 맞은 대지 수로 셈, 2026-12-22 검토).
+        const rowUse = new Map();
+        for (const plan of plans) {
+          const board = plan.failed ? null : plan.remote || ledgerLocalBoard(plan.id);
+          if (!board) continue;
+          if (!ledgerApplies(board)) { plan.skip = true; continue; }
+          const match = matchLedgerRow(plan.rows, board.pourDate, board.part);
+          if (!match) { plan.noRow = true; continue; }
+          const key = plan.year + ":" + match.row.row;
+          rowUse.set(key, (rowUse.get(key) || 0) + 1);
+        }
+        const valuesFor = async (board, plan) => {
+          if (!ledgerApplies(board)) return "skip";
+          const match = matchLedgerRow(plan.rows, board.pourDate, board.part);
+          if (!match) return null;
+          const shared = (rowUse.get(plan.year + ":" + match.row.row) || 0) >= 2;
+          const rise = await ledgerAirRise(board, match.row, index);
+          return { values: ledgerFromRow(match.row, { partial: shared, rise }), source: { sheet: plan.year, row: match.row.row } };
+        };
+        // 3) 공유본에 바뀔 것이 있는 대지만 전체(사진 포함)를 받습니다.
+        const fetchIds = new Set();
+        for (const plan of plans) {
+          if (!plan.remote || plan.skip || plan.noRow || plan.failed) continue;
+          const next = await valuesFor(plan.remote, plan);
+          if (next === "skip") plan.skip = true;
+          else if (!next) plan.noRow = true;
+          else if (!mergeLedgerValues(plan.remote.ledger, next.values, next.source)) plan.same = true;
+          else fetchIds.add(plan.id);
+        }
+        if (fetchIds.size) {
+          // 다른 공유 읽기·올리기가 끝나기를 기다린 뒤 한 번에 받습니다(모두 차례로, 서버에 몰리지 않음).
+          const until = Date.now() + 60_000;
+          while ((state.busy.has("cloud") || cloudPollRunning) && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 150));
+          if (!state.busy.has("cloud") && !cloudPollRunning) await refreshCloudBoards(undefined, true, fetchIds);
+        }
+        // 4) 대지마다 다시 맞춰 합치고, 바뀐 대지만 기존 저장 길로 차례로 저장합니다(올리기는 저장 대기열이 하나씩).
+        for (const plan of plans) {
+          if (plan.skip) continue;
+          if (plan.failed) { failed++; continue; }
+          if (plan.noRow) { noRow++; continue; }
+          if (plan.same) continue;
+          const id = plan.id;
+          const busy = state.failed.has(id) || cloudImportCommit === id || pendingWinterBatchWrite?.board?.id === id ||
+            [...state.busy].some(task => task.startsWith("photo:" + id + ":"));
+          let board = busy ? null : ledgerLocalBoard(id);
+          if (!board) { failed++; continue; }
+          const next = await valuesFor(board, plan);
+          board = ledgerLocalBoard(id);
+          if (!board || state.failed.has(id)) { failed++; continue; }
+          if (next === "skip") continue;
+          if (!next) { noRow++; continue; }
+          const merged = mergeLedgerValues(board.ledger, next.values, next.source);
+          if (!merged) continue;
+          board.ledger = merged;
+          if (current() === board) renderLedger();
+          if (await updateBoard(board)) filled++;
+          else failed++;
+        }
+        // ‘채움’은 이번에 빈 칸을 하나라도 채운 대지 수입니다(이미 채워져 바뀔 것이 없는 대지는 세지 않음).
+        report(`타설 엑셀: ${filled}개 대지 채움` + (noRow ? `, ${noRow}개는 맞는 행 없음` : "") +
+          [...missingSheets].map(year => `, ${year} 시트 없음`).join("") +
+          (failed ? `, ${failed}개는 저장하지 못함` : ""), Boolean(failed));
+      } catch (error) {
+        report(error?.message && /엑셀/.test(error.message) ? error.message : "타설 엑셀을 읽지 못했습니다.", true);
+      } finally {
+        ledgerImportRunning = false;
+        renderLedger();
+      }
+    }
+
+    function bindLedger() {
+      const panel = byId("winterLedger");
+      if (!panel) return;
+      panel.addEventListener("input", handleLedgerInput);
+      panel.addEventListener("change", handleLedgerInput);
+      const carriesFiles = event => Array.from(event.dataTransfer?.types || []).includes("Files");
+      panel.addEventListener("dragover", event => {
+        if (!carriesFiles(event) || !state.daySlotAdmin || !current()) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        panel.classList.add("is-drop-target");
+      });
+      panel.addEventListener("dragleave", event => {
+        if (!panel.contains(event.relatedTarget)) panel.classList.remove("is-drop-target");
+      });
+      panel.addEventListener("drop", event => {
+        panel.classList.remove("is-drop-target");
+        if (!carriesFiles(event)) return;
+        event.preventDefault();
+        if (!state.daySlotAdmin || !current()) return;
+        const file = Array.from(event.dataTransfer.files || []).find(isLedgerExcel);
+        if (file) void importLedgerExcel(file);
+        else report("타설 엑셀(.xlsx) 파일을 놓아 주세요.", true);
+      });
+    }
+
+    // 관리대장 줄을 조금 벗어나 놓아도(일차 칸·빈 곳) 엑셀이면 관리대장으로 읽습니다. 사진 칸의 ‘사진 파일만’ 안내나
+    // 브라우저가 파일을 내려받는 일 없이. 끌어오는 중에는 파일 형식(items[].type)으로 엑셀인지 압니다.
+    const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    const draggingExcel = event => state.daySlotAdmin && Boolean(current()) &&
+      Array.from(event.dataTransfer?.items || []).some(item => item.kind === "file" && item.type === XLSX_TYPE);
+    document.addEventListener("dragover", event => {
+      if (!draggingExcel(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = "copy";
+      const panel = byId("winterLedger");
+      panel?.classList.toggle("is-drop-target", Boolean(panel.contains(event.target)));
+    }, true);
+    document.addEventListener("drop", event => {
+      if (!state.daySlotAdmin || !current() || document.querySelector("dialog[open]") || isViewerOpen()) return;
+      const file = Array.from(event.dataTransfer?.files || []).find(isLedgerExcel);
+      if (!file) return;
+      event.preventDefault();
+      event.stopPropagation();
+      byId("winterLedger")?.classList.remove("is-drop-target");
+      void importLedgerExcel(file);
+    }, true);
+
+    // 엑셀 파일을 복사해 붙여넣으면(Ctrl+V) 관리대장으로 읽어 대지 전부를 채웁니다(관리자 모드, 입력칸 안 제외).
+    function pasteLedgerExcel(event) {
+      if (!state.daySlotAdmin || !current() || document.querySelector("dialog[open]") || isViewerOpen()) return false;
+      if (event.target?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable=false])")) return false;
+      const file = Array.from(event.clipboardData?.files || []).find(isLedgerExcel);
+      if (!file) return false;
+      event.preventDefault();
+      void importLedgerExcel(file);
+      return true;
     }
 
     function renderSaveRetry() {
@@ -14604,6 +15710,7 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
       if (current()) {
         renderForm();
         renderPhotos();
+        schedulePreview();
       }
     }
 
@@ -14846,6 +15953,7 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
     }
 
     function renderPhotos(holdIndex) {
+      renderLedger();
       clearStartupDayPlaceholders();
       const active = current();
       if (Number.isInteger(holdIndex) && active && renderedWinterBoard === active) {
@@ -14856,6 +15964,9 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
             slot?.photo === photo && photo && !slot.retryImage && slot.blob === photo.blob &&
             slot.attached === hasPhotoAttachment(photo) && slot.usable === hasUsablePhoto(photo)) {
           slot.updateHold(winterPhotoHoldDisplay(photo), photo.warmHold === true);
+          // 모든 일차가 대기가 되거나 풀리면 근경·전경 칸이 빠지거나 돌아옵니다.
+          renderFacility();
+          winterDayWorkspace.sync();
           return;
         }
       }
@@ -15849,6 +16960,13 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
       const card = byId("winterFacilityCard");
       if (!card) return;
       const board = current();
+      // 보이는 일차가 모두 기온 상승 대기인 대지는 양생관리 현황 쪽이 없으므로 근경·전경 칸도 뺍니다(사진은 대지에 그대로,
+      // 일차를 하나 풀면 다시 보임, 2026-12-22). 칸이 없으면 일차 칸 고르기가 근경·전경 선택을 풉니다.
+      if (board && !ledgerApplies(board)) {
+        byId("summaryList")?.querySelector(":scope > .facility-thumbnail-slot")?.remove();
+        renderedFacility.clear();
+        return;
+      }
       const admin = state.daySlotAdmin && canManageWinterDaySlots();
       const usePicker = prefersPhotoPicker();
       const used = new Set();
@@ -18131,6 +19249,14 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
           day: index + 1, src: photo.blob, takenAt: photo.takenAt, snow: photo.snow, warmHold: photo.warmHold,
         })),
         facility: facilityOutput(board),
+        // 관리대장(붙임 3): 엑셀·카드에서 받은 칸과 양생 방법(보온 설비 이름, 없으면 보온/증기 이름).
+        ledger: board.ledger || null,
+        // 관리대장 쪽은 관리자 모드에서만 미리보기·PDF·인쇄·한글 파일에 붙습니다(사용자 지시 2026-12-22).
+        withLedger: Boolean(state.daySlotAdmin) && ledgerApplies(board),
+        withForm: ledgerApplies(board),
+        // 양생관리 현황 쪽과 같은 이름(보온양생 → 고체연료). 보온 기구를 골랐으면 그 이름.
+        ledgerMethod: curingEquipmentLabel(board) || HANJUNG_FORM_HEATERS.get(winterCuringMethods.get(board.curingMethod))
+          || winterCuringMethods.get(board.curingMethod) || "",
         forecastImages: originalForecast || standalone ? forecast.images : [],
         forecastAssessment,
       };
@@ -18246,10 +19372,10 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
       // The evidence page keeps its slot from the first paint when the last result for this date and area had one.
       const evidenceSlot = available && forecastEvidenceExpected(board);
       if (state.pendingPreview) state.pendingPreview.evidenceSlot = evidenceSlot;
-      // 사진대지 쪽 + 양생관리 현황 1쪽(늘 붙음) + 기상증빙 쪽.
+      // 관리대장 1쪽(관리자 모드) + 사진대지 쪽 + 양생관리 현황 1쪽(모든 일차가 기온 상승 대기면 없음) + 기상증빙 쪽.
       setWorkspacePreviewMessage(area, message, { pending: Boolean(available), visible: state.previewVisible,
-        pages: available ? Math.ceil(visiblePhotoSlots(board).length / PRINT_PAGE_GROUP_SIZE) +
-          1 + (evidenceSlot ? 1 : 0) : 0 });
+        pages: available ? (state.daySlotAdmin && ledgerApplies(board) ? 1 : 0) + Math.ceil(visiblePhotoSlots(board).length / PRINT_PAGE_GROUP_SIZE) +
+          (ledgerApplies(board) ? 1 : 0) + (evidenceSlot ? 1 : 0) : 0 });
       if (!available) setPreviewEvidenceStatus(area, "");
       area.toggleAttribute("aria-busy", Boolean(available));
       renderVisiblePreview();
@@ -18316,7 +19442,7 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
             forecastSnapshot: Promise.resolve(proof).then(forecast => isCurrent() &&
               { ...outputData(board, forecast), showPourDate: false }),
             onPhotoPages: (pages, formPages = 0) => {
-              if (isCurrent()) renderWorkspacePreviewPages(area, pages, photos, [], true, formPages);
+              if (isCurrent()) renderWorkspacePreviewPages(area, pages, photos, [], true, formPages, photos.withLedger ? 1 : 0);
             },
           });
           if (state.previewToken !== token || current() !== board) return;
@@ -18324,7 +19450,7 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
             state.pendingPreview = pending;
             return;
           }
-          renderWorkspacePreviewPages(area, result.pages, photos, result.evidenceLabels, false, result.formPageCount);
+          renderWorkspacePreviewPages(area, result.pages, photos, result.evidenceLabels, false, result.formPageCount, result.ledgerPageCount);
           if (board.part?.trim()) rememberForecastEvidence(board, Boolean(result.evidenceLabels?.length));
         } catch (error) {
           if (state.previewToken !== token || current() !== board) return;
@@ -18632,6 +19758,7 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
       const on = (id, type, handler) => byId(id)?.addEventListener(type, handler);
       bindSeasonPeriod();
       bindWinterTally();
+      bindLedger();
       const search = event => {
         if (event.isComposing) return;
         const input = event.currentTarget;
@@ -18754,7 +19881,7 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
         if (event.key === "Escape") clearPhotoPasteSlot();
       });
       document.addEventListener("paste", event => {
-        if (event.defaultPrevented || pasteFacility(event)) return;
+        if (event.defaultPrevented || pasteLedgerExcel(event) || pasteFacility(event)) return;
         const slot = state.pasteSlot;
         if (slot && (!slot.button.isConnected || slot.board !== current() || slot.board?.photos[slot.index] !== slot.photo) ||
             document.querySelector("dialog[open]") || !byId("photoViewer").hidden) {
@@ -19927,10 +21054,11 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
       return winterRoomRpc(room, "get", { p_id: id });
     }
 
-    async function refreshCloudBoards(onSelectedReady, background = false) {
+    // importIds: 타설 엑셀 한꺼번에 채우기가 고른 공유 대지들(선택과 관계없이 같은 길로 이 기기에 받음, 2026-12-22).
+    async function refreshCloudBoards(onSelectedReady, background = false, importIds = null) {
       if (!cloud || state.busy.has("cloud")) return;
       const author = accountScope();
-      const recovery = requestedDraftRecovery;
+      const recovery = importIds ? null : requestedDraftRecovery;
       let recoveryError = "";
       backgroundCloudTransfer = background || typeof onSelectedReady === "function";
       startupCloudRefresh = typeof onSelectedReady === "function";
@@ -19941,7 +21069,7 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
       let refreshed = false;
       try {
         const selected = linkedId;
-        const ids = recovery ? (recovery.id === state.active && recovery.scope === author ? [recovery.id] : []) :
+        const ids = importIds ? [...importIds] : recovery ? (recovery.id === state.active && recovery.scope === author ? [recovery.id] : []) :
           openLinkFirst ? [linkedId] : await readChangedCloudBoards();
         const imported = new Set();
         let displayedDuringRefresh = null;
@@ -19953,7 +21081,7 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
             linkedCatalogRead = refreshSharedWinterCatalog().then(() => null, error => error);
           }
           const [row] = await detail;
-          const stillSelected = () => (state.active || winterBoardParameter()) === id;
+          const stillSelected = () => importIds ? accountScope() === author : (state.active || winterBoardParameter()) === id;
           if (!stillSelected()) continue;
           if (!row || row.id !== id) {
             if (row) throw new Error("선택한 공유 대지를 확인할 수 없습니다.");
@@ -20082,7 +21210,7 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
               requestStoredWinterBoardRefresh(row.id);
             } else {
               if (error?.terminal) skippedCloudRevisions.set(row.id, row.revision);
-              if (stillSelected() && !recovering) report("공유본을 이 기기에 보관하지 못했습니다.", true);
+              if (stillSelected() && !recovering && !importIds) report("공유본을 이 기기에 보관하지 못했습니다.", true);
               console.warn("Could not import a shared winter board", error);
             }
           }

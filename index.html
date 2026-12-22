@@ -445,8 +445,8 @@
     </script>
     <script async src="./config.js?v=20261204-12" onload="finishWorkspaceConfig()" onerror="finishWorkspaceConfig()"></script>
     <style>html:not([data-season="hanjung"]) [data-season-only="hanjung"],html[data-season="hanjung"] [data-season-only="seojung"]{display:none!important}</style>
-  <link rel="stylesheet" href="./styles.css?v=20261221-3">
-    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261221-3">
+  <link rel="stylesheet" href="./styles.css?v=20261222-1">
+    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261222-1">
   </head>
   <body>
     <div class="app curing-workspace">
@@ -678,6 +678,24 @@
           </div>
 
           </form>
+          <details id="winterLedger" class="ledger-panel" data-season-only="hanjung">
+            <summary title="타설 엑셀 파일을 끌어다 놓거나 붙여넣으면 이 대지의 행을 읽습니다">관리대장</summary>
+            <div class="ledger-body">
+              <div class="ledger-grid">
+                <label class="ledger-field ledger-field-wide"><span>규격</span><input data-ledger="spec" type="text" maxlength="40" autocomplete="off" spellcheck="false" disabled></label>
+                <label class="ledger-field"><span>수량(m3)</span><input data-ledger="volume" type="text" inputmode="decimal" maxlength="40" autocomplete="off" spellcheck="false" disabled></label>
+                <label class="ledger-field"><span>타설 시작</span><input data-ledger="pourStart" type="text" maxlength="40" autocomplete="off" spellcheck="false" disabled></label>
+                <label class="ledger-field"><span>타설 종료</span><input data-ledger="pourEnd" type="text" maxlength="40" autocomplete="off" spellcheck="false" disabled></label>
+                <label class="ledger-field"><span>대기 최저</span><input data-ledger="airMin" type="text" maxlength="40" autocomplete="off" spellcheck="false" disabled></label>
+                <label class="ledger-field"><span>대기 최고</span><input data-ledger="airMax" type="text" maxlength="40" autocomplete="off" spellcheck="false" disabled></label>
+                <label class="ledger-field"><span>생산 최저</span><input data-ledger="prodMin" type="text" maxlength="40" autocomplete="off" spellcheck="false" disabled></label>
+                <label class="ledger-field"><span>생산 최고</span><input data-ledger="prodMax" type="text" maxlength="40" autocomplete="off" spellcheck="false" disabled></label>
+                <label class="ledger-field"><span>타설 최저</span><input data-ledger="pourMin" type="text" maxlength="40" autocomplete="off" spellcheck="false" disabled></label>
+                <label class="ledger-field"><span>타설 최고</span><input data-ledger="pourMax" type="text" maxlength="40" autocomplete="off" spellcheck="false" disabled></label>
+                <label class="ledger-field"><span>탈형 강도(MPa)</span><input data-ledger="demoldStrength" type="text" inputmode="decimal" maxlength="40" autocomplete="off" spellcheck="false" disabled></label>
+              </div>
+            </div>
+          </details>
           </div>
           <div class="board-notices">
             <p id="syncStatus" role="status"></p>
