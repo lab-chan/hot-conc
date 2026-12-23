@@ -3479,13 +3479,15 @@ body:not(.admin-mode) .admin-only {
   .facility-thumbnail-half { display: grid; place-items: center; min-width: 0; min-height: 0; background: #e7edf2; overflow: hidden; }
   .facility-thumbnail-half .day-thumbnail-status { padding-inline: 1px; font-size: 10.5px; }
   .facility-thumbnail-img { display: block; width: 100%; height: 100%; object-fit: cover; }
-  /* 일차가 많아 줄이 옆으로 밀려도 근경·전경 칸은 오른쪽 끝에 붙어 늘 보임(일차가 적으면 마지막 일차 바로 옆). */
-  .day-workspace .summary-list > .facility-thumbnail-slot { position: sticky; inset-inline-end: 0; z-index: 3; background: var(--surface); box-shadow: -5px 0 0 var(--surface); }
+  /* 일차가 많아 줄이 옆으로 밀려도 근경·전경·표면·강도 두 칸(한 묶음, 두 칸 폭)은 오른쪽 끝에 붙어 늘 보임(일차가 적으면 마지막 일차 바로 옆). */
+  .day-workspace .summary-list > .extra-thumbnail-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-column: span 2; gap: 5px; min-width: 0; position: sticky; inset-inline-end: 0; z-index: 3; background: var(--surface); box-shadow: -5px 0 0 var(--surface); }
   .facility-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--line); }
   .facility-slot { min-width: 0; display: grid; align-content: start; }
   .facility-slot + .facility-slot { border-inline-start: 1px solid var(--line); }
   .facility-slot h4 { margin: 0; padding: 4px 8px; font-size: 14px; font-weight: 800; color: var(--ink); text-align: center; }
   .day-workspace .facility-slot .facility-preview { aspect-ratio: 23673 / 17131; min-height: 0; max-height: none; border-top: 1px solid var(--line); }
+  /* 표면·강도는 사진대지(120×80)에 찍히므로 화면도 일차 카드와 같은 3:2. */
+  .day-workspace .inspection-card .facility-slot .facility-preview { aspect-ratio: 3 / 2; }
   .day-workspace .facility-slot .photo-preview-button img { width: 100%; height: 100%; aspect-ratio: auto; object-fit: fill; }
   .facility-slot[data-photo-drop] .facility-preview { outline: 2px dashed currentColor; outline-offset: -3px; }
   .facility-slot .file-control { padding: 0 3px; }
@@ -3607,6 +3609,8 @@ body:not(.admin-mode) .admin-only {
   html[data-season="hanjung"] .day-workspace { --thumbnail-min-width: 64px; }
   /* 휴대폰 폭에서 3일차 + 근경·전경 네 칸이 한 줄에 다 보이게 4등분(일차가 더 많으면 옆으로 밀리고 근경·전경은 끝에 붙음). */
   html[data-season="hanjung"] .day-workspace .summary-list { grid-auto-columns: max(var(--thumbnail-min-width), calc((100% - 19px) / 4)); }
+  /* 표면·강도가 근경·전경 옆에 붙으면 3일차 + 두 칸이 다섯 칸이라 5등분(일차가 더 많으면 옆으로 밀리고 두 칸은 끝에 붙음). */
+  html[data-season="hanjung"] .day-workspace .summary-list:has(> .extra-thumbnail-group) { grid-auto-columns: max(54px, calc((100% - 24px) / 5)); }
 }
 
 @media screen and (max-width: 680px), screen and (pointer: coarse) {

@@ -7137,9 +7137,27 @@ function winterFacilitySlots(board) {
   return WINTER_FACILITY_KEYS.map(key => facility[key]).filter(slot => slot && typeof slot === "object");
 }
 
+// 표면·강도 사진 두 칸(사용자 결정 2026-12-23): 위 칸은 콘크리트 표면 온도(적외선 온도계) 측정 사진, 아래 칸은 탈형 압축강도 시험 사진.
+// 근경·전경과 같은 모양으로 board.inspection에 따로 두고, 일차(photos)와 양생 x/y에는 세지 않으며 사진대지 뒤 한 쪽으로 출력합니다.
+const WINTER_INSPECTION_KEYS = ["surface", "strength"];
+const WINTER_INSPECTION_LABELS = { surface: "표면", strength: "강도" };
+// 알림 문구용 이름(‘표면 사진…’만으로는 무엇인지 알기 어려움).
+const WINTER_INSPECTION_NAMES = { surface: "표면온도", strength: "탈형강도" };
+
+function winterInspectionSlots(board) {
+  const inspection = board?.inspection;
+  if (!inspection || typeof inspection !== "object") return [];
+  return WINTER_INSPECTION_KEYS.map(key => inspection[key]).filter(slot => slot && typeof slot === "object");
+}
+
+// 일차 밖에 두는 사진 칸 전부(근경·전경 + 표면·강도): 기기 저장·용량·공유 올리기·받기가 빠짐없이 다루도록 한 곳에서 모읍니다.
+function winterExtraSlots(board) {
+  return [...winterFacilitySlots(board), ...winterInspectionSlots(board)];
+}
+
 function winterBoardPhotoBytes(board) {
   return capturePhotoBytes(board.pendingCapture) + (board.photos || []).reduce((sum, photo) => sum + winterBlobBytes(photo?.blob), 0) +
-    winterFacilitySlots(board).reduce((sum, photo) => sum + winterBlobBytes(photo.blob), 0);
+    winterExtraSlots(board).reduce((sum, photo) => sum + winterBlobBytes(photo.blob), 0);
 }
 
 function readBlobAsArrayBuffer(blob) {
@@ -7160,6 +7178,10 @@ function mapWinterAttachmentRows(store, record, mapRow) {
   if (winterFacilitySlots(record).length) {
     board.facility = Object.fromEntries(Object.entries(record.facility).map(([key, row]) =>
       [key, WINTER_FACILITY_KEYS.includes(key) && row && typeof row === "object" ? mapRow(row) : row]));
+  }
+  if (winterInspectionSlots(record).length) {
+    board.inspection = Object.fromEntries(Object.entries(record.inspection).map(([key, row]) =>
+      [key, WINTER_INSPECTION_KEYS.includes(key) && row && typeof row === "object" ? mapRow(row) : row]));
   }
   return board;
 }
@@ -7208,7 +7230,7 @@ function restoreWinterStoredRecord(store, record) {
   if (store === "boards") {
     if (Array.isArray(record.photos)) record.photos.forEach(restoreRow);
     if (record.pendingCapture) restoreRow(record.pendingCapture);
-    winterFacilitySlots(record).forEach(restoreRow);
+    winterExtraSlots(record).forEach(restoreRow);
   } else if (store === "captures") restoreRow(record);
   else return record;
   delete record.storageBlobFormat;
@@ -8486,22 +8508,24 @@ function matchesBoardSearch(query, date, ...fields) {
     query.date.every((part, index) => !part || part === parts[index]);
 }
 
-function createDayWorkspace(summary, grid, clearPaste, checkSelectedPhoto, extraPanel = null) {
+function createDayWorkspace(summary, grid, clearPaste, checkSelectedPhoto, extraPanels = null) {
   let scope;
   let activeDay;
   let revealActive = false;
-  // The one extra thumbnail after the last day (한중 근경·전경) is not a day: it has no data-summary-day, so day
-  // lists, counts and the remembered day never include it. Choosing it hides the day cards and shows extraPanel.
-  let extraActive = false;
+  // The extra thumbnails after the last day (한중 근경·전경, 표면·강도) are not days: they have no data-summary-day, so day
+  // lists, counts and the remembered day never include them. Choosing one hides the day cards and shows its panel
+  // (extraPanels: { 키: 카드 }, 썸네일의 data-summary-extra가 키). activeExtra는 고른 키(없으면 "").
+  let activeExtra = "";
   const buttons = () => Array.from(summary.querySelectorAll("[data-summary-day]"));
-  const extraButton = () => extraPanel ? summary.querySelector("[data-summary-extra]") : null;
+  const extraButtons = () => extraPanels ? Array.from(summary.querySelectorAll("[data-summary-extra]")).filter(button => extraPanels[button.dataset.summaryExtra]) : [];
+  const extraButton = (key = activeExtra) => extraButtons().find(button => button.dataset.summaryExtra === key) || null;
 
   function prepare(nextScope, days, preferredDay) {
     const sameScope = scope === nextScope;
     if (!sameScope) {
       scope = nextScope;
       activeDay = preferredDay ?? days[0];
-      extraActive = false;
+      activeExtra = "";
       revealActive = true;
     } else if (!days.includes(activeDay)) {
       activeDay = days.filter(day => day < activeDay).pop() ?? days[0];
@@ -8511,7 +8535,7 @@ function createDayWorkspace(summary, grid, clearPaste, checkSelectedPhoto, extra
   }
 
   function focusSelected() {
-    if (extraActive) return extraButton()?.focus({ preventScroll: true });
+    if (activeExtra) return extraButton()?.focus({ preventScroll: true });
     buttons().find(button => Number(button.dataset.summaryDay) === activeDay)?.focus({ preventScroll: true });
   }
 
@@ -8519,8 +8543,9 @@ function createDayWorkspace(summary, grid, clearPaste, checkSelectedPhoto, extra
     if (!button || !summary.clientWidth) return;
     const rail = summary.getBoundingClientRect();
     const edge = button.getBoundingClientRect();
-    // The extra thumbnail stays pinned at the right edge while days scroll under it.
-    const pinned = extraButton()?.parentElement;
+    // The extra thumbnails (one pinned group) stay at the right edge while days scroll under them.
+    const first = extraButtons()[0];
+    const pinned = first?.closest(".extra-thumbnail-group") || first?.parentElement;
     const reserve = pinned && !pinned.contains(button) && getComputedStyle(pinned).position === "sticky"
       ? pinned.getBoundingClientRect().width + 5 : 0;
     if (edge.left < rail.left) summary.scrollLeft += edge.left - rail.left;
@@ -8529,25 +8554,28 @@ function createDayWorkspace(summary, grid, clearPaste, checkSelectedPhoto, extra
 
   function sync() {
     const days = buttons();
-    const extra = extraButton();
-    if (!extra) extraActive = false;
+    const extras = extraButtons();
+    if (!extras.some(button => button.dataset.summaryExtra === activeExtra)) activeExtra = "";
     const activeIndex = days.findIndex(button => Number(button.dataset.summaryDay) === activeDay);
-    const activeButton = extraActive ? extra : days[activeIndex];
-    if (extra) {
-      const pressed = String(extraActive);
+    const activeButton = activeExtra ? extraButton() : days[activeIndex];
+    extras.forEach((extra, order) => {
+      const key = extra.dataset.summaryExtra;
+      const pressed = String(activeExtra === key);
       if (extra.getAttribute("aria-pressed") !== pressed) extra.setAttribute("aria-pressed", pressed);
-      extra.tabIndex = extraActive || !days[activeIndex] ? 0 : -1;
+      extra.tabIndex = activeExtra === key || (!activeExtra && !days[activeIndex] && order === 0) ? 0 : -1;
+    });
+    for (const [key, panel] of Object.entries(extraPanels || {})) {
+      if (panel && panel.hidden === (activeExtra === key)) panel.hidden = activeExtra !== key;
     }
-    if (extraPanel && extraPanel.hidden === extraActive) extraPanel.hidden = !extraActive;
     for (const button of days) {
-      const selected = !extraActive && Number(button.dataset.summaryDay) === activeDay;
+      const selected = !activeExtra && Number(button.dataset.summaryDay) === activeDay;
       const pressed = String(selected);
       const tabIndex = selected ? 0 : -1;
       if (button.getAttribute("aria-pressed") !== pressed) button.setAttribute("aria-pressed", pressed);
       if (button.tabIndex !== tabIndex) button.tabIndex = tabIndex;
     }
     for (const card of grid.querySelectorAll("[data-day-card]")) {
-      const selected = !extraActive && Number(card.dataset.dayCard) === activeDay;
+      const selected = !activeExtra && Number(card.dataset.dayCard) === activeDay;
       if (card.hidden === selected) card.hidden = !selected;
       card.classList.toggle("is-day-active", selected);
     }
@@ -8555,28 +8583,28 @@ function createDayWorkspace(summary, grid, clearPaste, checkSelectedPhoto, extra
       revealButton(activeButton);
       revealActive = false;
     }
-    if (activeButton && !extraActive && checkSelectedPhoto) checkSelectedPhoto(activeDay);
+    if (activeButton && !activeExtra && checkSelectedPhoto) checkSelectedPhoto(activeDay);
   }
 
   function select(day, focus = false) {
     const button = buttons().find(item => Number(item.dataset.summaryDay) === day);
     if (!button) return;
-    if (day !== activeDay || extraActive) {
+    if (day !== activeDay || activeExtra) {
       clearPaste();
       activeDay = day;
-      extraActive = false;
+      activeExtra = "";
       revealActive = true;
       sync();
     }
     if (focus) button.focus();
   }
 
-  function selectExtra(focus = false) {
-    const button = extraButton();
+  function selectExtra(key = "facility", focus = false) {
+    const button = extraButton(key);
     if (!button) return;
-    if (!extraActive) {
+    if (activeExtra !== key) {
       clearPaste();
-      extraActive = true;
+      activeExtra = key;
       revealActive = true;
       sync();
     }
@@ -8585,7 +8613,7 @@ function createDayWorkspace(summary, grid, clearPaste, checkSelectedPhoto, extra
 
   function step(direction, keyboard = false) {
     const days = buttons();
-    if (extraActive) {
+    if (activeExtra) {
       if (direction > 0 || !days.length) return false;
       select(Number(days[days.length - 1].dataset.summaryDay));
       return true;
@@ -8615,13 +8643,16 @@ function createDayWorkspace(summary, grid, clearPaste, checkSelectedPhoto, extra
     summary.addEventListener("click", event => {
       const button = event.target.closest("[data-summary-day]");
       if (button) select(Number(button.dataset.summaryDay));
-      else if (extraPanel && event.target.closest("[data-summary-extra]")) selectExtra();
+      else if (extraPanels) {
+        const extra = event.target.closest("[data-summary-extra]");
+        if (extra && extraPanels[extra.dataset.summaryExtra]) selectExtra(extra.dataset.summaryExtra);
+      }
     });
     summary.addEventListener("keydown", event => {
-      const button = event.target.closest("[data-summary-day]") || (extraPanel && event.target.closest("[data-summary-extra]"));
+      const button = event.target.closest("[data-summary-day]") || (extraPanels && event.target.closest("[data-summary-extra]"));
       if (!button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-      const extra = extraButton();
-      const items = extra ? [...buttons(), extra] : buttons();
+      const extras = extraButtons();
+      const items = [...buttons(), ...extras];
       const index = items.indexOf(button);
       const offsets = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
       const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
@@ -8629,7 +8660,7 @@ function createDayWorkspace(summary, grid, clearPaste, checkSelectedPhoto, extra
       if (!Number.isInteger(next)) return;
       event.preventDefault();
       const target = items[Math.min(items.length - 1, Math.max(0, next))];
-      if (target === extra) selectExtra(true);
+      if (extras.includes(target)) selectExtra(target.dataset.summaryExtra, true);
       else select(Number(target.dataset.summaryDay), true);
     });
     grid.addEventListener("keydown", event => {
@@ -8695,7 +8726,7 @@ function createDayWorkspace(summary, grid, clearPaste, checkSelectedPhoto, extra
     }, { passive: false });
   }
 
-  return { prepare, sync, select, selectExtra, isExtraActive: () => extraActive, bind, focusSelected };
+  return { prepare, sync, select, selectExtra, isExtraActive: () => Boolean(activeExtra), activeExtra: () => activeExtra, bind, focusSelected };
 }
 
 function renderDayThumbnailContent(label, date, mediaStatus, photoStatus) {
@@ -9345,9 +9376,11 @@ function createWorkspacePreviewImage(src, position, label) {
 const previewHeaders = new WeakMap();
 
 // formPages: 사진대지 쪽 바로 뒤(기상증빙 앞)의 한중 표준양식 쪽 수. 그 쪽에는 타설일 덧그림을 얹지 않습니다.
-function renderWorkspacePreviewPages(area, pages, printContext, evidenceLabels = [], partial = false, formPages = 0, ledgerPages = 0) {
+// inspectionPages: 일차 사진대지 바로 뒤, 표준양식 앞의 표면·강도 사진대지 쪽 수(사진대지 모양이라 타설일 덧그림을 얹습니다).
+function renderWorkspacePreviewPages(area, pages, printContext, evidenceLabels = [], partial = false, formPages = 0, ledgerPages = 0, inspectionPages = 0) {
   const firstEvidence = pages.length - evidenceLabels.length;
   const firstForm = firstEvidence - formPages;
+  const firstInspection = firstForm - inspectionPages;
   const previousHeader = previewHeaders.get(area);
   const sameHeader = previousHeader && previousHeader.projectName === printContext.projectName &&
     previousHeader.pourPart === printContext.pourPart && previousHeader.date === printContext.pourDate;
@@ -9356,7 +9389,8 @@ function renderWorkspacePreviewPages(area, pages, printContext, evidenceLabels =
     // 한중 관리대장은 맨 앞 쪽입니다(ledgerPages). 부분 그리기 중에도 첫 쪽이면 관리대장입니다.
     const ledger = index < ledgerPages;
     const form = !evidence && !ledger && index >= firstForm && index < firstEvidence;
-    const label = ledger ? "한중콘크리트 관리대장" : evidence || (form ? "한중콘크리트 양생관리 현황" : `사진대지 ${index + 1 - ledgerPages}쪽`);
+    const inspection = !evidence && !ledger && !form && index >= firstInspection && index < firstForm;
+    const label = ledger ? "한중콘크리트 관리대장" : evidence || (form ? "한중콘크리트 양생관리 현황" : inspection ? "표면·강도 사진대지" : `사진대지 ${index + 1 - ledgerPages}쪽`);
     const existing = area.children[index];
     const image = existing?.firstElementChild;
     if (sameHeader && existing?.classList.contains("print-preview-page") &&
@@ -9366,7 +9400,10 @@ function renderWorkspacePreviewPages(area, pages, printContext, evidenceLabels =
     if (ledger) frame.dataset.ledgerPage = "";
     else if (evidence) frame.dataset.forecastPage = "";
     else if (form) frame.dataset.formPage = "";
-    else frame.dataset.photoPage = "";
+    else {
+      frame.dataset.photoPage = "";
+      if (inspection) frame.dataset.inspectionPage = "";
+    }
     frame.append(createWorkspacePreviewImage(src, index + 1, label));
     return frame;
   });
@@ -12434,8 +12471,16 @@ function hanjungFormContent({ pourDate = "", pourPart = "", curingMethod = "" } 
 const LEDGER_AIR_RISE_10Y = [[0,0.1,0.2,0.2,0.3,0.3,0.4,0.4,0.5,1,2.3,3.9,5.1],[0,0.1,0.2,0.2,0.3,0.3,0.4,0.5,1.1,2.5,4,5.3,6.1],[0,0.1,0.2,0.2,0.3,0.4,0.5,1.1,2.6,4.2,5.5,6.3,6.8],[0,0.1,0.2,0.3,0.3,0.4,1.2,2.8,4.4,5.7,6.5,6.9,7.1],[0,0.1,0.2,0.3,0.4,1.3,2.9,4.6,5.8,6.7,7.1,7.2,7.3],[0,0.1,0.2,0.4,1.4,3.1,4.7,6,6.8,7.3,7.4,7.4,7.4],[0,0.1,0.4,1.5,3.2,4.8,6.1,6.9,7.4,7.5,7.5,7.5,7.5],[0,0.3,1.5,3.2,4.9,6.2,7,7.5,7.6,7.6,7.6,7.6,7.6],[0,1.3,3.1,4.7,6,6.9,7.3,7.4,7.5,7.5,7.5,7.5,7.5],[0,1.8,3.4,4.7,5.6,6,6.2,6.2,6.2,6.2,6.2,6.2,6.2],[0,1.7,3,3.8,4.3,4.4,4.4,4.4,4.4,4.4,4.4,4.4,4.4],[0,1.3,2.2,2.6,2.7,2.7,2.7,2.7,2.7,2.7,2.8,2.8,2.8],[0,0.9,1.3,1.4,1.4,1.4,1.4,1.4,1.5,1.5,1.5,1.5,1.5],[0,0.5,0.6,0.6,0.6,0.6,0.6,0.6,0.6,0.6,0.6,0.6,0.6],[0,0.1,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2],[0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,0.1,0.1,0.1],[0,0,0,0.1,0.1,0.1,0.2,0.2,0.2,0.2,0.2,0.2,0.2],[0,0.1,0.2,0.3,0.3,0.3,0.4,0.4,0.4,0.4,0.4,0.5,0.5],[0,0.3,0.4,0.5,0.5,0.5,0.6,0.6,0.6,0.6,0.7,0.7,0.7],[0,0.3,0.4,0.4,0.5,0.5,0.6,0.6,0.6,0.6,0.7,0.7,1],[0,0.1,0.1,0.2,0.2,0.3,0.3,0.3,0.4,0.4,0.5,0.8,1.9],[0,0.1,0.2,0.2,0.3,0.3,0.3,0.4,0.4,0.5,0.9,2.1,3.6]];
 // board.ledger의 칸(모두 글자). manual[칸]이 true면 엑셀을 다시 읽어도 그 칸을 덮지 않습니다.
 const LEDGER_FIELDS = ["spec", "volume", "pourStart", "pourEnd", "airMin", "airMax", "prodMin", "prodMax", "pourMin", "pourMax", "demoldStrength"];
-// 콘크리트 온도는 엑셀의 값 하나(X)에서 고정 폭으로 네 칸(사용자 결정 2026-12-22 ‘예시에 맞춘 고정 폭’).
-const LEDGER_CONCRETE_OFFSETS = { pourMin: 0, pourMax: 1.3, prodMin: 1.8, prodMax: 4.3 };
+// 콘크리트 온도 네 칸(2026-12-23 사용자 ‘탈형강도 빼고는 다 추정해서 적어’, 운반 45분, 예전 고정 폭 +1.3/+1.8~+4.3은
+// 붙임 3 작성 예에 맞춘 값이라 바꿈. 근거 조사: 자료/운영기록/reports/한중 콘크리트 운반 온도 저하 근거.md).
+// 타설 최고 = max(잰 최고, 잰 최저 + pourSpread): 2.2는 엑셀 2025·2026 탭 겨울(11~3월) 두 번 이상 잰 타설 46건의
+//   같은 타설 안 콘크리트 온도 폭(최고−최저) 중간값(평균 약 2.4, 0.1~8.0).
+// 생산 = 타설 + 계수 × (타설 − 대기 첫 측정) × 운반 시간(h), 가산이 음수면 0, 대기 온도가 없으면 가산 0.
+//   계수는 운반 1시간에 콘크리트·외기 온도차의 15%(일본 토목학회 한중 시방, JCI 2021 논문 인용)와 약 25%(ACI 306R·PCA,
+//   2차 자료에서만 확인)로 생산 최저·최고에 씁니다. 원문 조항은 직접 확인하지 못했습니다.
+// formula가 이것보다 작은 기록(예전 고정 폭)은 엑셀을 다시 넣으면 손으로 적지 않은 콘크리트 온도 칸을 새로 계산합니다.
+const LEDGER_CONCRETE = { pourSpread: 2.2, prodLowRate: 0.15, prodHighRate: 0.25, haulHours: 0.75, formula: 2 };
+const LEDGER_CONCRETE_FIELDS = ["prodMin", "prodMax", "pourMin", "pourMax"];
 
 // 소수 첫째 자리 반올림 글자(14.7 + 1.3 → "16.0", -0 → "0.0"). 숫자가 아니면 "".
 function ledgerDecimal(value) {
@@ -12522,8 +12567,8 @@ function ledgerTableRise(start, end) {
 
 // 엑셀 한 행 → 관리대장 칸(대기 최고는 rise가 있을 때만). partial이면 수량을 비웁니다.
 // 병합된 아래 행의 측정(row.measures)이 있으면: 대기 최저 = 잰 값 중 최저, 대기 최고 = (첫 측정 + 상승폭)과 잰 값 최고 중 큰 것.
-// 콘크리트는 타설 최저 = 잰 값 최저, 타설 최고 = max(잰 값 최고, 최저 + 1.3), 생산은 그 둘에 +1.8 / +3.0
-// (측정이 하나면 예전과 같은 X~X+1.3, X+1.8~X+4.3). 규격이 다르면 ‘, ’로 잇습니다.
+// 콘크리트는 타설 최저 = 잰 값 최저, 타설 최고 = max(잰 값 최고, 최저 + 2.2), 생산은 운반 중 온도 저하만큼 더함
+// (LEDGER_CONCRETE 설명). 규격이 다르면 ‘, ’로 잇습니다.
 function ledgerFromRow(row, { partial = false, rise = null } = {}) {
   const time = parseLedgerPourTime(row?.time);
   const measures = [row, ...(Array.isArray(row?.measures) ? row.measures : [])];
@@ -12544,12 +12589,14 @@ function ledgerFromRow(row, { partial = false, rise = null } = {}) {
   };
   if (concretes.length) {
     const low = Math.min(...concretes);
-    const high = Math.max(Math.max(...concretes), low + LEDGER_CONCRETE_OFFSETS.pourMax);
-    values.pourMin = ledgerDecimal(low + LEDGER_CONCRETE_OFFSETS.pourMin);
+    const high = Math.max(Math.max(...concretes), low + LEDGER_CONCRETE.pourSpread);
+    // 운반 중 저하: 대기는 첫 측정(대기 최고 계산과 같은 값), 없으면 저하 0.
+    const loss = (pour, rate) => airs.length ? Math.max(0, rate * (pour - airs[0]) * LEDGER_CONCRETE.haulHours) : 0;
+    values.pourMin = ledgerDecimal(low);
     values.pourMax = ledgerDecimal(high);
-    values.prodMin = ledgerDecimal(low + LEDGER_CONCRETE_OFFSETS.prodMin);
-    values.prodMax = ledgerDecimal(high + LEDGER_CONCRETE_OFFSETS.prodMax - LEDGER_CONCRETE_OFFSETS.pourMax);
-  } else for (const name of Object.keys(LEDGER_CONCRETE_OFFSETS)) values[name] = "";
+    values.prodMin = ledgerDecimal(low + loss(low, LEDGER_CONCRETE.prodLowRate));
+    values.prodMax = ledgerDecimal(high + loss(high, LEDGER_CONCRETE.prodHighRate));
+  } else for (const name of LEDGER_CONCRETE_FIELDS) values[name] = "";
   return values;
 }
 
@@ -12567,9 +12614,11 @@ function mergeLedgerValues(previous, values, source) {
   // 대지 타설일·위치 글자(source.board)로 봅니다: 엑셀에 행을 넣거나 정렬해 번호만 바뀐 것은 빈 칸만 채웁니다.
   // source.board가 없는 예전 기록은 빈 칸만 채웁니다.
   const moved = Boolean(source?.board && ledger.source?.board && ledger.source.board !== source.board);
+  // 콘크리트 온도를 예전 계산(formula 없음 = 고정 폭)으로 채운 기록은 그 네 칸만 새 계산으로 바꿉니다(2026-12-23 사용자 ‘다시 채움’).
+  const recompute = Boolean(ledger.source) && (ledger.source.formula || 1) < LEDGER_CONCRETE.formula;
   for (const name of LEDGER_FIELDS) {
     if (name === "demoldStrength" || ledger.manual[name]) continue;
-    if (moved) {
+    if (moved || (recompute && LEDGER_CONCRETE_FIELDS.includes(name) && values[name])) {
       if ((values[name] || "") === ledger[name]) continue;
       next[name] = values[name] || "";
       filled = true;
@@ -12581,7 +12630,7 @@ function mergeLedgerValues(previous, values, source) {
   }
   // 바뀐 대지는 값이 모두 같아도 새 대지 글자를 적어 둡니다(다음에 그 행 값이 바뀌어도 빈 칸만 채우게).
   if (!filled && !moved) return null;
-  next.source = source;
+  next.source = source ? { ...source, formula: LEDGER_CONCRETE.formula } : source;
   return next;
 }
 
@@ -12593,7 +12642,8 @@ function normalizeLedgerRecord(value) {
   for (const name of LEDGER_FIELDS) if (input.manual?.[name] === true) result.manual[name] = true;
   const source = input.source;
   result.source = source && typeof source === "object" && typeof source.sheet === "string" && Number.isSafeInteger(source.row)
-    ? { sheet: source.sheet, row: source.row, ...(typeof source.board === "string" && source.board ? { board: source.board.slice(0, 400) } : {}) } : null;
+    ? { sheet: source.sheet, row: source.row, ...(typeof source.board === "string" && source.board ? { board: source.board.slice(0, 400) } : {}),
+      ...(Number.isSafeInteger(source.formula) && source.formula > 0 ? { formula: source.formula } : {}) } : null;
   return result;
 }
 
@@ -12606,7 +12656,10 @@ function ledgerBoardKey(pourDate, part) {
 // 3일이면 1줄(주간 빈칸, 야간 타설일), 2·3줄(둘 다), 4줄(주간만). 날짜는 ‘25.12.30’.
 // days: 양생한 일차 수(1일차부터 이어짐) 또는 양생한 일차의 0부터 센 번호 목록(기온 상승 대기 일차는 빠짐, 2026-12-22).
 // 일차 i(타설일 + i일)는 그날 18:00 야간 점검과 다음 날 08:00 주간 점검이고, 같은 날짜끼리 한 줄입니다.
-function ledgerCheckRows(pourDate, days) {
+// 타설 종료 시각(pourEnd ‘15:45’)이 있으면 측정 시작 = 종료 + 15분(천막·세팅)을 정시로 올림(15:45→16:00, 17:20→18:00),
+// 측정 종료 = 마지막 양생 일차 다음 날의 그 시각(3일이면 72시간 뒤)이고 마지막 줄에 그 점검을 적습니다
+// (08:00 이후면 주간 08:00은 두고 야간 칸에, 08:00 이전이면 주간 칸을 그 시각으로, 사용자 2026-12-23 ‘72시간으로 바꿈’).
+function ledgerCheckRows(pourDate, days, pourEnd = "", pourStart = "") {
   const offsets = Array.isArray(days) ? [...new Set(days.filter(day => Number.isSafeInteger(day) && day >= 0))].sort((a, b) => a - b)
     : Number.isSafeInteger(days) && days > 0 ? Array.from({ length: days }, (_, index) => index) : [];
   if (!isValidDateKey(pourDate) || !offsets.length) return [];
@@ -12622,6 +12675,26 @@ function ledgerCheckRows(pourDate, days) {
     if (!morning && !night) continue;
     rows.push({ dayDate: morning ? at(offset) : "", dayTime: morning ? "08:00" : "",
       nightDate: night ? at(offset) : "", nightTime: night ? "18:00" : "" });
+  }
+  // ‘HH:MM’ → 분(24:00까지). 자정을 넘긴 타설(시작 22:00, 종료 00:30)은 종료를 다음 날로 봅니다.
+  const minutes = text => {
+    const match = /^(\d{1,2}):(\d{2})$/.exec(String(text || "").trim());
+    const value = match ? Number(match[1]) * 60 + Number(match[2]) : NaN;
+    return match && Number(match[2]) < 60 && value <= 1440 ? value : null;
+  };
+  let endAt = minutes(pourEnd);
+  const startAt = minutes(pourStart);
+  if (endAt !== null && startAt !== null && endAt < startAt) endAt += 1440;
+  if (endAt !== null) {
+    const start = Math.ceil((endAt + 15) / 60) * 60;
+    const finish = (offsets[offsets.length - 1] + 1) * 1440 + start;
+    const date = at(Math.floor(finish / 1440));
+    const time = String(Math.floor(finish % 1440 / 60)).padStart(2, "0") + ":00";
+    const last = rows[rows.length - 1];
+    if (last.dayDate === date && !last.nightDate) {
+      if (time <= "08:00") last.dayTime = time;
+      else Object.assign(last, { nightDate: date, nightTime: time });
+    } else rows.push({ dayDate: "", dayTime: "", nightDate: date, nightTime: time });
   }
   return rows;
 }
@@ -12788,7 +12861,7 @@ function hanjungLedgerContent({ pourDate = "", pourPart = "", ledger = null, led
     // ‘총 3 일 (’ 괄호 앞 띄어쓰기, MPa 앞 두 칸 더(사용자 2026-12-23).
     curing: `․총${ledgerBlank(count || "")}일 (10℃이상 유지일수)`,
     demold: `․ 거푸집 및 동바리 탈형시 :${ledgerBlank(values.demoldStrength)}  MPa`,
-    checks: ledgerCheckRows(pourDate, Array.isArray(days) ? days : count),
+    checks: ledgerCheckRows(pourDate, Array.isArray(days) ? days : count, values.pourEnd, values.pourStart),
     attachment: `${LEDGER_ATTACHMENT_LEAD}1. 자동온도기록 Data(${count || 5}일)`,
     attachments: ["2. 양생사진첩", "3. 양생관련 도면", "4. 압축강도시험 결과치"].map(text => ledgerHidden(LEDGER_ATTACHMENT_LEAD) + text),
   };
@@ -13085,6 +13158,9 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         forecastAssessment: normalizeForecastAssessment(input.forecastAssessment),
         facility: Object.fromEntries(["near", "far"].flatMap(key =>
           input.facility?.[key] instanceof Blob ? [[key, input.facility[key]]] : [])),
+        // 표면·강도 사진대지 쪽(일차 사진대지 뒤): 두 사진 중 하나라도 있을 때만 한 쪽이 붙습니다.
+        inspection: Object.fromEntries(["surface", "strength"].flatMap(key =>
+          input.inspection?.[key] instanceof Blob ? [[key, input.inspection[key]]] : [])),
         ledger: normalizeLedgerRecord(input.ledger),
         withLedger: input.withLedger === true,
         // 양생관리 현황(붙임 4): 보이는 일차가 모두 기온 상승 대기인 대지는 붙이지 않습니다(사용자 2026-12-22 ‘현황도 빼’).
@@ -13834,7 +13910,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       return pages;
     }
 
-    async function getPhotoPage(snapshot, group, printContext, shouldAbort, cachedPages) {
+    async function getPhotoPage(snapshot, group, printContext, shouldAbort, cachedPages, photoLabel = day => day + "일차 사진") {
       const { projectName, pourPart, pourDate, showPourDate, photoType, settings, dayContent, dayPlaceholder } = printContext;
       const rows = group.map(day => day ? {
         day, src: snapshot.photos[day - 1].src, content: dayContent[day], placeholder: dayPlaceholder[day],
@@ -13844,7 +13920,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       let page = photoPageCache.get(key) ?? cachedPages.get(key);
       if (!page) {
         const photos = Object.fromEntries(await Promise.all(rows.filter(Boolean).map(async ({ day, src }) =>
-          [day, { image: src ? await loadImage(src, day + "일차 사진", true) : null }])));
+          [day, { image: src ? await loadImage(src, photoLabel(day), true) : null }])));
         if (shouldAbort()) return null;
         // 한중은 미리보기와 PDF·인쇄가 같은 쪽 그림을 씁니다.
         page = await createPrintPageImage(group, photos, photoType, { printContext, scale: PRINT_MM_SCALE_OUTPUT });
@@ -13857,6 +13933,27 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       return page;
     }
 
+
+    // 표면·강도 사진대지 한 쪽: 일차 사진대지와 같은 쪽 그리기(createPrintPageImage)를 그대로 씁니다. 위 칸은 콘크리트 표면 온도
+    // 측정 사진, 아래 칸은 탈형 압축강도 시험 사진이고 한쪽만 있으면 다른 칸은 빈칸(글자 없음)입니다. 일차 칸 자리에는 일차 대신
+    // ‘표면’·‘강도’를 씁니다(그리기 쪽의 일차 이름 바꾸기 설정을 이 쪽에만 줌).
+    const INSPECTION_PAGE_CONTENT = { 1: "콘크리트 표면온도 측정", 2: "탈형 압축강도 시험" };
+    const INSPECTION_PAGE_LABELS = { 1: "표면", 2: "강도" };
+    function inspectionPageCount(snapshot) {
+      return snapshot.inspection.surface || snapshot.inspection.strength ? 1 : 0;
+    }
+
+    async function renderInspectionPage(snapshot, shouldAbort, cachedPages) {
+      const base = {
+        projectName: snapshot.projectName, pourPart: snapshot.pourPart, pourDate: snapshot.pourDate, showPourDate: snapshot.showPourDate,
+        photoType: PHOTO_TYPES.CURING, slots: [1, 2], entries: {},
+        settings: { ...createDefaultBoardSettings(), dayLabels: INSPECTION_PAGE_LABELS },
+        dayContent: INSPECTION_PAGE_CONTENT, dayPlaceholder: { 1: "", 2: "" },
+      };
+      const context = freeze(base);
+      const pseudo = { photos: [{ src: snapshot.inspection.surface }, { src: snapshot.inspection.strength }] };
+      return getPhotoPage(pseudo, [1, 2], context, shouldAbort, cachedPages, day => day === 1 ? "표면 온도 사진" : "탈형 강도 사진");
+    }
 
     // 한중 표준양식 쪽(사진대지 바로 뒤, 기상증빙 앞). 근경·전경을 등록하지 않아도 늘 붙고, 사진이 없는 칸은 빈칸입니다
     // (사용자 지시 2026-12-17 ‘근경 전경 사진 등록 안해도 양식은 보이게’).
@@ -14244,11 +14341,19 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         if (onPhotoPages && !shouldAbort()) onPhotoPages(pages.slice());
       }
       if (shouldAbort()) return null;
+      // 표면·강도 사진대지: 일차 사진대지 바로 뒤, 양생관리 현황 앞(사용자 결정 2026-12-23).
+      if (inspectionPageCount(snapshot)) {
+        const inspectionPage = await renderInspectionPage(snapshot, shouldAbort, cachedPages);
+        if (!inspectionPage) return null;
+        pages.push(inspectionPage);
+        if (onPhotoPages && !shouldAbort()) onPhotoPages(pages.slice(), 0, 1);
+      }
+      if (shouldAbort()) return null;
       if (snapshot.withForm) {
         const form = await renderFormPage(snapshot, shouldAbort);
         if (!form) return null;
         pages.push(form);
-        if (onPhotoPages && !shouldAbort()) onPhotoPages(pages.slice(), 1);
+        if (onPhotoPages && !shouldAbort()) onPhotoPages(pages.slice(), 1, inspectionPageCount(snapshot));
       }
       const evidence = forecastImageSections(snapshot);
       if (evidence.length) {
@@ -14422,6 +14527,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       return Object.freeze({
         snapshot, evidenceLabels: Object.freeze(evidenceLabels), pages: Object.freeze(pages), filename: name, pageCount: pages.length,
         formPageCount: snapshot.withForm ? 1 : 0, ledgerPageCount: snapshot.withLedger ? 1 : 0,
+        inspectionPageCount: inspectionPageCount(snapshot),
         hasEmbeddedOriginals: attachments.length > 0,
         get blob() {
           if (!pdf) pdf = pdfBlob(pages, attachments, provenance);
@@ -14915,7 +15021,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     const ledgerDirty = new WeakSet();
     let requestedDraftRecovery = null;
     const winterDayWorkspace = createDayWorkspace(byId("summaryList"), byId("journal-slots"), clearPhotoPasteSlot,
-      day => renderedWinterSlots[day - 1]?.checkPhotoUrl?.(), byId("winterFacilityCard"));
+      day => renderedWinterSlots[day - 1]?.checkPhotoUrl?.(),
+      { facility: byId("winterFacilityCard"), inspection: byId("winterInspectionCard") });
 
     function element(tag, text, className) {
       const node = document.createElement(tag);
@@ -15860,6 +15967,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           copy.facility = Object.fromEntries(WINTER_FACILITY_KEYS.filter(key => board.facility[key])
             .map(key => [key, { ...board.facility[key], id: newId() }]));
         }
+        if (winterInspectionSlots(board).length) {
+          copy.inspection = Object.fromEntries(WINTER_INSPECTION_KEYS.filter(key => board.inspection[key])
+            .map(key => [key, { ...board.inspection[key], id: newId() }]));
+        }
         delete copy.cloudLink;
         delete copy.revision;
         if (!await persist(copy)) {
@@ -15976,7 +16087,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       await commitWinterPhotoDeletion(board, index, photos, "일차", `빈 ${index + 1}일차를 삭제할까요?`);
     }
 
-    async function commitWinterPhotoDeletion(board, index, photos, label, message, facility = undefined) {
+    async function commitWinterPhotoDeletion(board, index, photos, label, message, facility = undefined, inspection = undefined) {
       if (hasPendingWork() || state.writes.get(board.id) || state.failed.has(board.id)) {
         report(`진행 중이거나 실패한 저장을 확인한 뒤 ${label} 삭제를 다시 시도하세요.`, true);
         return;
@@ -15987,6 +16098,11 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       if (facility !== undefined) {
         if (facility) replacement.facility = facility;
         else delete replacement.facility;
+      }
+      // 표면·강도 칸을 지울 때만 넘어옵니다(같은 규칙).
+      if (inspection !== undefined) {
+        if (inspection) replacement.inspection = inspection;
+        else delete replacement.inspection;
       }
       const layout = elements.mainLayout;
       const forecastInput = byId("forecastAreaInput");
@@ -16020,6 +16136,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         state.busy.delete(token);
         layout.inert = wasInert;
         forecastInput.disabled = wasForecastDisabled;
+        // 칸 삭제(근경·전경·표면·강도)는 작업 중 표시가 켜진 채 그려지므로 끝난 뒤 한 번 더 그려 버튼을 풉니다.
+        if (saved && current() === replacement) renderExtraCards();
         if (saved && current() === replacement) {
           winterDayWorkspace.focusSelected();
         }
@@ -16166,8 +16284,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             slot?.photo === photo && photo && !slot.retryImage && slot.blob === photo.blob &&
             slot.attached === hasPhotoAttachment(photo) && slot.usable === hasUsablePhoto(photo)) {
           slot.updateHold(winterPhotoHoldDisplay(photo), photo.warmHold === true);
-          // 모든 일차가 대기가 되거나 풀리면 근경·전경 칸이 빠지거나 돌아옵니다.
-          renderFacility();
+          // 모든 일차가 대기가 되거나 풀리면 근경·전경·표면·강도 칸이 빠지거나 돌아옵니다.
+          renderExtraCards();
           winterDayWorkspace.sync();
           return;
         }
@@ -16413,7 +16531,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         summary.replaceChildren(thumbnails);
       }
       releaseUnusedWinterPhotoUrls();
-      renderFacility();
+      renderExtraCards();
       winterDayWorkspace.sync();
       if (sameScope && thumbFocus && !focused.isConnected) winterDayWorkspace.focusSelected();
     }
@@ -17131,9 +17249,21 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
 
     // 근경·전경 썸네일: 일차 썸네일 줄의 마지막 일차 바로 뒤(늘 맨 끝)에 같은 모양으로 붙고, 그림 자리를 좌우로 나눠
     // 왼쪽 근경, 오른쪽 전경을 보입니다. 일차가 아니므로 data-summary-day가 없습니다.
-    function facilityThumbnail() {
+    // 근경·전경과 표면·강도 두 썸네일은 한 묶음(.extra-thumbnail-group, 줄 끝에 붙어 두 칸 폭)으로 둡니다.
+    function extraThumbnailGroup() {
       const summary = byId("summaryList");
-      let slot = summary.querySelector(":scope > .facility-thumbnail-slot");
+      let group = summary.querySelector(":scope > .extra-thumbnail-group");
+      if (!group) {
+        group = element("div", "", "extra-thumbnail-group");
+        group.dataset.seasonOnly = "hanjung";
+      }
+      if (summary.lastElementChild !== group) summary.append(group);
+      return group;
+    }
+
+    function facilityThumbnail() {
+      const group = extraThumbnailGroup();
+      let slot = group.querySelector(":scope > .facility-thumbnail-slot");
       if (!slot) {
         slot = element("div", "", "day-thumbnail-slot facility-thumbnail-slot");
         slot.dataset.seasonOnly = "hanjung";
@@ -17154,8 +17284,14 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         button.append(media, meta);
         slot.append(button);
       }
-      if (summary.lastElementChild !== slot) summary.append(slot);
+      if (group.firstElementChild !== slot) group.prepend(slot);
       return slot.firstElementChild;
+    }
+
+    // 근경·전경과 표면·강도 카드를 함께 그립니다(대지가 바뀌거나 일차 대기가 바뀌면).
+    function renderExtraCards() {
+      renderFacility();
+      renderInspection();
     }
 
     function renderFacility() {
@@ -17166,7 +17302,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       // 일차를 하나 풀면 다시 보임, 2026-12-22). 칸이 없으면 일차 칸 고르기가 근경·전경 선택을 풉니다.
       if (board && !ledgerApplies(board)) {
         if (state.pasteSlot?.facilityKey) clearPhotoPasteSlot();
-        byId("summaryList")?.querySelector(":scope > .facility-thumbnail-slot")?.remove();
+        byId("summaryList")?.querySelector(":scope > .extra-thumbnail-group")?.remove();
         renderedFacility.clear();
         return;
       }
@@ -17443,6 +17579,339 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         const board = current();
         if (WINTER_FACILITY_KEYS.some(name => state.busy.has(facilityToken(board, name)))) return;
         placeFacilityFiles(files, key);
+      });
+      window.addEventListener("pagehide", () => highlight(null));
+    }
+
+    // 표면·강도(사용자 결정 2026-12-23): 근경·전경 카드 바로 옆에 하나 더. 위 칸은 콘크리트 표면 온도(적외선 온도계) 측정 사진,
+    // 아래 칸(출력 쪽 기준)은 탈형 압축강도 시험 사진입니다. 위 근경·전경 코드를 그대로 본떠 board.inspection에 따로 두고, 일차와
+    // 양생 x/y에는 세지 않습니다. 출력에는 일차 사진대지 바로 뒤 한 쪽(표면 위·강도 아래)으로 붙습니다.
+    const inspectionUrls = new Map();
+    const renderedInspection = new Map();
+
+    function inspectionToken(board, key) {
+      return photoOperationToken(board || { id: "new-board" }, "inspection-" + key);
+    }
+
+    function inspectionSlot(board, key) {
+      const slot = board?.inspection?.[key];
+      return slot && typeof slot === "object" ? slot : null;
+    }
+
+    // 표면·강도 썸네일: 근경·전경 바로 오른쪽(둘이 한 묶음으로 줄 맨 끝)에 같은 모양으로 붙고, 그림 자리를 좌우로 나눠
+    // 왼쪽 표면, 오른쪽 강도를 보입니다. 일차가 아니므로 data-summary-day가 없습니다.
+    function inspectionThumbnail() {
+      const group = extraThumbnailGroup();
+      let slot = group.querySelector(":scope > .inspection-thumbnail-slot");
+      if (!slot) {
+        slot = element("div", "", "day-thumbnail-slot inspection-thumbnail-slot");
+        slot.dataset.seasonOnly = "hanjung";
+        const button = element("button", "", "summary-item day-thumbnail inspection-thumbnail");
+        button.type = "button";
+        button.dataset.summaryExtra = "inspection";
+        button.setAttribute("aria-controls", "winterInspectionCard");
+        button.setAttribute("aria-pressed", "false");
+        button.tabIndex = -1;
+        const media = element("span", "", "day-thumbnail-media facility-thumbnail-media");
+        for (const key of WINTER_INSPECTION_KEYS) {
+          const half = element("span", "", "facility-thumbnail-half");
+          half.dataset.inspectionThumb = key;
+          media.append(half);
+        }
+        const meta = element("span", "", "day-thumbnail-meta");
+        meta.append(element("strong", "표면·강도"), element("small", " "));
+        button.append(media, meta);
+        slot.append(button);
+      }
+      if (group.lastElementChild !== slot) group.append(slot);
+      return slot.firstElementChild;
+    }
+
+    function renderInspection() {
+      const card = byId("winterInspectionCard");
+      if (!card) return;
+      const board = current();
+      // 근경·전경과 같은 조건: 보이는 일차가 모두 기온 상승 대기인 대지는 표면·강도 칸도 뺍니다(사진은 대지에 그대로,
+      // 일차를 하나 풀면 다시 보임). 칸이 없으면 일차 칸 고르기가 표면·강도 선택을 풉니다.
+      if (board && !ledgerApplies(board)) {
+        if (state.pasteSlot?.inspectionKey) clearPhotoPasteSlot();
+        byId("summaryList")?.querySelector(":scope > .extra-thumbnail-group")?.remove();
+        renderedInspection.clear();
+        return;
+      }
+      const admin = state.daySlotAdmin && canManageWinterDaySlots();
+      const usePicker = prefersPhotoPicker();
+      const used = new Set();
+      const thumbnail = inspectionThumbnail();
+      const states = [];
+      for (const key of WINTER_INSPECTION_KEYS) {
+        const node = card.querySelector(`[data-inspection-slot="${key}"]`);
+        if (!node) continue;
+        const photo = inspectionSlot(board, key);
+        const attached = hasPhotoAttachment(photo);
+        const usable = Boolean(photo) && hasUsablePhoto(photo);
+        const busy = state.busy.has(inspectionToken(board, key));
+        const label = WINTER_INSPECTION_LABELS[key];
+        if (usable) {
+          used.add(photo.blob);
+          if (!inspectionUrls.has(photo.blob)) inspectionUrls.set(photo.blob, URL.createObjectURL(photo.blob));
+        }
+        states.push(`${label} ${usable ? "등록" : attached ? PHOTO_UNAVAILABLE_TEXT : "미등록"}`);
+        const half = thumbnail.querySelector(`[data-inspection-thumb="${key}"]`);
+        const url = usable ? inspectionUrls.get(photo.blob) : "";
+        if (half.dataset.url !== url || !half.firstChild) {
+          half.dataset.url = url;
+          if (url) {
+            const image = element("img", "", "facility-thumbnail-img");
+            image.alt = "";
+            image.decoding = "async";
+            image.src = url;
+            half.replaceChildren(image);
+          } else {
+            half.replaceChildren(element("span", attached ? PHOTO_UNAVAILABLE_TEXT : "미등록", "day-thumbnail-status"));
+          }
+        }
+        half.classList.toggle("done", usable);
+        const appearance = [board, photo, photo?.blob, attached, usable, admin, usePicker, busy];
+        const previous = renderedInspection.get(key);
+        if (previous && appearance.every((value, index) => value === previous[index])) continue;
+        renderedInspection.set(key, appearance);
+        node.classList.toggle("complete", usable);
+        node.classList.toggle("photo-unavailable", attached && !usable);
+        const preview = element("div", "", "photo-preview facility-preview");
+        if (usable) {
+          const blob = photo.blob;
+          const open = element("button", "", "photo-preview-button");
+          open.type = "button";
+          open.dataset.inspectionAction = "view";
+          open.title = `${label} 사진 크게 보기`;
+          const image = element("img");
+          image.alt = `${label} 사진`;
+          image.decoding = "async";
+          image.addEventListener("error", () => {
+            if (inspectionSlot(current(), key)?.blob !== blob) return;
+            rememberUnavailablePhoto(blob);
+            renderedInspection.delete(key);
+            renderInspection();
+          }, { once: true });
+          image.src = inspectionUrls.get(blob);
+          open.append(image);
+          preview.append(open);
+        } else if (attached) {
+          preview.append(element("span", PHOTO_LOAD_ERROR_TEXT, "photo-load-message"));
+        } else {
+          const empty = element("button", "", "empty-photo");
+          empty.type = "button";
+          empty.dataset.inspectionAction = "paste";
+          empty.title = usePicker ? PHOTO_PICK_SLOT_TITLE : `${PHOTO_PASTE_SLOT_TITLE} · 사진 파일을 여기에 끌어 놓기`;
+          empty.setAttribute("aria-label", `${label} ${usePicker ? PHOTO_PICK_SLOT_TITLE : PHOTO_PASTE_SLOT_TITLE}`);
+          empty.append(element("span", busy ? "사진 넣는 중" : PHOTO_MISSING_TEXT));
+          preview.append(empty);
+        }
+        const body = element("div", "", "day-card-body");
+        const row = element("div", "", "upload-row");
+        for (const [action, text] of Object.entries(PHOTO_FILE_LABELS)) {
+          const button = element("button", "", "file-control");
+          button.type = "button";
+          button.dataset.inspectionAction = action;
+          button.setAttribute("aria-label", `${label} 사진 ${text}`);
+          button.innerHTML = renderPhotoFileLabel(action);
+          button.disabled = busy;
+          row.append(button);
+        }
+        if (attached && admin) {
+          const remove = element("button", "", "small-button danger-button");
+          remove.type = "button";
+          remove.dataset.inspectionAction = "delete";
+          remove.setAttribute("aria-label", `${label} 사진 삭제`);
+          const icon = element("span", "×", "button-icon");
+          icon.setAttribute("aria-hidden", "true");
+          remove.append(icon, element("span", "삭제"));
+          row.append(remove);
+          if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(photo.capturedAt || "")) {
+            body.append(element("div", `촬영 ${photo.capturedAt.slice(5, 10).replace("-", ".")} ${photo.capturedAt.slice(11, 16)}`,
+              "uploaded-meta"));
+          }
+        }
+        body.prepend(row);
+        node.querySelector(".facility-preview")?.remove();
+        node.querySelector(".day-card-body")?.remove();
+        node.append(preview, body);
+      }
+      thumbnail.setAttribute("aria-label", `표면·강도 사진 (${states.join(", ")})`);
+      for (const [blob, url] of inspectionUrls) {
+        if (used.has(blob)) continue;
+        URL.revokeObjectURL(url);
+        inspectionUrls.delete(blob);
+      }
+    }
+
+    // 사진을 칸에 배정: 고른 칸이 있고 한 장이면 그 칸(교체 포함), 아니면 표면→강도 순의 빈 칸에 두 장까지, 덮어쓰지 않음.
+    function inspectionAssignments(board, files, key = "") {
+      if (key && files.length === 1) return [{ key, file: files[0] }];
+      const order = WINTER_INSPECTION_KEYS.filter(name => !hasPhotoAttachment(inspectionSlot(board, name)));
+      if (!order.length) {
+        report("표면·강도 사진이 모두 있습니다. 바꿀 칸의 첨부를 눌러 주세요.", true);
+        return [];
+      }
+      if (files.length > order.length) report(`빈 칸이 ${order.length}개라 ${order.length}장만 넣었습니다.`);
+      return files.slice(0, order.length).map((file, index) => ({ key: order[index], file }));
+    }
+
+    async function attachInspectionPhotos(board, assignments) {
+      if (!assignments.length) return;
+      const tokens = assignments.map(({ key }) => inspectionToken(board, key));
+      if (tokens.some(token => state.busy.has(token)) || (!board && state.busy.has("photo:new-board"))) return;
+      const previous = new Map(assignments.map(({ key }) => [key, inspectionSlot(board, key)]));
+      const selection = winterSelectionVersion;
+      tokens.forEach(token => state.busy.add(token));
+      if (!board) state.busy.add("photo:new-board");
+      renderInspection();
+      try {
+        const made = await Promise.all(assignments.map(async ({ key, file }) => {
+          const [blob, shot] = await Promise.all([imageFile(file, false), photoCaptureTime(file)]);
+          return [key, { id: newId(), blob, takenAt: new Date().toISOString(), ...(shot ? { capturedAt: shot } : {}) }];
+        }));
+        if (selection !== winterSelectionVersion || current() !== board ||
+            [...previous].some(([key, slot]) => inspectionSlot(board, key) !== slot)) {
+          throw new Error("대지 내용이 바뀌었습니다. 사진을 다시 선택해 주세요.");
+        }
+        if (!board) {
+          // 대지가 없을 때 첫 사진이면 일차 첫 사진(attachFirstPhoto)처럼 새 대지를 만듭니다.
+          if (await startBoard(freshSlots(), { inspection: Object.fromEntries(made) })) report("");
+          return;
+        }
+        board.inspection = { ...(board.inspection || {}), ...Object.fromEntries(made) };
+        if (await updateBoard(board, { photos: true })) report("");
+      } catch (error) {
+        report(error.message, true);
+      } finally {
+        tokens.forEach(token => state.busy.delete(token));
+        if (!board) state.busy.delete("photo:new-board");
+        renderInspection();
+      }
+    }
+
+    function placeInspectionFiles(files, key = "") {
+      if (!files.every(isImageFile)) return report("사진 파일만 선택해 주세요.", true);
+      const board = current();
+      clearPhotoPasteSlot();
+      void attachInspectionPhotos(board, inspectionAssignments(board, files, key));
+    }
+
+    function deleteInspectionPhoto(board, key) {
+      const previous = inspectionSlot(board, key);
+      if (!board || !state.daySlotAdmin || !canManageWinterDaySlots() || !hasPhotoAttachment(previous)) return;
+      const inspection = { ...board.inspection };
+      delete inspection[key];
+      void commitWinterPhotoDeletion(board, "inspection-" + key, board.photos.slice(), "사진",
+        `${WINTER_INSPECTION_LABELS[key]} 사진을 삭제할까요?`, undefined, winterInspectionSlots({ inspection }).length ? inspection : null);
+    }
+
+    function inspectionClick(event) {
+      const button = event.target.closest("button[data-inspection-action]");
+      const key = button?.closest("[data-inspection-slot]")?.dataset.inspectionSlot;
+      if (!button || !WINTER_INSPECTION_KEYS.includes(key)) return;
+      const board = current();
+      // 일차의 빈 칸과 같음: PC는 누르면 붙여넣기 대기, 휴대폰은 사진 고르기.
+      const action = button.dataset.inspectionAction === "paste" && prefersPhotoPicker(event)
+        ? "choose"
+        : button.dataset.inspectionAction;
+      if (state.busy.has(inspectionToken(board, key))) return;
+      const wasArmed = state.pasteSlot?.button === button;
+      clearPhotoPasteSlot();
+      if (action === "paste") {
+        if (wasArmed) return;
+        const label = button.querySelector("span");
+        state.pasteSlot = { board, inspectionKey: key, button, label, text: label.textContent };
+        button.classList.add("paste-armed");
+        button.setAttribute("aria-pressed", "true");
+        label.textContent = "Ctrl+V로 사진 붙여넣기";
+        return;
+      }
+      if (action === "view") {
+        const image = button.querySelector("img");
+        if (image) openPhotoViewer(image.src, image.alt, "사진 크게 보기", button);
+        return;
+      }
+      if (action === "delete") return deleteInspectionPhoto(board, key);
+      if (action !== "take" && action !== "choose") return;
+      const selection = winterSelectionVersion;
+      const input = element("input");
+      input.type = "file";
+      input.accept = prefersPhotoPicker(event) ? "image/*" : "image/*,.heic,.heif";
+      if (action === "take") input.setAttribute("capture", "environment");
+      else input.multiple = true;
+      input.hidden = true;
+      document.body.append(input);
+      input.addEventListener("change", () => {
+        const files = Array.from(input.files || []);
+        input.remove();
+        if (!files.length) return;
+        if (selection !== winterSelectionVersion || current() !== board) return report("대지가 바뀌었습니다. 사진을 다시 선택해 주세요.", true);
+        placeInspectionFiles(files, key);
+      }, { once: true });
+      input.addEventListener("cancel", () => input.remove(), { once: true });
+      input.click();
+    }
+
+    let inspectionPointerKey = "";
+    function inspectionOpen() {
+      return winterDayWorkspace.isExtraActive() && Boolean(byId("winterInspectionCard")?.getClientRects().length);
+    }
+
+    // 표면·강도 카드를 연 동안의 Ctrl+V: 눌러 둔 칸, 마우스가 있는(또는 초점이 든) 빈 칸, 없으면 표면→강도 순의 빈 칸.
+    // 이어서 붙여도 먼저 넣은 사진을 덮어쓰지 않고(바꾸기는 첨부), 일차에는 넣지 않습니다.
+    function pasteInspection(event) {
+      if (!inspectionOpen() || document.querySelector("dialog[open]") || isViewerOpen()) return false;
+      if (event.target?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable=false])")) return false;
+      const files = Array.from(event.clipboardData?.files || []);
+      if (!files.some(isImageFile)) return false;
+      event.preventDefault();
+      const focusedKey = document.activeElement?.closest?.("#winterInspectionCard [data-inspection-slot]")?.dataset.inspectionSlot;
+      const board = current();
+      const slot = state.pasteSlot;
+      const armedKey = slot?.button.isConnected && slot.board === board ? slot.inspectionKey : "";
+      placeInspectionFiles(files, [armedKey, inspectionPointerKey, focusedKey]
+        .find(key => key && !hasPhotoAttachment(inspectionSlot(board, key))) || "");
+      return true;
+    }
+
+    function bindInspectionCard(card) {
+      card.addEventListener("click", inspectionClick);
+      card.addEventListener("keydown", event => {
+        if (event.key === "Escape") clearPhotoPasteSlot();
+      });
+      card.addEventListener("pointerover", event => {
+        if (event.pointerType === "mouse") inspectionPointerKey = event.target.closest?.("[data-inspection-slot]")?.dataset.inspectionSlot || "";
+      });
+      card.addEventListener("pointerleave", () => { inspectionPointerKey = ""; });
+      let highlighted = null;
+      const highlight = node => {
+        if (node === highlighted) return;
+        highlighted?.removeAttribute("data-photo-drop");
+        highlighted = node;
+        node?.setAttribute("data-photo-drop", "");
+      };
+      card.addEventListener("dragover", event => {
+        if (!Array.from(event.dataTransfer?.types || []).includes("Files")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        highlight(event.target.closest?.("[data-inspection-slot]") || null);
+      });
+      card.addEventListener("dragleave", event => {
+        if (!highlighted?.contains(event.relatedTarget)) highlight(null);
+      });
+      card.addEventListener("drop", event => {
+        highlight(null);
+        const files = Array.from(event.dataTransfer?.files || []);
+        if (!files.length) return;
+        event.preventDefault();
+        if (document.querySelector("dialog[open]") || isViewerOpen()) return;
+        const key = event.target.closest?.("[data-inspection-slot]")?.dataset.inspectionSlot || "";
+        const board = current();
+        if (WINTER_INSPECTION_KEYS.some(name => state.busy.has(inspectionToken(board, name)))) return;
+        placeInspectionFiles(files, key);
       });
       window.addEventListener("pagehide", () => highlight(null));
     }
@@ -19443,8 +19912,22 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       return result;
     }
 
+    // 표면·강도 사진대지 쪽도 같은 조건(현황 쪽이 있는 대지)에서만 출력에 붙습니다. 못 받은 공유 사진은 일차 사진처럼 출력을 막습니다.
+    function inspectionOutput(board) {
+      const result = {};
+      if (!ledgerApplies(board)) return result;
+      for (const key of WINTER_INSPECTION_KEYS) {
+        const photo = inspectionSlot(board, key);
+        if (!hasPhotoAttachment(photo)) continue;
+        if (!hasUsablePhoto(photo)) throw new Error(`${WINTER_INSPECTION_NAMES[key]} 사진 ${PHOTO_UNAVAILABLE_TEXT}`);
+        result[key] = photo.blob;
+      }
+      return result;
+    }
+
     function facilityBusy(board) {
-      return ledgerApplies(board) && WINTER_FACILITY_KEYS.some(key => state.busy.has(facilityToken(board, key)));
+      return ledgerApplies(board) && (WINTER_FACILITY_KEYS.some(key => state.busy.has(facilityToken(board, key))) ||
+        WINTER_INSPECTION_KEYS.some(key => state.busy.has(inspectionToken(board, key))));
     }
 
     function outputData(board, forecast) {
@@ -19463,6 +19946,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           day: index + 1, src: photo.blob, takenAt: photo.takenAt, snow: photo.snow, warmHold: photo.warmHold,
         })),
         facility: facilityOutput(board),
+        inspection: inspectionOutput(board),
         // 관리대장(붙임 3): 엑셀·카드에서 받은 칸과 양생 방법(보온 설비 이름, 없으면 보온/증기 이름).
         ledger: board.ledger || null,
         // 관리대장 쪽은 관리자 모드에서만 미리보기·PDF·인쇄·한글 파일에 붙습니다(사용자 지시 2026-12-22).
@@ -19655,8 +20139,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             isPreviewCurrent: isCurrent,
             forecastSnapshot: Promise.resolve(proof).then(forecast => isCurrent() &&
               { ...outputData(board, forecast), showPourDate: false }),
-            onPhotoPages: (pages, formPages = 0) => {
-              if (isCurrent()) renderWorkspacePreviewPages(area, pages, photos, [], true, formPages, photos.withLedger ? 1 : 0);
+            onPhotoPages: (pages, formPages = 0, inspectionPages = 0) => {
+              if (isCurrent()) renderWorkspacePreviewPages(area, pages, photos, [], true, formPages, photos.withLedger ? 1 : 0, inspectionPages);
             },
           });
           if (state.previewToken !== token || current() !== board) return;
@@ -19664,7 +20148,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             state.pendingPreview = pending;
             return;
           }
-          renderWorkspacePreviewPages(area, result.pages, photos, result.evidenceLabels, false, result.formPageCount, result.ledgerPageCount);
+          renderWorkspacePreviewPages(area, result.pages, photos, result.evidenceLabels, false, result.formPageCount, result.ledgerPageCount,
+            result.inspectionPageCount);
           if (board.part?.trim()) rememberForecastEvidence(board, Boolean(result.evidenceLabels?.length));
         } catch (error) {
           if (state.previewToken !== token || current() !== board) return;
@@ -19730,9 +20215,16 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         report(`${unavailablePhoto + 1}일차 ${PHOTO_UNAVAILABLE_TEXT}`, true);
         return;
       }
-      const unavailableFacility = WINTER_FACILITY_KEYS.find(key => hasUnavailablePhoto(facilitySlot(board, key)));
+      // 근경·전경과 표면·강도는 칸이 보일 때(모두 기온 상승 대기가 아닐 때)만 출력에 들어가므로 그때만 막습니다.
+      const extrasShown = ledgerApplies(board);
+      const unavailableFacility = extrasShown && WINTER_FACILITY_KEYS.find(key => hasUnavailablePhoto(facilitySlot(board, key)));
       if (unavailableFacility) {
         report(`보온시설 ${WINTER_FACILITY_LABELS[unavailableFacility]} ${PHOTO_UNAVAILABLE_TEXT}`, true);
+        return;
+      }
+      const unavailableInspection = extrasShown && WINTER_INSPECTION_KEYS.find(key => hasUnavailablePhoto(inspectionSlot(board, key)));
+      if (unavailableInspection) {
+        report(`${WINTER_INSPECTION_NAMES[unavailableInspection]} 사진 ${PHOTO_UNAVAILABLE_TEXT}`, true);
         return;
       }
       state.busy.add("output");
@@ -20089,13 +20581,14 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       on("journal-slots", "click", photoClick);
       bindWinterPhotoDrop(byId("journal-slots"));
       if (byId("winterFacilityCard")) bindFacilityCard(byId("winterFacilityCard"));
+      if (byId("winterInspectionCard")) bindInspectionCard(byId("winterInspectionCard"));
       on("summaryList", "click", photoClick);
       winterDayWorkspace.bind();
       on("journal-slots", "keydown", event => {
         if (event.key === "Escape") clearPhotoPasteSlot();
       });
       document.addEventListener("paste", event => {
-        if (event.defaultPrevented || pasteLedgerExcel(event) || pasteFacility(event)) return;
+        if (event.defaultPrevented || pasteLedgerExcel(event) || pasteFacility(event) || pasteInspection(event)) return;
         const slot = state.pasteSlot;
         if (slot && (!slot.button.isConnected || slot.board !== current() || slot.board?.photos[slot.index] !== slot.photo) ||
             document.querySelector("dialog[open]") || !byId("photoViewer").hidden) {
@@ -20776,7 +21269,9 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         const board = row?.id === id && row.payload?.schema === 1 ? row.payload.board : null;
         if (board?.id !== id || !Array.isArray(board.photos)) return;
         const facility = sharedFacilityRecord(id, board.facility);
-        const assets = [...board.photos.map(photo => photo.asset), ...WINTER_FACILITY_KEYS.map(key => facility?.[key]?.asset)];
+        const inspection = sharedFacilityRecord(id, board.inspection, WINTER_INSPECTION_KEYS);
+        const assets = [...board.photos.map(photo => photo.asset), ...WINTER_FACILITY_KEYS.map(key => facility?.[key]?.asset),
+          ...WINTER_INSPECTION_KEYS.map(key => inspection?.[key]?.asset)];
         for (const asset of assets) {
           if (!asset || stopped() || !prefetchAllowed() || prefetchedBytes >= PREFETCH_BYTE_LIMIT || prefetchedAssets.has(asset.id) ||
               asset.path !== ["room", safeSegment(id), safeSegment(asset.id)].join("/")) continue;
@@ -20880,7 +21375,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     function hasWinterBoardRecord(board) {
       return Boolean(board.lock || board.pendingCapture || board.pouredAt || board.curingMethod ||
         (board.photos || []).some(photo => !availableForWinterPhotoBatch(photo)) ||
-        winterFacilitySlots(board).some(hasPhotoAttachment));
+        winterExtraSlots(board).some(hasPhotoAttachment));
     }
 
     // 0 when the board may go up now; otherwise when it may (Infinity until its part is written).
@@ -20936,7 +21431,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           if (Number.isFinite(heldUntil) && !pendingCloudBoards.has(id)) enqueueCloudBoard(id, author, heldUntil - Date.now());
           return false;
         }
-        if (copy.photos.some(hasUnavailablePhoto) || winterFacilitySlots(copy).some(hasUnavailablePhoto)) {
+        if (copy.photos.some(hasUnavailablePhoto) || winterExtraSlots(copy).some(hasUnavailablePhoto)) {
           throw sharedBoardConflict("공유 사진의 원본을 확인한 뒤 저장하세요.");
         }
         const localRevision = copy.revision;
@@ -20945,7 +21440,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         // A board made in this tab is created with expected revision zero without asking for it first.
         // The server rejects an ID collision. A retry must query the recorded mutation.
         const firstCreate = newSharedWinterBoards.delete(state.boards.get(id)) && !known && !copy.cloudAttempt &&
-          !copy.lock && !copy.photos.some(hasPhotoAttachment) && !winterFacilitySlots(copy).some(hasPhotoAttachment);
+          !copy.lock && !copy.photos.some(hasPhotoAttachment) && !winterExtraSlots(copy).some(hasPhotoAttachment);
         const [remote] = firstCreate ? [] : await winterRoomRpc(cloud, "get", { p_id: rowId });
         if (!remote && known) throw sharedBoardConflict("연결했던 공유 대지를 찾을 수 없습니다. 이 기기의 변경본을 보관했습니다.");
         if (!remote && await sharedPourExists(copy)) {
@@ -20984,6 +21479,19 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             facility[key] = blob ? { ...photo, asset: await uploadAsset(copy, blob, "photo", previous) } : photo;
           }
         }
+        // 표면·강도 사진도 같은 방식입니다(board.inspection).
+        let inspection = reuseAttachments ? remote.payload.board.inspection : undefined;
+        if (!reuseAttachments && winterInspectionSlots(copy).length) {
+          const previousInspection = remote?.payload?.board?.inspection || {};
+          inspection = {};
+          for (const key of WINTER_INSPECTION_KEYS) {
+            const slot = copy.inspection[key];
+            if (!slot || typeof slot !== "object") continue;
+            const { blob, ...photo } = slot;
+            const previous = previousInspection[key]?.id === photo.id ? previousInspection[key].asset : undefined;
+            inspection[key] = blob ? { ...photo, asset: await uploadAsset(copy, blob, "photo", previous) } : photo;
+          }
+        }
         let capture = reuseAttachments ? remote.payload.capture : undefined;
         const locked = lockedCapture(copy);
         if (copy.lock && !reuseAttachments) {
@@ -20993,7 +21501,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           capture = { ...metadata, asset: await uploadAsset(copy, blob, "screenshot", previous?.asset) };
           if (detailBlob) capture.detailAsset = await uploadAsset(copy, detailBlob, "screenshot", previous?.detailAsset);
         }
-        const { pendingCapture, cloudLink, cloudPending, cloudAttempt, revision, cloudScope, facility: _localFacility, ...metadata } = copy;
+        const { pendingCapture, cloudLink, cloudPending, cloudAttempt, revision, cloudScope, facility: _localFacility, inspection: _localInspection, ...metadata } = copy;
         if (author !== accountScope()) return false;
         // Keep the mutation identity through a lost reply, tab closure, and subsequent edits.
         // Writing only metadata at the same revision preserves all committed photo and form contents.
@@ -21017,7 +21525,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         sentMutation = pending.id;
         const [updated] = await winterRoomRpc(cloud, "save", {
           p_id: rowId, p_expected: remote?.revision || 0, p_mutation: pending.id,
-          p_payload: { schema: 1, mutationId: pending.id, board: { ...metadata, photos, ...(facility ? { facility } : {}) }, capture },
+          p_payload: { schema: 1, mutationId: pending.id, board: { ...metadata, photos, ...(facility ? { facility } : {}), ...(inspection ? { inspection } : {}) }, capture },
         });
         if (!updated) throw sharedBoardConflict("다른 기기에서 먼저 공유 저장했습니다. 이 기기의 내용은 보관돼 있습니다.");
         await acknowledgeCloudBoard(id, pending, localRevision, updated.revision);
@@ -21208,13 +21716,13 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     function retryMissingFacilityPhotos(board, remoteRevision) {
       return Boolean(board && !board.cloudPending && board.cloudLink?.author === accountScope() &&
         facilityPhotoReads.get(board.id) !== remoteRevision &&
-        winterFacilitySlots(board).some(slot => slot.asset && !slot.blob));
+        winterExtraSlots(board).some(slot => slot.asset && !slot.blob));
     }
 
-    function sharedFacilityRecord(boardId, value) {
+    function sharedFacilityRecord(boardId, value, keys = WINTER_FACILITY_KEYS) {
       if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
       const facility = {};
-      for (const key of WINTER_FACILITY_KEYS) {
+      for (const key of keys) {
         const slot = value[key];
         const asset = slot?.asset;
         // A slot whose photo is not this board's own complete asset is left out (an old copy could carry another board's).
@@ -21344,6 +21852,14 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             for (const key of WINTER_FACILITY_KEYS) {
               const slot = facility?.[key];
               if (slot) attachments.push({ target: slot, key: "blob", asset: slot.asset, cached: local?.facility?.[key] });
+            }
+            // 표면·강도: 같은 검사(자기 대지의 완전한 사진만)로 받습니다.
+            const inspection = sharedFacilityRecord(board.id, board.inspection, WINTER_INSPECTION_KEYS);
+            if (inspection) board.inspection = inspection;
+            else delete board.inspection;
+            for (const key of WINTER_INSPECTION_KEYS) {
+              const slot = inspection?.[key];
+              if (slot) attachments.push({ target: slot, key: "blob", asset: slot.asset, cached: local?.inspection?.[key] });
             }
             const item = payload.capture;
             const cached = item && state.captures.get(item.id);
