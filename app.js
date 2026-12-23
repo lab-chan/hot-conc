@@ -12756,9 +12756,22 @@ function ledgerWrapPart(lines, measure, width = LEDGER_PART_TEXT_WIDTH) {
   }
   return { lines: out, size: best.size };
 }
+// 쪽 그림·한글 파일에서 자리만 차지하고 보이지 않는 글자(한글 파일은 흰 글자). 온도의 ℃와 첨부 번호를 줄끼리 맞춥니다
+// (사용자 2026-12-23 ‘온도들 단위 기준으로 정렬’·‘첨부에 숫자 정렬’). 띄어쓰기는 글꼴마다 폭이 달라 맞출 수 없어서입니다.
+const LEDGER_HIDE = "\ue000", LEDGER_SHOW = "\ue001";
+const ledgerHidden = text => text ? LEDGER_HIDE + text + LEDGER_SHOW : "";
+const ledgerPlain = text => String(text || "").replace(/[\ue000\ue001]/gu, "");
+const LEDGER_ATTACHMENT_LEAD = "▣ 첨 부 : ";
+// 점검일지 아래 안내(양식 원문 ‘최소 5일간’을 사용자 2026-12-23 ‘최소 3일간’으로).
+const LEDGER_CHECK_NOTE = "※ 최소 3일간, 일 2회 이상(주, 야간) 감독원 및 양생관리 책임자 점검․확인";
 function hanjungLedgerContent({ pourDate = "", pourPart = "", ledger = null, ledgerMethod = "", days = 0, measure = null } = {}) {
-  const values = ledgerUnitless(normalizeLedgerRecord(ledger));
-  const pair = (low, high) => `․최저온도 :${ledgerBlank(low)}℃        ․ 최고온도 :${ledgerBlank(high)}℃`;
+  const values = Object.fromEntries(Object.entries(ledgerUnitless(normalizeLedgerRecord(ledger))).map(([key, value]) =>
+    [key, typeof value === "string" ? ledgerPlain(value) : value]));
+  // 온도 여섯 칸 중 가장 긴 값(최소 ‘00.0’)의 폭에 맞춰 짧은 값 앞을 보이지 않는 글자로 채워 ℃가 한 줄로 섭니다.
+  const temperatures = ["airMin", "airMax", "prodMin", "prodMax", "pourMin", "pourMax"].map(name => values[name]);
+  const widest = temperatures.reduce((long, value) => value.length > long.length ? value : long, "00.0");
+  const temperature = value => ledgerHidden(widest.slice(0, widest.length - value.length)) + value;
+  const pair = (low, high) => `․최저온도 : ${temperature(low)}  ℃        ․ 최고온도 : ${temperature(high)}  ℃`;
   const count = Array.isArray(days) ? new Set(days.filter(day => Number.isSafeInteger(day) && day >= 0)).size
     : Number.isSafeInteger(days) && days > 0 ? days : 0;
   return {
@@ -12772,10 +12785,12 @@ function hanjungLedgerContent({ pourDate = "", pourPart = "", ledger = null, led
     air: pair(values.airMin, values.airMax),
     production: pair(values.prodMin, values.prodMax),
     placing: pair(values.pourMin, values.pourMax),
-    curing: `․총${ledgerBlank(count || "")}일(10℃이상 유지일수)`,
-    demold: `․ 거푸집 및 동바리 탈형시 :${ledgerBlank(values.demoldStrength)}Mpa`,
+    // ‘총 3 일 (’ 괄호 앞 띄어쓰기, MPa 앞 두 칸 더(사용자 2026-12-23).
+    curing: `․총${ledgerBlank(count || "")}일 (10℃이상 유지일수)`,
+    demold: `․ 거푸집 및 동바리 탈형시 :${ledgerBlank(values.demoldStrength)}  MPa`,
     checks: ledgerCheckRows(pourDate, Array.isArray(days) ? days : count),
-    attachment: `▣ 첨 부 : 1. 자동온도기록 Data(${count || 5}일)`,
+    attachment: `${LEDGER_ATTACHMENT_LEAD}1. 자동온도기록 Data(${count || 5}일)`,
+    attachments: ["2. 양생사진첩", "3. 양생관련 도면", "4. 압축강도시험 결과치"].map(text => ledgerHidden(LEDGER_ATTACHMENT_LEAD) + text),
   };
 }
 
@@ -12867,11 +12882,30 @@ function xlsxDateKey(value) {
   return new Date(Date.UTC(1899, 11, 30) + Math.floor(serial) * 86_400_000).toISOString().slice(0, 10);
 }
 
-// 시트 sheetName의 C 타설일·F 위치·J 타설량·M 규격·X 콘크리트 온도·Y 대기온도·Z 타설시간. 시트가 없으면 null.
+// 열은 위치(글자)가 아니라 제목 줄의 글자로 찾습니다(사용자 2026-12-23 ‘제목으로 찾게 바꿔’: 열을 넣거나 빼도 맞게).
+// 띄어쓰기·따옴표·대소문자는 보지 않습니다. 지금 엑셀의 제목은 각 목록의 첫 글자(2025·2026 탭 1행 C·F·J·M·X·Y·Z,
+// 2024 탭은 열 배치가 달라 C·F·I·J·R·S·T).
+const LEDGER_TITLES = {
+  date: ["타설일자", "타설일"],
+  part: ["위치", "타설위치"],
+  volume: ["타설량", "타설수량"],
+  spec: ["타설규격", "규격"], // ‘설계규격’은 아님(2024 탭은 ‘규격’ 하나)
+  concrete: ["conc온도", "콘크리트온도"],
+  air: ["대기온도", "외기온도"],
+  time: ["타설시간", "타설시각"],
+};
+const LEDGER_TITLE_LABELS = { volume: "타설량", spec: "타설규격", concrete: "CON'C온도", air: "대기온도", time: "타설시간" };
+const ledgerTitleKey = text => String(text || "").normalize("NFC").replace(/[\s'’‘`".·]/gu, "").toLowerCase();
+
+// 타설 연도 시트(이름 ‘2026’, 또는 ‘2026년’, 앞뒤 띄어쓰기 무시)의 제목 줄에서 찾은 타설일·위치·타설량·규격·
+// 콘크리트 온도·대기온도·타설시간. 시트가 없으면 null. 타설일·위치 제목이 없으면 오류, 나머지 제목이 없으면
+// 그 칸만 비우고 rows.missingTitles에 적습니다.
 async function readLedgerWorkbook(buffer, sheetName) {
   const base = await readXlsxEntries(buffer, name => ["xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl/sharedStrings.xml"].includes(name));
   const workbook = xlsxXml(base.get("xl/workbook.xml") || "");
-  const sheet = [...workbook.getElementsByTagName("sheet")].find(node => (node.getAttribute("name") || "").trim() === sheetName);
+  const sheets = [...workbook.getElementsByTagName("sheet")];
+  const sheetTitle = node => (node.getAttribute("name") || "").replace(/\s+/gu, "");
+  const sheet = sheets.find(node => sheetTitle(node) === sheetName) || sheets.find(node => sheetTitle(node) === sheetName + "년");
   if (!sheet) return null;
   const relation = sheet.getAttribute("r:id") ||
     sheet.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id");
@@ -12884,28 +12918,52 @@ async function readLedgerWorkbook(buffer, sheetName) {
     : [];
   const sheetText = (await readXlsxEntries(buffer, name => name === path)).get(path);
   if (!sheetText) throw new Error("엑셀 시트를 읽지 못했습니다.");
-  const wantedColumns = { C: "date", F: "part", J: "volume", M: "spec", X: "concrete", Y: "air", Z: "time" };
   const sheetXml = xlsxXml(sheetText);
+  const cellText = cell => {
+    const type = cell.getAttribute("t");
+    const raw = type === "inlineStr" ? [...cell.getElementsByTagName("t")].map(node => node.textContent).join("")
+      : cell.getElementsByTagName("v")[0]?.textContent ?? "";
+    return type === "s" ? strings[Number(raw)] ?? "" : raw;
+  };
+  const columnOf = cell => /^([A-Z]+)\d+$/.exec(cell.getAttribute("r") || "")?.[1];
+  // 제목 줄: 위에서 20행 안에 타설일과 위치 제목이 함께 있는 첫 행.
+  const rowNodes = [...sheetXml.getElementsByTagName("row")];
+  let wantedColumns = null, headerRow = 0;
+  for (const rowNode of rowNodes) {
+    const line = Number(rowNode.getAttribute("r"));
+    if (line > 20) break;
+    const found = {};
+    for (const cell of rowNode.getElementsByTagName("c")) {
+      const key = ledgerTitleKey(cellText(cell)), column = columnOf(cell);
+      if (!column || !key) continue;
+      for (const [name, titles] of Object.entries(LEDGER_TITLES)) {
+        if (!(name in found) && titles.some(title => ledgerTitleKey(title) === key)) found[name] = column;
+      }
+    }
+    if (found.date && found.part) {
+      wantedColumns = Object.fromEntries(Object.entries(found).map(([name, column]) => [column, name]));
+      headerRow = line;
+      break;
+    }
+  }
+  if (!wantedColumns) throw new Error(`엑셀 ${sheet.getAttribute("name")} 시트에서 ‘타설일자’·‘위치’ 제목 줄을 찾지 못했습니다.`);
+  const partColumn = Object.keys(wantedColumns).find(column => wantedColumns[column] === "part");
   // 위치(F) 칸이 아래 행과 병합된 타설은 아래 행에 두 번째 측정(콘크리트·대기 온도, 다른 규격)이 있습니다
   // (예: 2026 탭 590~591행, 같은 타설에 17.8℃·5℃와 15.2℃·8℃). 그 행은 위 행의 measures에 붙입니다.
   const mergedPartRows = new Map();
   for (const merge of sheetXml.getElementsByTagName("mergeCell")) {
-    const match = /^F(\d+):F(\d+)$/.exec(merge.getAttribute("ref") || "");
-    if (!match) continue;
-    for (let line = Number(match[1]) + 1; line <= Number(match[2]); line++) mergedPartRows.set(line, Number(match[1]));
+    const [, fromColumn, from, toColumn, to] = /^([A-Z]+)(\d+):([A-Z]+)(\d+)$/.exec(merge.getAttribute("ref") || "") || [];
+    if (fromColumn !== partColumn || toColumn !== partColumn) continue;
+    for (let line = Number(from) + 1; line <= Number(to); line++) mergedPartRows.set(line, Number(from));
   }
   const rows = [];
   const byLine = new Map();
-  for (const rowNode of sheetXml.getElementsByTagName("row")) {
+  for (const rowNode of rowNodes) {
     const row = { row: Number(rowNode.getAttribute("r")) };
+    if (row.row <= headerRow) continue;
     for (const cell of rowNode.getElementsByTagName("c")) {
-      const column = /^([A-Z]+)\d+$/.exec(cell.getAttribute("r") || "")?.[1];
-      const name = wantedColumns[column];
-      if (!name) continue;
-      const type = cell.getAttribute("t");
-      const raw = type === "inlineStr" ? [...cell.getElementsByTagName("t")].map(node => node.textContent).join("")
-        : cell.getElementsByTagName("v")[0]?.textContent ?? "";
-      row[name] = type === "s" ? strings[Number(raw)] ?? "" : raw;
+      const name = wantedColumns[columnOf(cell)];
+      if (name) row[name] = cellText(cell);
     }
     row.date = xlsxDateKey(row.date);
     const head = byLine.get(mergedPartRows.get(row.row));
@@ -12920,6 +12978,8 @@ async function readLedgerWorkbook(buffer, sheetName) {
       byLine.set(row.row, row);
     }
   }
+  const present = new Set(Object.values(wantedColumns));
+  rows.missingTitles = Object.keys(LEDGER_TITLE_LABELS).filter(name => !present.has(name)).map(name => LEDGER_TITLE_LABELS[name]);
   return rows;
 }
 
@@ -13870,14 +13930,27 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         ctx.font = `${weight} ${px(size)}px ${family || (head ? fonts.head : fonts.body)}`;
       };
       // 앞 공백은 글자 크기의 반(한글 양식의 공백 폭)으로 들여 씁니다.
-      const write = (value, left, baseline, size, { head = false, bold = false, align = "left", tracking = 0, maxRight = 0, family = "" } = {}) => {
+      // 관리대장의 보이지 않는 글자(LEDGER_HIDE~LEDGER_SHOW)는 자리만 차지하고 그리지 않습니다. 그런 글자가 있거나
+      // chars면 한 글자씩 재어 그려, 같은 앞글자를 숨긴 줄과 보이는 줄의 위치가 정확히 같습니다.
+      const write = (raw, left, baseline, size, { head = false, bold = false, align = "left", tracking = 0, maxRight = 0, family = "", chars: perChar = false } = {}) => {
         setFont(size, head, bold, family);
-        const lead = value.length - value.trimStart().length;
-        const body = value.trimStart();
+        const hiddenAt = new Set();
+        let value = "";
+        if (raw.includes(LEDGER_HIDE)) {
+          let hiding = false;
+          for (const char of splitPrintTextChars(raw)) {
+            if (char === LEDGER_HIDE || char === LEDGER_SHOW) { hiding = char === LEDGER_HIDE; continue; }
+            if (hiding) hiddenAt.add(splitPrintTextChars(value).length);
+            value += char;
+          }
+          perChar = true;
+        } else value = raw;
+        const lead = hiddenAt.size ? 0 : value.length - value.trimStart().length;
+        const body = hiddenAt.size ? value : value.trimStart();
         const chars = splitPrintTextChars(body);
         const spacing = tracking * px(size);
         const advances = chars.map(char => ctx.measureText(char).width);
-        let width = tracking ? advances.reduce((sum, value) => sum + value, 0) + spacing * Math.max(0, chars.length - 1)
+        let width = tracking || perChar ? advances.reduce((sum, value) => sum + value, 0) + spacing * Math.max(0, chars.length - 1)
           : ctx.measureText(body).width;
         let x = X(left) + lead * px(size) / 2;
         if (align === "center") x = X(left) - width / 2;
@@ -13903,11 +13976,11 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           ctx.restore();
           return { x, width: fit.width * fit.scaleX };
         }
-        if (tracking) {
+        if (tracking || perChar) {
           let position = x;
           const nudge = body.includes("+") ? getPrintPlusNudge(ctx) : 0;
           chars.forEach((char, index) => {
-            ctx.fillText(char, position + (char === "+" ? nudge : 0), Y(baseline));
+            if (!hiddenAt.has(index)) ctx.fillText(char, position + (char === "+" ? nudge : 0), Y(baseline));
             position += advances[index] + spacing;
           });
         } else fillPrintTextRun(ctx, body, x, Y(baseline));
@@ -14057,7 +14130,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       const cells = [
         [0, 0, 15, 1, 9, [{ t: "한중콘크리트 관리대장", size: 2000, bold: true }]],
         [1, 0, 4, 1, 8, [label("타  설  위  치")]], [1, 4, 3, 1, 4, "part"], [1, 7, 4, 1, 4, [label("양 생 방 법")]],
-        [1, 11, 4, 1, 7, [{ t: content.method, size: 1100, track: -0.05 }]],
+        [1, 11, 4, 1, 7, [{ t: content.method, size: 1100, bold: true, track: -0.05 }]],
         [2, 0, 4, 1, 8, [label("타  설  일  자")]], [2, 4, 3, 1, 4, [value(content.date)]],
         [2, 7, 4, 1, 4, [label("타설시작 및 종료시각", 1000)]], [2, 11, 4, 1, 7, [value(content.time || "～")]],
         [3, 0, 4, 1, 8, [label("콘크리트 종류")]], [3, 4, 3, 1, 4, [value(content.spec)]], [3, 7, 4, 1, 4, [label("타 설 수 량")]],
@@ -14080,7 +14153,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       cells.push([first, 0, 1, count, 11, []], [first, 8, 1, count, 6, []], [first, 14, 1, count, 12, []]);
       for (let index = 0; index < count; index++) {
         const row = content.checks[index] || {};
-        const small = t => [{ t: t || "", size: checkSize }];
+        // 점검일지 날짜·시각도 다른 값 칸처럼 굵게(사용자 2026-12-23 ‘볼드 처리가 빠져있네’).
+        const small = t => [{ t: t || "", size: checkSize, bold: true }];
         cells.push([first + index, 1, 1, 1, 4, small(row.dayDate)], [first + index, 2, 3, 1, 4, small(row.dayTime)],
           [first + index, 5, 1, 1, 4, []], [first + index, 6, 2, 1, 4, []],
           [first + index, 9, 1, 1, 4, small(row.nightDate)], [first + index, 10, 2, 1, 4, small(row.nightTime)],
@@ -14088,11 +14162,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       }
       const note = { size: 1100, left: 1124 };
       cells.push([first + count, 0, 15, 1, 13, [
-        { ...note, t: "※ 최소 5일간, 일 2회 이상(주, 야간) 감독원 및 양생관리 책임자 점검․확인", bold: true, family: LEDGER_GOTHIC },
-        { ...note, t: content.attachment, bold: true, v: 4400 },
-        { ...note, t: "           2. 양생사진첩", bold: true, v: 6160 },
-        { ...note, t: "           3. 양생관련 도면", bold: true, v: 7920 },
-        { ...note, t: "           4. 압축강도시험 결과치", bold: true, v: 9680 },
+        { ...note, t: LEDGER_CHECK_NOTE, bold: true, family: LEDGER_GOTHIC },
+        ...[content.attachment, ...content.attachments].map((t, index) => ({ ...note, t, bold: true, v: 4400 + 1760 * index, chars: true })),
       ]]);
       const strokes = [];
       for (const [row, column, columns, rows, border, lines] of cells) {
@@ -14124,7 +14195,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         for (const item of lines) {
           if (!item.t) continue;
           const baseline = start + (item.v || 0) + item.size * 0.85;
-          const options = { bold: Boolean(item.bold), tracking: item.track || 0, family: item.family || "" };
+          const options = { bold: Boolean(item.bold), tracking: item.track || 0, family: item.family || "", chars: Boolean(item.chars) };
           if (item.left !== undefined) write(item.t, left + 141 + item.left, baseline, item.size, options);
           else write(item.t, (left + right) / 2, baseline, item.size, { ...options, align: "center" });
         }
@@ -14582,15 +14653,43 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         section: hwpxReplace(ledger.section, run, `charPrIDRef="${id}"><hp:t>@@part@@`) };
     }
 
-    // 점검일지 줄의 글자(charPr 26, 10pt)를 쪽 그림과 같은 크기로(ledgerLayout의 checkSize).
+    // 점검일지 줄의 글자(charPr 26, 10pt)를 쪽 그림과 같은 크기로(ledgerLayout의 checkSize), 굵게(사용자 2026-12-23).
     function hwpxLedgerCheckSize(ledger, size) {
-      if (!size || size === 1000) return ledger;
+      size ||= 1000;
       const original = /<hh:charPr id="26" height="1000"[\s\S]*?<\/hh:charPr>/.exec(ledger.charPr)?.[0];
       if (!original || !ledger.row.includes('charPrIDRef="26"') || !ledger.firstRow.includes('charPrIDRef="26"')) throw new Error("한글 양식 원본이 예상과 다릅니다.");
       const id = ledger.base.charPr + (ledger.charPr.match(/<hh:charPr id=/g) || []).length;
       const swap = text => text.replaceAll('charPrIDRef="26"', `charPrIDRef="${id}"`);
-      return { ...ledger, charPr: ledger.charPr + original.replace('id="26" height="1000"', `id="${id}" height="${size}"`),
+      return { ...ledger, charPr: ledger.charPr + original.replace('id="26" height="1000"', `id="${id}" height="${size}"`)
+        .replace(/(<hh:bold\/>)?<\/hh:charPr>$/, "<hh:bold/></hh:charPr>"),
         row: swap(ledger.row), firstRow: swap(ledger.firstRow) };
+    }
+
+    // 보이지 않는 글자용 흰 글자 모양(본문 30번·첨부 33번을 본뜸)을 붙이고, 양식의 첨부 2~4줄·점검 안내를 바꿉니다.
+    function hwpxLedgerHidden(ledger) {
+      let { charPr, section } = ledger;
+      const hidden = {};
+      for (const id of ["30", "33"]) {
+        const original = new RegExp(`<hh:charPr id="${id}" height="1100" textColor="#000000"[\\s\\S]*?<\\/hh:charPr>`).exec(ledger.charPr)?.[0];
+        if (!original) throw new Error("한글 양식 원본이 예상과 다릅니다.");
+        const next = ledger.base.charPr + (charPr.match(/<hh:charPr id=/g) || []).length;
+        charPr += original.replace(`id="${id}" height="1100" textColor="#000000"`, `id="${next}" height="1100" textColor="#FFFFFF"`);
+        hidden[id] = String(next);
+      }
+      // 양생 방법 값은 원본에서 굵지 않은 31번이라, 다른 값 칸과 같은 굵은 30번으로(사용자 2026-12-23).
+      section = hwpxReplace(section, 'charPrIDRef="31"><hp:t>@@method@@', 'charPrIDRef="30"><hp:t>@@method@@');
+      section = hwpxReplace(section, "※ 최소 5일간, 일 2회 이상(주, 야간) 감독원 및 양생관리 책임자 점검․확인", hwpxText(LEDGER_CHECK_NOTE));
+      ["2. 양생사진첩", "3. 양생관련 도면", "4. 압축강도시험 결과치"].forEach((text, index) => {
+        section = hwpxReplace(section, `<hp:t>           ${text}</hp:t>`, `<hp:t>@@attachment${index + 2}@@</hp:t>`);
+      });
+      return { ...ledger, charPr, section, hidden };
+    }
+
+    // 보이지 않는 글자 구간을 흰 글자 run으로 나눕니다(토큰은 <hp:run charPrIDRef="base"><hp:t> 안에 있음).
+    function hwpxLedgerRuns(value, base, hidden) {
+      return String(value || "").split(/(\ue000[^\ue001]*\ue001)/u).map(part => part.startsWith(LEDGER_HIDE)
+        ? `</hp:t></hp:run><hp:run charPrIDRef="${hidden}"><hp:t>${hwpxText(part.slice(1, -1))}</hp:t></hp:run><hp:run charPrIDRef="${base}"><hp:t>`
+        : hwpxText(part)).join("");
     }
 
     function hwpxTokens(source, values) {
@@ -14615,8 +14714,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       return hwpxTokens(ledger.section, {
         part: content.parts.map(hwpxText).join("<hp:lineBreak/>"), method: hwpxText(content.method), date: hwpxText(content.date),
         time: hwpxText(content.time || "～"), spec: hwpxText(content.spec), volume: hwpxText(content.volume),
-        air: hwpxText(content.air), production: hwpxText(content.production), placing: hwpxText(content.placing),
+        air: hwpxLedgerRuns(content.air, "30", ledger.hidden["30"]), production: hwpxLedgerRuns(content.production, "30", ledger.hidden["30"]),
+        placing: hwpxLedgerRuns(content.placing, "30", ledger.hidden["30"]),
         curing: hwpxText(content.curing), demold: hwpxText(content.demold), attachment: hwpxText(content.attachment),
+        ...Object.fromEntries(content.attachments.map((text, index) => ["attachment" + (index + 2), hwpxLedgerRuns(text, "33", ledger.hidden["33"])])),
         partHeight: String(partHeight), tableHeight: String(tableHeight), rowCount: String(12 + count + 1), lastRow: String(12 + count),
         checks,
       });
@@ -14684,7 +14785,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       if (ledgerCount) await ensurePrintBodyFont();
       const ledgerContent = ledgerCount ? ledgerContentOf(snapshot) : null;
       const ledgerUsed = ledgerCount
-        ? hwpxLedgerCheckSize(hwpxLedgerPartSize(ledger, ledgerContent.partSize), ledgerLayout(ledgerContent).checkSize) : null;
+        ? hwpxLedgerHidden(hwpxLedgerCheckSize(hwpxLedgerPartSize(ledger, ledgerContent.partSize), ledgerLayout(ledgerContent).checkSize)) : null;
       const baseHeader = ledgerCount ? hwpxLedgerHeader(template.get("Contents/header.xml"), ledgerUsed) : template.get("Contents/header.xml");
       const { header, ...paras } = hwpxHeader(baseHeader, (ledgerCount ? 1 : 0) + 1 + (formCount ? 1 : 0) + (evidenceCount ? 1 : 0));
       const sections = ledgerCount ? [hwpxLedgerSection(ledgerUsed, ledgerContent)] : [];
@@ -15491,7 +15592,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     // 한중 대지 전부를 같은 규칙으로 채웁니다(사용자 지시 2026-12-22 ‘한꺼번에 채워’). 대지마다 타설일 연도의 시트를 읽고,
     // 맞는 행이 하나로 정해질 때만 채우며, 바뀐 것이 없는 대지는 저장하지 않습니다. 이 기기에 요약만 있는 공유 대지(또는
     // 서버보다 뒤처진 사본)는 바뀔 것이 있을 때만 목록에서 누를 때와 같은 길(refreshCloudBoards)로 받은 뒤 채웁니다.
-    let ledgerImportRunning = false;
+    let ledgerImportRunning = false, ledgerImportRuns = 0;
 
     // 보이는 일차가 모두 ‘기온 상승으로 인한 양생 대기’인 대지(한중 미적용)는 관리대장이 없습니다:
     // 쪽을 붙이지 않고, 카드 칸을 숨기고, 엑셀로 채우지 않습니다(사용자 결정 2026-12-22 ‘기온 상승 대기 대지는 관리대장 빼’).
@@ -15537,12 +15638,14 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         // 1) 요약(타설일·부위)으로 먼저 맞춰, 맞는 행이 없는 대지는 받지 않습니다.
         const plans = [];
         const missingSheets = new Set();
+        const ledgerMissingTitles = new Map();
         for (const target of ledgerImportTargets()) {
           const local = ledgerLocalBoard(target.id);
           if (local && !ledgerApplies(local)) continue;
           const year = target.pourDate.slice(0, 4);
           const rows = await sheetRows(year);
           if (!rows) missingSheets.add(year);
+          else if (rows.missingTitles?.length) ledgerMissingTitles.set(year, `${year} 시트에 ${rows.missingTitles.map(title => "‘" + title + "’").join("·")} 제목 없음`);
           const match = rows && matchLedgerRow(rows, target.pourDate, target.part);
           if (!match) noRow++;
           else plans.push({ id: target.id, year, rows, pourDate: target.pourDate, summaryRow: match.row.row });
@@ -15624,11 +15727,16 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           else failed++;
         }
         // ‘채움’은 이번에 빈 칸을 하나라도 채운 대지 수입니다(이미 채워져 바뀔 것이 없는 대지는 세지 않음).
-        report(`타설 엑셀: ${filled}개 대지 채움` + (noRow ? `, ${noRow}개는 맞는 행 없음` : "") +
-          [...missingSheets].map(year => `, ${year} 시트 없음`).join("") +
-          (failed ? `, ${failed}개는 저장하지 못함` : ""), Boolean(failed));
+        // 채운 수·맞는 행 없음은 알리지 않고(사용자 2026-12-23 ‘필요 없잖아’), 시트·제목이 없거나 저장하지 못한 것만 알립니다.
+        const problems = [...[...missingSheets].map(year => `${year} 시트 없음`),
+          ...[...sheets.keys()].map(year => ledgerMissingTitles.get(year)).filter(Boolean),
+          ...(failed ? [`${failed}개 대지는 저장하지 못함`] : [])];
+        if (problems.length) report("타설 엑셀: " + problems.join(", "), true);
+        // 화면에 쓰지 않는 결과(시험·점검용): 회차 채움 맞는행없음 저장실패.
+        document.documentElement.dataset.ledgerImport = `${++ledgerImportRuns} ${filled} ${noRow} ${failed}`;
       } catch (error) {
         report(error?.message && /엑셀/.test(error.message) ? error.message : "타설 엑셀을 읽지 못했습니다.", true);
+        document.documentElement.dataset.ledgerImport = `${++ledgerImportRuns} error`;
       } finally {
         ledgerImportRunning = false;
         renderLedger();
