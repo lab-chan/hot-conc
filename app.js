@@ -12478,8 +12478,10 @@ const LEDGER_FIELDS = ["spec", "volume", "pourStart", "pourEnd", "airMin", "airM
 // 생산 = 타설 + 계수 × (타설 − 대기 첫 측정) × 운반 시간(h), 가산이 음수면 0, 대기 온도가 없으면 가산 0.
 //   계수는 운반 1시간에 콘크리트·외기 온도차의 15%(일본 토목학회 한중 시방, JCI 2021 논문 인용)와 약 25%(ACI 306R·PCA,
 //   2차 자료에서만 확인)로 생산 최저·최고에 씁니다. 원문 조항은 직접 확인하지 못했습니다.
-// formula가 이것보다 작은 기록(예전 고정 폭)은 엑셀을 다시 넣으면 손으로 적지 않은 콘크리트 온도 칸을 새로 계산합니다.
-const LEDGER_CONCRETE = { pourSpread: 2.2, prodLowRate: 0.15, prodHighRate: 0.25, haulHours: 0.75, formula: 2 };
+// 추정으로 더한 타설 최고는 pourLimit(KCS 14 20 40·현장 방침의 타설 온도 5~20℃)를 넘기지 않음(사용자 2026-12-23 ‘20℃에서 멈추기’,
+//   잰 값이 20℃를 넘으면 잰 값 그대로). formula 3부터.
+// formula가 이것보다 작은 기록(예전 고정 폭·20℃ 상한 전)은 엑셀을 다시 넣으면 손으로 적지 않은 콘크리트 온도 칸을 새로 계산합니다.
+const LEDGER_CONCRETE = { pourSpread: 2.2, pourLimit: 20, prodLowRate: 0.15, prodHighRate: 0.25, haulHours: 0.75, formula: 3 };
 const LEDGER_CONCRETE_FIELDS = ["prodMin", "prodMax", "pourMin", "pourMax"];
 
 // 소수 첫째 자리 반올림 글자(14.7 + 1.3 → "16.0", -0 → "0.0"). 숫자가 아니면 "".
@@ -12567,7 +12569,7 @@ function ledgerTableRise(start, end) {
 
 // 엑셀 한 행 → 관리대장 칸(대기 최고는 rise가 있을 때만). partial이면 수량을 비웁니다.
 // 병합된 아래 행의 측정(row.measures)이 있으면: 대기 최저 = 잰 값 중 최저, 대기 최고 = (첫 측정 + 상승폭)과 잰 값 최고 중 큰 것.
-// 콘크리트는 타설 최저 = 잰 값 최저, 타설 최고 = max(잰 값 최고, 최저 + 2.2), 생산은 운반 중 온도 저하만큼 더함
+// 콘크리트는 타설 최저 = 잰 값 최저, 타설 최고 = max(잰 값 최고, min(최저 + 2.2, 20)), 생산은 운반 중 온도 저하만큼 더함
 // (LEDGER_CONCRETE 설명). 규격이 다르면 ‘, ’로 잇습니다.
 function ledgerFromRow(row, { partial = false, rise = null } = {}) {
   const time = parseLedgerPourTime(row?.time);
@@ -12589,7 +12591,7 @@ function ledgerFromRow(row, { partial = false, rise = null } = {}) {
   };
   if (concretes.length) {
     const low = Math.min(...concretes);
-    const high = Math.max(Math.max(...concretes), low + LEDGER_CONCRETE.pourSpread);
+    const high = Math.max(Math.max(...concretes), Math.min(low + LEDGER_CONCRETE.pourSpread, LEDGER_CONCRETE.pourLimit));
     // 운반 중 저하: 대기는 첫 측정(대기 최고 계산과 같은 값), 없으면 저하 0.
     const loss = (pour, rate) => airs.length ? Math.max(0, rate * (pour - airs[0]) * LEDGER_CONCRETE.haulHours) : 0;
     values.pourMin = ledgerDecimal(low);
@@ -15708,8 +15710,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       return !(slots.length && slots.every(photo => photo?.warmHold));
     }
 
+    // 충돌 뒤 기기에만 만든 복구본은 채우지 않습니다(올라가지 않는 사본이고, 원래 대지와 엑셀 한 행을 나눠 쓰는 것으로
+    // 세어 원래 대지의 수량이 비던 것, 2026-12-23 두 기기 시험).
     function ledgerImportTargets() {
-      return winterListInventory().filter(board => accessible(board) && !board.deletedAt &&
+      return winterListInventory().filter(board => accessible(board) && !board.deletedAt && !board.recoveredFrom &&
         isValidDateKey(board.pourDate) && /\S/u.test(board.part || ""));
     }
 
@@ -15742,6 +15746,16 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           return sheets.get(year);
         };
         let filled = 0, noRow = 0, failed = 0;
+        // 0) 공유 목록을 지금 다시 읽어, 다른 기기가 방금 고친 대지는 이 기기 사본 대신 서버 최신본에 채웁니다
+        //    (목록 확인 주기 5~30초 사이에 넣으면 묵은 사본에 채워 버전 충돌이 나던 것, 2026-12-23 두 기기 시험). 못 읽으면 그대로.
+        if (cloud) {
+          const until = Date.now() + 30_000;
+          while ((state.busy.has("cloud") || cloudPollRunning) && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 150));
+          if (!state.busy.has("cloud") && !cloudPollRunning) {
+            state.busy.add("cloud");
+            try { await refreshSharedWinterCatalog(); } catch {} finally { state.busy.delete("cloud"); }
+          }
+        }
         // 1) 요약(타설일·부위)으로 먼저 맞춰, 맞는 행이 없는 대지는 받지 않습니다.
         const plans = [];
         const missingSheets = new Set();
