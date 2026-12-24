@@ -5717,7 +5717,11 @@ async function addDaySlot() {
   const list = [...getStoredDaySlotList()];
   const displayed = getDaySlotList();
   const maxDay = dbClient ? CLOUD_MAX_DAY_SLOT_COUNT : MAX_DAY_SLOT_COUNT;
-  const nextDay = (displayed[displayed.length - 1] || 0) + 1;
+  // 중간 일차를 지웠으면 빠진 번호 중 가장 작은 것부터 되살립니다(1~5일차에서 3일차를 지운 뒤 ‘일차 추가’가 6일차를
+  // 만들려다 공유 한도 5에 막혀 3일차를 다시 만들 수 없던 것, 2026-12-25 전수검사).
+  const missing = displayed.length ? Array.from({ length: displayed[displayed.length - 1] }, (_, index) => index + 1)
+    .find((day) => !displayed.includes(day)) : undefined;
+  const nextDay = missing || (displayed[displayed.length - 1] || 0) + 1;
   if (displayed.length >= maxDay || nextDay > maxDay) {
     showToast(dbClient ? `현재 공유 저장소는 ${maxDay}일차까지만 저장할 수 있습니다. 기존 자료는 유지됩니다.` : `일차는 최대 ${maxDay}개까지 추가할 수 있습니다.`);
     return;
@@ -5726,6 +5730,7 @@ async function addDaySlot() {
   const shareCode = state.shareCode;
   const loadToken = boardLoadToken;
   list.push(nextDay);
+  list.sort((a, b) => a - b);
   const saved = await saveDaySlotList(list);
   if (!saved) return;
   if (state.shareCode === shareCode && boardLoadToken === loadToken && activePhotoType === PHOTO_TYPES.CURING) {
@@ -10586,9 +10591,15 @@ function getPrintCanvasFontPt(text, maxWidth = Infinity) {
     }) || 9;
   }
   const lengthScore = getPrintTextLengthScore(text);
-  if (lengthScore > 70) return 10;
-  if (lengthScore > 52) return 11.5;
-  return 13;
+  const scored = lengthScore > 70 ? 10 : lengthScore > 52 ? 11.5 : 13;
+  // 줄바꿈 없는 글은 점수로 고른 크기에서 두 줄에 안 들어가면 한 단계씩(10pt까지) 줄여 봅니다. 점수는 글자 수라
+  // 낱말 줄바꿈의 빈 자리를 못 세어, 40~60자 부위가 한 단계 작으면 다 들어가는데 ‘…’로 잘리던 것(2026-12-25 전수검사:
+  // ‘STA.10+660~STA.10+780 금강횡단교량상부슬래브 방호벽기초콘크리트 타설구간’ 13pt에서 ‘타설구간’ 빠짐).
+  if (segments.length === 1 && Number.isFinite(maxWidth)) {
+    return [13, 11.5, 10].filter((fontPt) => fontPt <= scored).find((fontPt) =>
+      wrapPrintCanvasSegment(getPrintTextMeasureContext(fontPt), segments[0], maxWidth).length <= 2) || 10;
+  }
+  return scored;
 }
 
 function getExplicitPrintCanvasSegments(value) {
@@ -21776,6 +21787,16 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         const lm = manual(local.ledger), rm = manual(remote.ledger), bm = hasBase ? manual(base.ledger) : {};
         for (const name of LEDGER_FIELDS) {
           if (Boolean(lm[name]) === Boolean(rm[name])) continue;
+          // 다른 쪽이 나중에 그 칸을 일부러 비웠으면 비움을 따릅니다(손 입력 표시도 지워 엑셀이 다시 채울 수 있게).
+          const other = lm[name] ? remote.ledger : local.ledger;
+          if (hasBase && (lm[name] ? !localLater : localLater) &&
+              (other?.[name] ?? "") === "" && (base.ledger?.[name] ?? "") !== "") {
+            const flags = { ...manual(merged.ledger) };
+            delete flags[name];
+            merged.ledger.manual = flags;
+            if (merged.ledger[name] !== undefined) merged.ledger[name] = "";
+            continue;
+          }
           const winner = lm[name] ? local.ledger : remote.ledger;
           // 기준에도 손 입력이던 칸은 3자 합치기가 고른 값이 손 입력 쪽 값일 때만 표시를 살립니다(한쪽이 그 칸을 지웠는데
           // 옛 사본의 표시로 되살아나지 않게, 다시 적은 값이 이겼으면 손 입력 표시를 잃지 않게).
