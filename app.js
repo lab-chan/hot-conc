@@ -11223,7 +11223,9 @@ async function deleteBoardByShareCode(shareCode) {
 
   const deletedShareCode = shareCode;
   const isDeletingCurrent = () => state.shareCode === deletedShareCode;
-  const nextShareCode = boardList.find((board) => board.shareCode !== deletedShareCode)?.shareCode || "";
+  // 다음에 열 대지는 지금 목록에 보이는 대지(고른 폴더·검색) 중에서 고릅니다. 전체 목록의 첫 대지를 열어 목록에 없는
+  // 대지가 편집 화면에 열리던 것(2026-12-25 전수검사). 보이는 대지가 없으면 빈 화면.
+  const nextShareCode = getVisibleBoardList().find((board) => board.shareCode !== deletedShareCode)?.shareCode || "";
   let deleteResult = { deleted: false, cleanupPending: false, status: "active" };
 
   try {
@@ -12711,14 +12713,6 @@ function ledgerCheckRows(pourDate, days, pourEnd = "", pourStart = "") {
     const date = new Date(Date.UTC(Number(pourDate.slice(0, 4)), Number(pourDate.slice(5, 7)) - 1, Number(pourDate.slice(8, 10)) + offset));
     return short(date.toISOString().slice(0, 10));
   };
-  const cured = new Set(offsets);
-  const rows = [];
-  for (let offset = offsets[0]; offset <= offsets[offsets.length - 1] + 1; offset++) {
-    const morning = cured.has(offset - 1), night = cured.has(offset);
-    if (!morning && !night) continue;
-    rows.push({ dayDate: morning ? at(offset) : "", dayTime: morning ? "08:00" : "",
-      nightDate: night ? at(offset) : "", nightTime: night ? "18:00" : "" });
-  }
   // ‘HH:MM’ → 분(24:00까지). 자정을 넘긴 타설(시작 22:00, 종료 00:30)은 종료를 다음 날로 봅니다.
   const minutes = text => {
     const match = /^(\d{1,2}):(\d{2})$/.exec(String(text || "").trim());
@@ -12728,18 +12722,23 @@ function ledgerCheckRows(pourDate, days, pourEnd = "", pourStart = "") {
   let endAt = minutes(pourEnd);
   const startAt = minutes(pourStart);
   if (endAt !== null && startAt !== null && endAt < startAt) endAt += 1440;
-  if (endAt !== null) {
-    const start = Math.ceil((endAt + 15) / 60) * 60;
-    // 측정 시작이 타설일 18:00보다 늦으면(늦게 끝난 타설) 측정 전 18:00 점검을 찍지 않습니다: 같은 날이면 첫 야간 칸을
-    // 시작 시각으로, 다음 날로 넘어가면 첫 야간 칸을 비웁니다(2026-12-24 전수검사, 22:00~00:30 타설에 18:00이 찍히던 것).
-    const first = rows[0];
-    if (offsets[0] === 0 && first?.nightDate && start > 1080) {
-      if (start < 1440) first.nightTime = String(start / 60).padStart(2, "0") + ":00";
-      else {
-        Object.assign(first, { nightDate: "", nightTime: "" });
-        if (!first.dayDate) rows.shift();
-      }
-    }
+  const start = endAt === null ? null : Math.ceil((endAt + 15) / 60) * 60;
+  // 측정이 다음 날 시작하면(자정 넘김) 점검 줄을 하루 뒤부터 놓습니다: 측정 전 타설일 18:00이 찍히고 마지막 날 18:00이
+  // 빠지던 것(2026-12-24·25 전수검사, 22:00~00:30 → 18일 18:00부터 21일 01:00까지).
+  const shift = start !== null && start >= 1440 && offsets[0] === 0 ? 1 : 0;
+  const cured = new Set(offsets.map(offset => offset + shift));
+  const rows = [];
+  for (let offset = offsets[0] + shift; offset <= offsets[offsets.length - 1] + shift + 1; offset++) {
+    const morning = cured.has(offset - 1), night = cured.has(offset);
+    if (!morning && !night) continue;
+    rows.push({ dayDate: morning ? at(offset) : "", dayTime: morning ? "08:00" : "",
+      nightDate: night ? at(offset) : "", nightTime: night ? "18:00" : "" });
+  }
+  // 하루 뒤로 놓으면 측정 시작 날 아침 08:00(시작 뒤)도 점검합니다.
+  if (shift && rows[0] && !rows[0].dayDate) Object.assign(rows[0], { dayDate: at(offsets[0] + 1), dayTime: "08:00" });
+  if (start !== null) {
+    // 같은 날 18:00 뒤에 측정을 시작하면(늦게 끝난 타설) 첫 야간 칸을 그 시각으로(측정 전 점검을 찍지 않음).
+    if (!shift && offsets[0] === 0 && rows[0]?.nightDate && start > 1080) rows[0].nightTime = String(start / 60).padStart(2, "0") + ":00";
     const finish = (offsets[offsets.length - 1] + 1) * 1440 + start;
     const date = at(Math.floor(finish / 1440));
     const time = String(Math.floor(finish % 1440 / 60)).padStart(2, "0") + ":00";
@@ -13049,6 +13048,8 @@ async function readLedgerWorkbook(buffer, sheetName) {
     const type = cell.getAttribute("t");
     const raw = type === "inlineStr" ? [...cell.getElementsByTagName("t")].map(node => node.textContent).join("")
       : cell.getElementsByTagName("v")[0]?.textContent ?? "";
+    // 오류 셀(#REF!·#N/A 등, t="e")은 빈 칸으로 읽습니다(그 글자가 관리대장에 찍혀 ‘빈 칸만 채움’으로 남던 것).
+    if (type === "e") return "";
     return type === "s" ? strings[Number(raw)] ?? "" : raw;
   };
   const columnOf = cell => /^([A-Z]+)\d+$/.exec(cell.getAttribute("r") || "")?.[1];
@@ -14355,7 +14356,12 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           const baseline = start + (item.v || 0) + item.size * 0.85;
           const options = { bold: Boolean(item.bold), tracking: item.track || 0, family: item.family || "", chars: Boolean(item.chars) };
           if (item.left !== undefined) write(item.t, left + 141 + item.left, baseline, item.size, options);
-          else write(item.t, (left + right) / 2, baseline, item.size, { ...options, align: "center" });
+          else {
+            // 칸보다 긴 값(긴 규격 등)은 왼쪽에서 시작해 칸 안으로 줄여 넣습니다(옆 칸과 겹치던 것, 2026-12-25 전수검사).
+            setFont(item.size, false, options.bold, options.family);
+            if (!item.t.includes(LEDGER_HIDE) && ctx.measureText(item.t).width > X(right - 282) - X(left)) write(item.t, left + 141, baseline, item.size, { ...options, maxRight: right - 141 });
+            else write(item.t, (left + right) / 2, baseline, item.size, { ...options, align: "center" });
+          }
         }
       }
       // 가는 선을 먼저, 굵은 선(0.3mm)을 나중에 그려 겹치는 곳은 굵은 선이 보입니다.
@@ -15751,6 +15757,16 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       const name = input.dataset.ledger;
       if (!LEDGER_FIELDS.includes(name)) return;
       let value = input.value.trim();
+      // 시각 칸은 입력을 마치면 ‘HH:MM’으로 맞춥니다(‘1545’·‘15시45분’·‘15：45’ → ‘15:45’). 다른 모양이면 점검일지가
+      // 종료 시각 없는 것으로 보고 72시간 규칙을 말없이 빼던 것(2026-12-25 전수검사).
+      if (event.type === "change" && (name === "pourStart" || name === "pourEnd")) {
+        const match = /^(\d{1,2})\s*(?:[:：시]\s*(\d{1,2})?\s*분?)?$/.exec(value) || /^(\d{1,2})(\d{2})$/.exec(value);
+        const hour = match ? Number(match[1]) : NaN, minute = match ? Number(match[2] || 0) : NaN;
+        if (match && (value.length > 2 || /[:：시]/.test(value)) && minute < 60 && (hour < 24 || (hour === 24 && minute === 0))) {
+          value = String(hour).padStart(2, "0") + ":" + String(minute).padStart(2, "0");
+          input.value = value;
+        }
+      }
       // 온도 칸은 입력을 마치면 소수 첫째 자리로 맞춥니다(‘9’ → ‘9.0’).
       if (event.type === "change" && LEDGER_DECIMAL_FIELDS.has(name) && ledgerDecimal(value)) {
         value = ledgerDecimal(value);
@@ -20456,6 +20472,11 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           current() === board && state.previewToken === token && !showPrintDialogBlock());
         if (result?.mode === "unavailable") showToast("브라우저에서 인쇄 창을 열지 못했습니다. PDF로 저장해 인쇄해 주세요.");
         // The output revalidated the evidence; refresh the preview once (after the output) when it showed other evidence.
+        // 출력 때 증빙을 다시 확인하지 못했으면(연결 끊김) 미리보기 아래에 알립니다: 미리보기가 다시 그려지지 않아 안내가
+        // 없던 것(2026-12-25 전수검사).
+        if (forecast?.recheckFailed && current() === board && board.part?.trim()) {
+          setPreviewEvidenceStatus(byId("print-preview"), forecastStatusAfter(board, forecast));
+        }
         const shown = state.previewForecast?.board === board ? state.previewForecast.forecast : null;
         if (shown && current() === board && state.previewToken === token && shown !== forecast &&
             forecastEvidenceKey(shown) !== forecastEvidenceKey(forecast)) schedulePreview();
