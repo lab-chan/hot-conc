@@ -12730,6 +12730,16 @@ function ledgerCheckRows(pourDate, days, pourEnd = "", pourStart = "") {
   if (endAt !== null && startAt !== null && endAt < startAt) endAt += 1440;
   if (endAt !== null) {
     const start = Math.ceil((endAt + 15) / 60) * 60;
+    // 측정 시작이 타설일 18:00보다 늦으면(늦게 끝난 타설) 측정 전 18:00 점검을 찍지 않습니다: 같은 날이면 첫 야간 칸을
+    // 시작 시각으로, 다음 날로 넘어가면 첫 야간 칸을 비웁니다(2026-12-24 전수검사, 22:00~00:30 타설에 18:00이 찍히던 것).
+    const first = rows[0];
+    if (offsets[0] === 0 && first?.nightDate && start > 1080) {
+      if (start < 1440) first.nightTime = String(start / 60).padStart(2, "0") + ":00";
+      else {
+        Object.assign(first, { nightDate: "", nightTime: "" });
+        if (!first.dayDate) rows.shift();
+      }
+    }
     const finish = (offsets[offsets.length - 1] + 1) * 1440 + start;
     const date = at(Math.floor(finish / 1440));
     const time = String(Math.floor(finish % 1440 / 60)).padStart(2, "0") + ":00";
@@ -14173,6 +14183,14 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       setFont(1300);
       const valueLeft = 1300 / 2 * 4 + ctx.measureText(label.trimStart()).width / scale * FORM_HU_PER_MM;
       text(label, 24314);
+      // 장평 80%로도 한 줄에 안 들어가는 부위 줄은 띄어쓰기 자리에서 다음 줄로 넘깁니다(최대 3줄, 남는 글은 셋째 줄에 붙여
+      // 그 줄만 줄임). 줄바꿈 없이 약 57자를 넘는 부위가 ‘…’로 잘리던 것(2026-12-24 전수검사).
+      setFont(1300);
+      const room = X(FORM_BODY_WIDTH) - X(valueLeft);
+      const wrapped = content.parts.flatMap(part => ctx.measureText(part).width * 0.8 > room
+        ? wrapPrintCanvasSegment(ctx, part, room) : [part]);
+      if (wrapped.length > 3) wrapped.splice(2, wrapped.length, wrapped.slice(2).join(" "));
+      content.parts = wrapped;
       content.parts.forEach((part, index) => {
         write(part, valueLeft, 24314 + index * FORM_PART_LINE + 1105, 1300, { maxRight: FORM_BODY_WIDTH });
       });
@@ -15131,13 +15149,43 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             request.result.close();
             return;
           }
-          request.result.onversionchange = () => request.result.close();
-          resolve(request.result);
+          const database = request.result;
+          // 휴대폰이 오래 숨긴 탭의 연결을 끊으면(onclose) 다음 읽기·쓰기 때 다시 엽니다. 예전에는 끊긴 연결을 계속 써서
+          // 사진 넣기·‘저장 다시 시도’가 모두 실패했습니다(2026-12-24 전수검사, 서중 쪽은 이미 다시 엶).
+          database.onclose = () => { if (state.database === database) databaseClosed = true; };
+          database.onversionchange = () => {
+            database.close();
+            if (state.database === database) databaseClosed = true;
+          };
+          resolve(database);
         };
       });
     }
 
-    function readAll(store) {
+    let databaseClosed = false;
+    let databaseReopen = null;
+    function readyDatabase() {
+      if (state.database && !databaseClosed) return Promise.resolve(state.database);
+      databaseReopen ??= openDatabase().then(database => {
+        state.database = database;
+        databaseClosed = false;
+        return database;
+      }).finally(() => { databaseReopen = null; });
+      return databaseReopen;
+    }
+    // 끊긴 연결로 거래를 만들면 InvalidStateError가 나고 아무것도 쓰이지 않으므로, 다시 열어 한 번만 다시 합니다.
+    function withDatabase(run) {
+      return readyDatabase().then(run).catch(error => {
+        if (error?.name !== "InvalidStateError") throw error;
+        databaseClosed = true;
+        return readyDatabase().then(run);
+      });
+    }
+    function readAll(store) { return withDatabase(() => readAllOnce(store)); }
+    function writeTransaction(...args) { return withDatabase(() => writeTransactionOnce(...args)); }
+    function readStoredRecord(store, id) { return withDatabase(() => readStoredRecordOnce(store, id)); }
+
+    function readAllOnce(store) {
       return new Promise((resolve, reject) => {
         const request = state.database.transaction(store).objectStore(store).getAll();
         request.onsuccess = () => {
@@ -15173,7 +15221,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       if (converted) storeWinterBlobsAsBytes = true;
     }
 
-    function writeTransaction(store, value, expectedRevision, attachment, photoBatch,
+    function writeTransactionOnce(store, value, expectedRevision, attachment, photoBatch,
       { updateStoredTitle = false, requireExisting = updateStoredTitle } = {}) {
       return new Promise((resolve, reject) => {
         const transaction = state.database.transaction(attachment ? [store, "captures"] : store, "readwrite");
@@ -16009,7 +16057,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       retry.textContent = board && state.conflicts.has(board.id) ? "내 변경본 따로 저장" : "저장 다시 시도";
     }
 
-    function readStoredRecord(store, id) {
+    function readStoredRecordOnce(store, id) {
       return new Promise((resolve, reject) => {
         const request = state.database.transaction(store).objectStore(store).get(id);
         request.onsuccess = () => {
@@ -19279,8 +19327,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           forecastResultCache.delete(key);
           return { rows };
         }, () => {
-          if (forecastResultCache.get(key) === settled) forecastResultCache.delete(key);
-          return null;
+          // 목록만 못 읽은 것(출력 순간 연결 끊김 등)이면 이미 검증한 증빙을 그대로 씁니다. 버리면 미리보기에 있던 증빙 쪽이
+          // PDF·인쇄에서 말없이 빠졌습니다(2026-12-24 전수검사). checkedAt은 두어 다음 출력에서 다시 확인합니다.
+          // 다시 확인하지 못한 것은 알립니다(더 새 발표가 있었는지 모름): 쪽은 남기고 미리보기 아래 안내만.
+          return forecastResultCache.get(key) === settled ? { result: { ...settled.result, recheckFailed: true } } : null;
         }).finally(() => { settled.check = null; });
         return settled.check.then(checked => checked?.result ? withLegacyFallback(checked.result)
           : forecastForArea(board, area, { ...options, inventoryRows: checked?.rows }));
@@ -20162,7 +20212,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       if (board.pourDate > weather.addDate(weather.dateKey(), 1)) return "";
       // A stored area that is not collected can never print evidence until another area is chosen.
       if (!localWeatherCaptureArea(board)) return forecast.error || "";
-      if (forecast.state === "unavailable") return "기상증빙을 불러오지 못했습니다 · 연결을 확인한 뒤 다시 열어 주세요.";
+      if (forecast.state === "unavailable" || forecast.recheckFailed) return "기상증빙을 불러오지 못했습니다 · 연결을 확인한 뒤 다시 열어 주세요.";
       if (!forecast.selectionNote || !(hasOriginalForecastPair(forecast) || forecast.images[0]?.section === "three-hour")) return "";
       const { A, S } = forecastStatusLabels(board, forecast);
       const issued = Date.parse(forecast.images.find(image => image.issuedAt)?.issuedAt);
