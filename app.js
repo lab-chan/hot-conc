@@ -7814,6 +7814,10 @@ function bindWorkspaceLibrary(season, render, createBoard, guardNavigation, init
     if (getInactiveWinterBoardAccess()) {
       let previous = "";
       let backoff = 5000;
+      let lastWinterListInput = Date.now();
+      for (const type of ["pointerdown", "keydown", "input"]) {
+        window.addEventListener(type, () => { lastWinterListInput = Date.now(); }, { capture: true, passive: true });
+      }
       const watchWinterList = async () => {
         try {
           if (!document.hidden && navigator.onLine !== false) {
@@ -7823,7 +7827,10 @@ function bindWorkspaceLibrary(season, render, createBoard, guardNavigation, init
               await refresh(readInactiveWinterBoardSummaries(Promise.resolve(rows)).then(result => ({ result })));
               previous = version;
             }
-            backoff = 5000;
+            // 입력이 2분 없으면 15초, 10분 없으면 30초(한중 화면의 변경 확인과 같은 간격). 서중 화면을 켜 둔 채 두면
+            // 한중 목록 전체를 5초마다(시간당 약 720번) 읽던 것(2026-12-25 전수검사).
+            const idle = Date.now() - lastWinterListInput;
+            backoff = idle > 600000 ? 30000 : idle > 120000 ? 15000 : 5000;
           }
         } catch { backoff = Math.min(backoff * 2, 60000); }
         window.setTimeout(watchWinterList, backoff);
@@ -12310,7 +12317,7 @@ if (document.documentElement.dataset.season === "hanjung") {
       const average = daily?.avgTemp ?? null;
       const availableMinimum = forecastHours.values.length ? Math.min(...forecastHours.values) : null;
       const minimum = forecastHours.complete ? availableMinimum : null;
-      const status = (average !== null && average <= 4) || (availableMinimum !== null && availableMinimum <= 0)
+      const status = (average !== null && average <= 4 + 1e-9) || (availableMinimum !== null && availableMinimum <= 0)
         ? "applies"
         : average === null || minimum === null ? "insufficient" : "review";
       return {
@@ -12364,7 +12371,8 @@ if (document.documentElement.dataset.season === "hanjung") {
       const knownMin = observed.length ? Math.min(...observed) : null;
       const cold = knownMin !== null && knownMin < 0;
       const minimum24 = full || through15 || cold ? knownMin : null;
-      const status = (average !== null && average <= 4) || cold ? "applies" :
+      // 소수 기온(0.1℃)의 합에 생기는 부동소수 오차로 정확히 4.0℃가 ‘제외’가 되지 않게 아주 작은 여유를 둡니다.
+      const status = (average !== null && average <= 4 + 1e-9) || cold ? "applies" :
         average !== null && (full || through15) ? "review" : "insufficient";
       const windowScope = full ? "full" : through15 ? "through15" : "incomplete";
       const endAt = full || through15 ? nextDay + (full ? "T18:00:00+09:00" : "T15:00:00+09:00") : "";
@@ -12722,32 +12730,38 @@ function ledgerCheckRows(pourDate, days, pourEnd = "", pourStart = "") {
   let endAt = minutes(pourEnd);
   const startAt = minutes(pourStart);
   if (endAt !== null && startAt !== null && endAt < startAt) endAt += 1440;
-  const start = endAt === null ? null : Math.ceil((endAt + 15) / 60) * 60;
-  // 측정이 다음 날 시작하면(자정 넘김) 점검 줄을 하루 뒤부터 놓습니다: 측정 전 타설일 18:00이 찍히고 마지막 날 18:00이
-  // 빠지던 것(2026-12-24·25 전수검사, 22:00~00:30 → 18일 18:00부터 21일 01:00까지).
-  const shift = start !== null && start >= 1440 && offsets[0] === 0 ? 1 : 0;
-  const cured = new Set(offsets.map(offset => offset + shift));
-  const rows = [];
-  for (let offset = offsets[0] + shift; offset <= offsets[offsets.length - 1] + shift + 1; offset++) {
-    const morning = cured.has(offset - 1), night = cured.has(offset);
-    if (!morning && !night) continue;
-    rows.push({ dayDate: morning ? at(offset) : "", dayTime: morning ? "08:00" : "",
-      nightDate: night ? at(offset) : "", nightTime: night ? "18:00" : "" });
+  const timed = endAt !== null;
+  // 측정 시작(타설일 0시부터 센 분). 종료 시각이 없으면 예전처럼 타설일 18:00부터 일차마다 18:00·다음 날 08:00.
+  const start = timed ? Math.ceil((endAt + 15) / 60) * 60 : 1080;
+  // 한 규칙(2026-12-25, 경우마다 덧대던 것을 바꿈): 양생한 일차 i의 측정 24시간 [i일 + 시작, 그 24시간 뒤) 안에 드는
+  // 08:00(주간)·18:00(야간) 점검을 찍고, 종료 시각이 있으면 마지막 일차 다음 날의 그 시각에 마지막 점검을 둡니다
+  // (08:00 이전이면 주간 칸, 그 뒤면 야간 칸). 그래서 측정 전 점검이 찍히지 않고(늦게·자정 넘겨 끝난 타설), 앞 일차가
+  // 기온 상승 대기여도 같은 모양입니다. 같은 날짜끼리 한 줄.
+  const checks = new Map();
+  const put = (minute, column, time) => {
+    const day = Math.floor(minute / 1440);
+    checks.set(day, { ...checks.get(day), [column]: time });
+  };
+  for (const offset of offsets) {
+    const from = offset * 1440 + start, to = from + 1440;
+    for (let day = Math.floor(from / 1440); day <= Math.floor(to / 1440); day++) {
+      for (const [at, column, time] of [[480, "day", "08:00"], [1080, "night", "18:00"]]) {
+        if (day * 1440 + at >= from && day * 1440 + at < to) put(day * 1440 + at, column, time);
+      }
+    }
   }
-  // 하루 뒤로 놓으면 측정 시작 날 아침 08:00(시작 뒤)도 점검합니다.
-  if (shift && rows[0] && !rows[0].dayDate) Object.assign(rows[0], { dayDate: at(offsets[0] + 1), dayTime: "08:00" });
-  if (start !== null) {
-    // 같은 날 18:00 뒤에 측정을 시작하면(늦게 끝난 타설) 첫 야간 칸을 그 시각으로(측정 전 점검을 찍지 않음).
-    if (!shift && offsets[0] === 0 && rows[0]?.nightDate && start > 1080) rows[0].nightTime = String(start / 60).padStart(2, "0") + ":00";
+  const clock = minute => String(Math.floor(minute % 1440 / 60)).padStart(2, "0") + ":00";
+  if (timed) {
+    // 같은 날 18:00 뒤에 측정을 시작하면 첫 야간 칸을 그 시각으로(19:00 시작이면 19:00, 그날 점검이 없지 않게).
+    const first = offsets[0] * 1440 + start;
+    if (first % 1440 > 1080) put(first, "night", clock(first));
     const finish = (offsets[offsets.length - 1] + 1) * 1440 + start;
-    const date = at(Math.floor(finish / 1440));
-    const time = String(Math.floor(finish % 1440 / 60)).padStart(2, "0") + ":00";
-    const last = rows[rows.length - 1];
-    if (last.dayDate === date && !last.nightDate) {
-      if (time <= "08:00") last.dayTime = time;
-      else Object.assign(last, { nightDate: date, nightTime: time });
-    } else rows.push({ dayDate: "", dayTime: "", nightDate: date, nightTime: time });
+    put(finish, finish % 1440 <= 480 ? "day" : "night", clock(finish));
   }
+  const rows = [...checks.keys()].sort((a, b) => a - b).map(day => {
+    const row = checks.get(day);
+    return { dayDate: row.day ? at(day) : "", dayTime: row.day || "", nightDate: row.night ? at(day) : "", nightTime: row.night || "" };
+  });
   return rows;
 }
 
@@ -15760,9 +15774,13 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       // 시각 칸은 입력을 마치면 ‘HH:MM’으로 맞춥니다(‘1545’·‘15시45분’·‘15：45’ → ‘15:45’). 다른 모양이면 점검일지가
       // 종료 시각 없는 것으로 보고 72시간 규칙을 말없이 빼던 것(2026-12-25 전수검사).
       if (event.type === "change" && (name === "pourStart" || name === "pourEnd")) {
-        const match = /^(\d{1,2})\s*(?:[:：시]\s*(\d{1,2})?\s*분?)?$/.exec(value) || /^(\d{1,2})(\d{2})$/.exec(value);
-        const hour = match ? Number(match[1]) : NaN, minute = match ? Number(match[2] || 0) : NaN;
-        if (match && (value.length > 2 || /[:：시]/.test(value)) && minute < 60 && (hour < 24 || (hour === 24 && minute === 0))) {
+        // ‘9’·‘15’(시만), ‘15.45’·‘15 45’, ‘오후 3시’·‘오전 9시 30분’도 받습니다.
+        const pm = /^오후\s*/.test(value), text = value.replace(/^오[전후]\s*/, "");
+        const match = /^(\d{1,2})\s*(?:[:：.시\s]\s*(\d{1,2})?\s*분?)?$/.exec(text) || /^(\d{1,2})(\d{2})$/.exec(text);
+        let hour = match ? Number(match[1]) : NaN;
+        const minute = match ? Number(match[2] || 0) : NaN;
+        if (pm && hour < 12) hour += 12;
+        if (match && minute < 60 && (hour < 24 || (hour === 24 && minute === 0))) {
           value = String(hour).padStart(2, "0") + ":" + String(minute).padStart(2, "0");
           input.value = value;
         }
@@ -20474,7 +20492,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         // The output revalidated the evidence; refresh the preview once (after the output) when it showed other evidence.
         // 출력 때 증빙을 다시 확인하지 못했으면(연결 끊김) 미리보기 아래에 알립니다: 미리보기가 다시 그려지지 않아 안내가
         // 없던 것(2026-12-25 전수검사).
-        if (forecast?.recheckFailed && current() === board && board.part?.trim()) {
+        // 정상으로 다시 확인했으면 빈 글자라 앞서 띄운 안내가 지워집니다.
+        if (current() === board && state.previewToken === token && board.part?.trim()) {
           setPreviewEvidenceStatus(byId("print-preview"), forecastStatusAfter(board, forecast));
         }
         const shown = state.previewForecast?.board === board ? state.previewForecast.forecast : null;
@@ -22492,9 +22511,16 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
   for (const type of ["pointerdown", "keydown", "input"]) {
     window.addEventListener(type, () => { lastInput = Date.now(); }, { capture: true, passive: true });
   }
-  const blocked = () => document.hidden || isFilePickerOpen || metaSaveTimer !== null || Boolean(metaSavePromise) ||
+  // 선택창용 입력칸은 처음 본 뒤 3분이 지나면 막지 않습니다: 접는 휴대폰에서 선택창이 사라지면 change·cancel이 오지
+  // 않아 칸이 남고, 그 탭은 손으로 새로고침할 때까지 옛 판에 머물렀습니다(2026-12-25 전수검사).
+  const pickerSeen = new WeakMap();
+  const freshPicker = () => [...document.querySelectorAll("body > input[type=file]")].some(input => {
+    if (!pickerSeen.has(input)) pickerSeen.set(input, Date.now());
+    return Date.now() - pickerSeen.get(input) < 180000;
+  });
+  const blocked = () => document.hidden || isFilePickerOpen || freshPicker() || metaSaveTimer !== null || Boolean(metaSavePromise) ||
     isMetaSaveInProgress || activePhotoMutationCount > 0 || boardSettingsSaveCount > 0 || isCreatingBoard ||
-    (Boolean(state.shareCode) && isMetaInputDirty()) || unresolvedLocalBoardWrites.size > 0 || Boolean(document.querySelector("dialog[open], body > input[type=file], [aria-busy=\"true\"]:not(#printArea)")) ||
+    (Boolean(state.shareCode) && isMetaInputDirty()) || unresolvedLocalBoardWrites.size > 0 || Boolean(document.querySelector("dialog[open], [aria-busy=\"true\"]:not(#printArea)")) ||
     Boolean(document.activeElement?.matches?.("input:not([type=button]):not([type=checkbox]):not([type=radio]), textarea, select, [contenteditable]:not([contenteditable=false])")) ||
     Boolean(window.workspaceWinterReloadBlocked?.());
   async function check(idleMs) {
