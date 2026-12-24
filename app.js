@@ -17229,6 +17229,9 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         const photo = usePhotoSlot(board, index);
         delete photo.asset;
         delete photo.capturedAt;
+        // A photo means the day was cured, so a warm-weather hold on it goes (as a 서중 rain hold does).
+        delete photo.warmHold;
+        delete photo.warmHoldAt;
         photo.blob = blob;
         photo.takenAt = new Date().toISOString();
         if (shot) photo.capturedAt = shot;
