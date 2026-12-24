@@ -11854,7 +11854,11 @@ async function resizePhotoToJpeg(file, maxWidth = IMAGE_MAX_WIDTH, maxHeight = I
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio));
   canvas.height = Math.max(1, Math.round(image.naturalHeight * ratio));
-  await drawResizedPhoto(getExportCanvasContext(canvas), image, file, ratio);
+  const context = getExportCanvasContext(canvas);
+  // 투명 PNG는 흰 바탕으로(JPEG는 투명을 검게 만듦, 한중 사진과 같게, 2026-12-25 전수검사).
+  context.fillStyle = "#fff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  await drawResizedPhoto(context, image, file, ratio);
   return encodePhotoJpeg(canvas, IMAGE_QUALITY);
 }
 
@@ -12670,7 +12674,9 @@ function mergeLedgerValues(previous, values, source, shared = false) {
   // 콘크리트 온도를 예전 계산(formula 없음 = 고정 폭)으로 채운 기록은 그 네 칸만 새 계산으로 바꿉니다(2026-12-23 사용자 ‘다시 채움’).
   const recompute = Boolean(ledger.source) && (ledger.source.formula || 1) < LEDGER_CONCRETE.concreteFormula;
   // formula 4 전에 타설 시각 없이 채운 대기 최고는 새 값(시각이 없으면 빈 칸)으로 바꿉니다(손으로 적은 칸은 그대로).
-  const airFix = Boolean(ledger.source) && (ledger.source.formula || 1) < 4 && !ledger.pourStart && !ledger.pourEnd;
+  // 타설 시각을 카드에 손으로 적었어도 그 기록의 대기 최고는 엑셀(시각 없음)로 채운 것이므로 같이 고칩니다.
+  const airFix = Boolean(ledger.source) && (ledger.source.formula || 1) < 4
+    && (!ledger.pourStart || ledger.manual.pourStart) && (!ledger.pourEnd || ledger.manual.pourEnd);
   for (const name of LEDGER_FIELDS) {
     if (name === "demoldStrength" || ledger.manual[name]) continue;
     if (shared && name === "volume") {
@@ -21767,9 +21773,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       // 칸별로 따로 합치면 값은 엑셀 것인데 손 입력 표시만 남던 것(2026-12-25 전수검사).
       if (isPlainWinterRecord(merged.ledger) && (isPlainWinterRecord(local.ledger) || isPlainWinterRecord(remote.ledger))) {
         const manual = side => (isPlainWinterRecord(side?.manual) ? side.manual : {});
-        const lm = manual(local.ledger), rm = manual(remote.ledger);
+        const lm = manual(local.ledger), rm = manual(remote.ledger), bm = hasBase ? manual(base.ledger) : {};
         for (const name of LEDGER_FIELDS) {
-          if (Boolean(lm[name]) === Boolean(rm[name])) continue;
+          // 기준에 이미 손 입력이던 칸은 3자 합치기 결과 그대로(한쪽이 그 칸을 지웠는데 옛 사본의 표시로 되살아나지 않게).
+          if (bm[name] || Boolean(lm[name]) === Boolean(rm[name])) continue;
           const winner = lm[name] ? local.ledger : remote.ledger;
           if (winner?.[name] === undefined) delete merged.ledger[name];
           else merged.ledger[name] = winner[name];
