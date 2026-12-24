@@ -14467,7 +14467,15 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
               if (!weatherPages || shouldAbort()) return null;
               pages.push(...weatherPages);
             }
-            return printPackage(pages, filename(finalSnapshot), finalSnapshot);
+            const result = printPackage(pages, filename(finalSnapshot), finalSnapshot);
+            // 미리보기가 다 그린 쪽 묶음을 출력(PDF·인쇄·한글 파일)도 쓰게 같은 캐시에 둡니다. 출력과 자료가 같으면(타설일
+            // 표시를 끈 기본 출력) 버튼을 누를 때 다시 그리지 않습니다(2026-12-24, 예전에는 같은 쪽을 두 번 그림).
+            const signature = imageSignature(finalSnapshot, true);
+            if (!buildCache.has(signature)) {
+              buildCache.set(signature, { consumers: null, result: Promise.resolve(result) });
+              if (buildCache.size > 3) buildCache.delete(buildCache.keys().next().value);
+            }
+            return result;
           });
       }
       // Reopening a verified archive creates fresh PNG Blobs with identical contents.
@@ -20099,18 +20107,66 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     // original records of about 0.5 MB each) was first requested when PDF was pressed: 2.7 s on a slow line
     // (2026-12-11 측정). An opened board now reads it shortly after opening, through the same caches the preview and
     // PDF use (사용자 결정 2026-12-11 ‘한중 PDF 미리 받기’: about 1 MB more data per opened date with evidence).
-    let evidencePrefetchTimer = 0;
+    //
+    // 2026-12-24 (사용자 ‘속도 5배’): 미리보기가 다시 그려질 때마다(공유 사본이 오면 대지를 다시 그림) 800ms를 처음부터
+    // 다시 세서, 휴대폰 조건에서 사진을 다 받은 뒤(연 뒤 약 5초)에야 증빙을 받기 시작했습니다. 같은 대지·날짜·지역이면
+    // 이미 걸어 둔 미리 받기를 다시 세지 않습니다. 또 PDF·인쇄 버튼은 쪽을 처음부터 다시 그렸으므로(휴대폰 조건 약 2.2초),
+    // 증빙과 사진이 다 오면 출력과 같은 쪽 묶음(HanjungPrint.build 캐시)을 미리 만들어 둡니다(warmOutputBuild).
+    let evidencePrefetchTimer = 0, evidencePrefetchKey = "", evidencePrefetchDone = "";
     function scheduleEvidencePrefetch(board) {
+      const key = board?.id ? board.id + "|" + forecastLookupKey(board) : "";
+      if (key && key === evidencePrefetchKey) {
+        // 같은 대지를 고쳐 다시 그릴 때: 받은 증빙으로 쪽 묶음만 다시 만들어 둡니다(고치는 동안은 계속 미룸).
+        if (evidencePrefetchDone === key) warmOutputBuild(board.id, 0, 2500);
+        return;
+      }
       window.clearTimeout(evidencePrefetchTimer);
+      evidencePrefetchKey = "";
       if (!board?.part?.trim() || !forecastLookupKey(board) || board.pourDate > weather.addDate(weather.dateKey(), 1) ||
           navigator.connection?.saveData) return;
+      evidencePrefetchKey = key;
       evidencePrefetchTimer = window.setTimeout(() => {
         // The opened board's record object is replaced as its shared copy arrives; the date and area decide the read.
         const now = current();
         if (now?.id !== board.id || forecastLookupKey(now) !== forecastLookupKey(board) || !now.part?.trim() ||
-            document.hidden || navigator.onLine === false) return;
-        Promise.resolve(outputEvidence(now)).catch(() => {});
+            document.hidden || navigator.onLine === false) {
+          evidencePrefetchKey = "";
+          return;
+        }
+        Promise.resolve(outputEvidence(now)).then(() => {
+          if (evidencePrefetchKey === key) evidencePrefetchDone = key;
+          warmOutputBuild(board.id);
+        }, () => { if (evidencePrefetchKey === key) evidencePrefetchKey = ""; });
       }, 800);
+    }
+
+    // 출력(PDF·인쇄·한글 파일)이 쓰는 쪽 묶음을 미리 만듭니다. 버튼을 누를 때와 같은 자료(outputEvidence·outputData)로
+    // 만들어 HanjungPrint.build의 캐시(사진 Blob·검증된 증빙 PNG 해시가 같으면 같은 묶음)에 둡니다. 사진을 아직 받는
+    // 중이면 잠시 뒤 다시 보고(최대 20번), 대지를 떠나면 그리던 것을 멈춥니다. 한가할 때만, 데이터 절약이면 하지 않습니다.
+    let outputWarmTimer = 0;
+    function warmOutputBuild(boardId, attempt = 0, wait = 0) {
+      window.clearTimeout(outputWarmTimer);
+      if (navigator.connection?.saveData || attempt > 20) return;
+      outputWarmTimer = window.setTimeout(() => {
+        const board = current();
+        // 미리보기가 보이면 미리보기가 같은 쪽 묶음을 만들어 캐시에 둡니다(두 번 그리지 않음).
+        if (board?.id !== boardId || document.hidden || state.previewVisible || state.busy.has("output") || !window.HanjungPrint?.build) return;
+        const idle = window.requestIdleCallback || (run => window.setTimeout(run, 0));
+        idle(() => {
+          const now = current();
+          if (now?.id !== boardId || state.busy.has("output")) return;
+          const waiting = state.writes.get(now.id) || facilityBusy(now) ||
+            visiblePhotoSlots(now).some((photo, index) => state.busy.has(photoOperationToken(now, index)) ||
+              (photo?.asset && !photo.blob));
+          if (waiting) { warmOutputBuild(boardId, attempt + 1); return; }
+          Promise.resolve(outputEvidence(now)).then(forecast => {
+            if (current() !== now) return;
+            let snapshot;
+            try { snapshot = outputData(now, forecast); } catch { warmOutputBuild(boardId, attempt + 1); return; }
+            window.HanjungPrint.build(snapshot, { isPreviewCurrent: () => current()?.id === boardId }).catch(() => {});
+          }, () => {});
+        }, { timeout: 2000 });
+      }, wait || (attempt ? 1500 : 300));
     }
 
     function renderVisiblePreview() {
@@ -21894,6 +21950,14 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             });
             if (!complete) continue;
             if (accountScope() !== author) break;
+            // 여는 대지의 기상증빙은 사진을 다 받은 바로 뒤에 받기 시작합니다. 예전에는 대지를 그리고 0.8초 뒤(그사이 다시
+            // 그리면 다시 셈)에야 시작해 휴대폰 조건에서 연 뒤 약 5~6초에 시작했습니다. 사진과 함께 받으면 증빙(약 0.37MB)이
+            // 같은 회선을 나눠 써 사진이 약 1.3초 늦게 왔으므로 사진 뒤에 둡니다(2026-12-24 측정). 같은 조회 캐시를 쓰므로
+            // 미리보기·출력은 이 결과를 그대로 씁니다.
+            if (!importIds && row.id === selected && board.part?.trim() && forecastLookupKey(board) &&
+                board.pourDate <= weather.addDate(weather.dateKey(), 1) && !navigator.connection?.saveData && navigator.onLine !== false) {
+              Promise.resolve(outputEvidence(board)).catch(() => {});
+            }
             const saved = await queue(async () => {
               if (accountScope() !== author || !canImport()) return false;
               const prior = state.versions.get(row.id) || 0;
