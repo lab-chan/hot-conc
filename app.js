@@ -15025,11 +15025,9 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       pasteSlot: null, viewerTrigger: null, seasonPeriod: defaultWinterSeasonPeriod,
     };
     const winterStoredBoardSizes = new Map();
-    const cloudDraftConflicts = new Map();
     // 관리대장 칸에 쳤지만 아직 저장하지 않은 대지(1.5초 뒤·칸을 떠날 때 저장). 그동안 다른 기기의 변경을 받아
     // 덮지 않게 저장 중인 대지처럼 다룹니다(2026-12-23 검사 5).
     const ledgerDirty = new WeakSet();
-    let requestedDraftRecovery = null;
     const winterDayWorkspace = createDayWorkspace(byId("summaryList"), byId("journal-slots"), clearPhotoPasteSlot,
       day => renderedWinterSlots[day - 1]?.checkPhotoUrl?.(),
       { facility: byId("winterFacilityCard"), inspection: byId("winterInspectionCard") });
@@ -15108,11 +15106,11 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
 
     let storeWinterBlobsAsBytes = false;
 
-    async function write(store, value, expectedRevision, attachment, photoBatch, updateStoredTitle = false, draftBackup = null) {
+    async function write(store, value, expectedRevision, attachment, photoBatch, updateStoredTitle = false) {
       if (store !== "boards") return writeTransaction(store, value, expectedRevision, attachment, photoBatch);
       let blobError;
       if (updateStoredTitle || !storeWinterBlobsAsBytes) {
-        try { return await writeTransaction(store, value, expectedRevision, attachment, photoBatch, { updateStoredTitle, draftBackup }); }
+        try { return await writeTransaction(store, value, expectedRevision, attachment, photoBatch, { updateStoredTitle }); }
         catch (error) {
           if (error?.name !== "DataCloneError" && !/prepar(?:e|ing) blob\/file data to be stored/i.test(error?.message)) throw error;
           blobError = error;
@@ -15127,12 +15125,12 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       const converted = savedBoard !== value || savedCapture !== capture;
       if (blobError && !converted) throw blobError;
       const savedAttachment = savedCapture && savedCapture !== capture ? { ...attachment, capture: savedCapture } : attachment;
-      await writeTransaction(store, savedBoard, expectedRevision, savedAttachment, photoBatch, { requireExisting: updateStoredTitle, draftBackup });
+      await writeTransaction(store, savedBoard, expectedRevision, savedAttachment, photoBatch, { requireExisting: updateStoredTitle });
       if (converted) storeWinterBlobsAsBytes = true;
     }
 
     function writeTransaction(store, value, expectedRevision, attachment, photoBatch,
-      { updateStoredTitle = false, requireExisting = updateStoredTitle, draftBackup = null } = {}) {
+      { updateStoredTitle = false, requireExisting = updateStoredTitle } = {}) {
       return new Promise((resolve, reject) => {
         const transaction = state.database.transaction(attachment ? [store, "captures"] : store, "readwrite");
         const table = transaction.objectStore(store);
@@ -15161,10 +15159,6 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         }
         const put = (record = value) => {
           try {
-            if (draftBackup) {
-              table.add(draftBackup.board);
-              if (draftBackup.capture) transaction.objectStore("captures").add(draftBackup.capture);
-            }
             if (attachment && !attachment.reuse) {
               const captures = transaction.objectStore("captures");
               if (attachment.replace) captures.put(attachment.capture);
@@ -15191,9 +15185,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             cancelBatch();
             return;
           }
-          if ((before.result?.revision || 0) !== expectedRevision || (requireExisting && !before.result) ||
-              (draftBackup && (before.result?.cloudPending?.id !== draftBackup.pendingId ||
-                before.result.cloudScope !== draftBackup.board.cloudScope))) {
+          if ((before.result?.revision || 0) !== expectedRevision || (requireExisting && !before.result)) {
             const conflict = new Error("다른 탭에서 이 대지를 변경했습니다. 내 변경본을 별도 대지로 저장할 수 있습니다.");
             conflict.name = "BoardRevisionConflict";
             abort(conflict);
@@ -15203,6 +15195,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
               (!value.cloudLink || before.result.cloudLink.remoteRevision > value.cloudLink.remoteRevision)) {
             // Another tab may have acknowledged a shared write between local edits.
             value.cloudLink = before.result.cloudLink;
+            if (before.result.cloudBase) value.cloudBase = before.result.cloudBase;
+            else delete value.cloudBase;
           }
           if (value.cloudPending && value.revision > expectedRevision) {
             value.cloudAttempt = before.result?.cloudAttempt || null;
@@ -15218,6 +15212,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
               value.cloudPending.titleOnly = Boolean(record.cloudLink && (!record.cloudPending || record.cloudPending.titleOnly));
               record.cloudPending = value.cloudPending;
               record.cloudScope = value.cloudScope;
+              if (value.cloudBase && !record.cloudBase) record.cloudBase = value.cloudBase;
             }
             put(record);
             return;
@@ -15251,6 +15246,14 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       });
       state.tasks = job.catch(() => {});
       return job;
+    }
+
+    // 기기 사본이 마지막으로 맞춘 서버 판 그대로(올리기 대기 없음, 그 뒤 기기에서 고친 적 없음)일 때 그 내용을 기준으로.
+    async function seedWinterCloudBase(id, scope) {
+      const stored = await readStoredRecord("boards", id);
+      if (!stored || stored.cloudPending || stored.cloudBase || stored.cloudLink?.author !== scope ||
+          !(Number(stored.cloudLink.remoteRevision) > 0) || Number(stored.cloudLink.localRevision) !== Number(stored.revision)) return undefined;
+      return winterCloudBase(restoreWinterStoredRecord("boards", stored), stored.cloudLink.remoteRevision);
     }
 
     function current() {
@@ -15298,6 +15301,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           if (shareScope) {
             copy.cloudScope = shareScope;
             copy.cloudPending = { scope: shareScope, id: newId() };
+            // 이번 판 전에 받아 둔 사본은 기준(cloudBase)이 없습니다. 고치기 전 기기 사본이 서버 판 그대로이면 그것을
+            // 기준으로 삼아, 다른 기기와 겹쳐도 이 기기가 고친 글자 칸을 지키게 합니다(2026-12-24).
+            if (!copy.cloudBase) copy.cloudBase = await seedWinterCloudBase(id, shareScope).catch(() => undefined);
+            if (!copy.cloudBase) delete copy.cloudBase;
           }
           // Earlier queued changes have finished. Failed drafts still need the full snapshot.
           const updateStoredTitle = titleOnly && state.versions.has(id) && !state.failed.has(id);
@@ -15306,6 +15313,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             board.cloudScope = shareScope;
             board.cloudPending = copy.cloudPending;
             if (copy.cloudLink) board.cloudLink = copy.cloudLink;
+            if (copy.cloudBase) board.cloudBase = copy.cloudBase;
             enqueueCloudBoard(id, shareScope, newSharedWinterBoards.has(board) ? 0 : 450);
           }
           if (confirmation) {
@@ -15944,16 +15952,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     function renderSaveRetry() {
       const board = current();
       const retry = byId("winter-retry-save");
-      const sharedConflict = hasCloudDraftConflict(board) && !state.failed.has(board.id);
-      retry.hidden = !board || (!sharedConflict && !state.failed.has(board.id));
-      retry.disabled = Boolean(board && (state.writes.get(board.id) || requestedDraftRecovery?.id === board.id));
-      retry.textContent = sharedConflict ? "내 초안 보관하고 공유본 열기" :
-        board && state.conflicts.has(board.id) ? "내 변경본 따로 저장" : "저장 다시 시도";
-    }
-
-    function hasCloudDraftConflict(board) {
-      return Boolean(board?.cloudPending && board.cloudPending.scope === accountScope() &&
-        cloudDraftConflicts.get(board.id) === board.cloudPending.id);
+      // 다른 기기와 겹친 변경은 자동으로 합쳐 올리므로(mergeWinterConflict) 이 버튼은 기기 저장 실패에만 나옵니다.
+      retry.hidden = !board || !state.failed.has(board.id);
+      retry.disabled = Boolean(board && state.writes.get(board.id));
+      retry.textContent = board && state.conflicts.has(board.id) ? "내 변경본 따로 저장" : "저장 다시 시도";
     }
 
     function readStoredRecord(store, id) {
@@ -20629,15 +20631,6 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       on("winter-retry-save", "click", async () => {
         const board = current();
         if (!board) return;
-        if (!state.failed.has(board.id) && hasCloudDraftConflict(board)) {
-          if (navigator.onLine === false) return report("온라인 연결 후 공유본을 열 수 있습니다. 내 초안은 이 기기에 보관돼 있습니다.", true);
-          if (requestedDraftRecovery || state.writes.get(board.id)) return;
-          requestedDraftRecovery = { id: board.id, pendingId: board.cloudPending.id, scope: accountScope(), revision: state.versions.get(board.id) };
-          nextCloudRead = 0;
-          requestCloudRefresh();
-          renderSaveRetry();
-          return;
-        }
         if (state.conflicts.has(board.id)) {
           await recoverBoardCopy(board);
           return;
@@ -21028,7 +21021,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       const board = state.boards.get(id);
       const scope = accountScope();
       const pendingId = board?.cloudPending?.scope === scope && !board.recoveredFrom ? board.cloudPending.id : null;
-      if (!pendingId || state.failed.has(id) || haltedCloudWrites.get(id) === pendingId || cloudDraftConflicts.get(id) === pendingId) return;
+      if (!pendingId || state.failed.has(id) || haltedCloudWrites.get(id) === pendingId) return;
       const heldUntil = winterShareHold(board);
       if (!Number.isFinite(heldUntil) || heldUntil <= Date.now()) return;
       leftWinterBoards.add(id);
@@ -21046,7 +21039,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     function scheduleCloudWork() {
       clearTimeout(cloudWorkTimer);
       if (!cloud || navigator.onLine === false || state.busy.has("cloud") || cloudPollRunning) return;
-      let next = (cloudRefreshDue || requestedDraftRecovery) && !document.hidden ? Date.now() : Infinity;
+      let next = cloudRefreshDue && !document.hidden ? Date.now() : Infinity;
       for (const job of pendingCloudBoards.values()) next = Math.min(next, job.readyAt);
       if (Number.isFinite(next)) cloudWorkTimer = setTimeout(runCloudWork, Math.max(0, next - Date.now()));
     }
@@ -21068,9 +21061,9 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             pendingCloudBoards.set(id, job);
           }
         }
-      } else if ((cloudRefreshDue || requestedDraftRecovery) && !document.hidden) {
+      } else if (cloudRefreshDue && !document.hidden) {
         cloudRefreshDue = false;
-        const full = cloudRefreshFull || Boolean(requestedDraftRecovery);
+        const full = cloudRefreshFull;
         cloudRefreshFull = false;
         cloudPollRunning = true;
         try {
@@ -21136,8 +21129,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           continue;
         }
         if (now - observed.since < 30_000 || pendingCloudBoards.has(board.id) || state.failed.has(board.id) ||
-            state.writes.get(board.id) || haltedCloudWrites.get(board.id) === pendingId ||
-            cloudDraftConflicts.get(board.id) === pendingId || winterShareHold(board) > now) continue;
+            state.writes.get(board.id) || haltedCloudWrites.get(board.id) === pendingId || winterShareHold(board) > now) continue;
         enqueueCloudBoard(board.id, scope);
       }
       for (const id of observedCloudPending.keys()) if (!seen.has(id)) observedCloudPending.delete(id);
@@ -21168,7 +21160,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
 
     function requestCloudRefresh(full = true) {
       if (!cloud || document.hidden) return;
-      if (Date.now() < nextCloudRead && !requestedDraftRecovery) return;
+      if (Date.now() < nextCloudRead) return;
       if (full !== false) cloudRefreshFull = true;
       cloudRefreshDue = true;
       scheduleCloudWork();
@@ -21385,29 +21377,211 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       elements.boardList.addEventListener("keydown", stop);
     }
 
-    async function acknowledgeCloudBoard(id, pending, localRevision, remoteRevision) {
+    // base: 이 판(remoteRevision)의 서버 내용 사본(winterCloudBase). 충돌 때 무엇을 누가 고쳤는지 가리는 기준입니다.
+    async function acknowledgeCloudBoard(id, pending, localRevision, remoteRevision, base = null) {
       // Link the exact version that reached the server without replacing a newer draft.
       return queue(async () => {
         const saved = await readStoredRecord("boards", id);
         if (!saved || saved.cloudScope !== pending.scope || saved.cloudLink?.remoteRevision > remoteRevision) return;
         const link = { author: pending.scope, remoteRevision, localRevision };
         saved.cloudLink = link;
+        if (base) saved.cloudBase = base;
+        else delete saved.cloudBase;
         if (saved.cloudPending?.id === pending.id) delete saved.cloudPending;
         if (saved.cloudAttempt?.id === pending.id) delete saved.cloudAttempt;
         await write("boards", saved, saved.revision);
         const opened = state.boards.get(id);
         if (opened && opened.cloudScope === pending.scope) {
           opened.cloudLink = link;
+          if (base) opened.cloudBase = base;
+          else delete opened.cloudBase;
           if (opened.cloudPending?.id === pending.id) {
             delete opened.cloudPending;
             if (state.active === id) byId("winter-cloud-error").textContent = "";
           }
         }
-        if (cloudDraftConflicts.get(id) === pending.id) {
-          cloudDraftConflicts.delete(id);
-          if (state.active === id) renderSaveRetry();
-        }
       });
+    }
+
+    // ── 공유 충돌 자동 합치기 (2026-12-24, 사용자 ‘공유본 열기 버튼 없애고 다른 변수까지 대응’) ──
+    // 예전에는 이 기기가 올리기 전에 다른 기기가 같은 대지를 저장하면 이 기기의 변경을 통째로 멈추고 ‘내 초안 보관하고
+    // 공유본 열기’ 버튼을 띄웠습니다. 12-17 연속배수시설 벽체 대지는 한 휴대폰이 12-17 저녁(다른 기기의 양생방법 선택)
+    // 뒤로 사진을 하나도 올리지 못하고 그 폰에만 2일차·3일차·근경·전경을 들고 있었습니다(2026-12-24 확인).
+    // 이제는 서버 최신본 위에 이 기기의 변경을 칸마다 합쳐 올립니다.
+    //  - 한쪽만 고친 칸은 고친 쪽, 양쪽이 다르게 고친 칸은 나중에 고친 쪽(사진은 넣은 시각, 글자는 대지 저장 시각).
+    //  - 기준(마지막으로 이 기기가 맞춘 서버 판, cloudBase)이 없는 예전 기기: 이 기기에서 넣고 한 번도 올라가지 않은
+    //    사진(서버에 같은 원본이 없음)만 이 기기 변경으로 보고, 나머지는 서버 판을 따릅니다.
+    //  - 진 쪽 사진도 버리지 않고 원본을 서버(이 대지의 첨부)에 올려 둡니다(화면에는 안 보임, 관리자가 되살릴 수 있음).
+    const WINTER_MERGE_LOCAL_KEYS = new Set(["id", "revision", "changedAt", "cloudLink", "cloudPending", "cloudAttempt",
+      "cloudScope", "cloudBase", "pendingCapture", "recoveredFrom", "storageBlobFormat", "photos", "facility", "inspection"]);
+
+    function stableWinterJson(value) {
+      if (value === undefined) return "u";
+      if (value === null || typeof value !== "object") return JSON.stringify(value);
+      if (value instanceof Blob) return "b";
+      if (Array.isArray(value)) return "[" + value.map(stableWinterJson).join(",") + "]";
+      return "{" + Object.keys(value).filter(key => value[key] !== undefined && key !== "blob" && key !== "detailBlob").sort()
+        .map(key => JSON.stringify(key) + ":" + stableWinterJson(value[key])).join(",") + "}";
+    }
+
+    function isPlainWinterRecord(value) {
+      return Boolean(value) && typeof value === "object" && !Array.isArray(value) && !(value instanceof Blob);
+    }
+
+    // 기기에 원본이 있으면 그 원본의 해시(사진을 바꿔 넣을 때 옛 asset이 남는 길이 있어 asset보다 원본을 믿음).
+    const winterBlobHashes = new WeakMap();
+    async function winterSlotHash(slot) {
+      if (!slot || typeof slot !== "object") return "";
+      const stored = slot.blob;
+      if (!stored || typeof stored !== "object") return slot.asset?.sha256 || slot.sha256 || "";
+      if (!winterBlobHashes.has(stored)) {
+        winterBlobHashes.set(stored, (async () =>
+          digestHex(isStoredWinterBlob(stored) ? stored.bytes : await readBlobAsArrayBuffer(stored)))());
+      }
+      return winterBlobHashes.get(stored);
+    }
+
+    // 사진 칸의 내용: 원본 해시와 양생 대기 같은 표시. 칸 id·넣은 시각은 내용이 아님.
+    async function winterSlotSignature(slot) {
+      if (!slot || typeof slot !== "object") return "{}|";
+      const { id: _id, blob: _blob, asset: _asset, sha256: _sha, takenAt: _taken, capturedAt: _captured, ...marks } = slot;
+      return stableWinterJson(marks) + "|" + await winterSlotHash(slot);
+    }
+
+    // 서버 판의 내용 사본(원본 바이트 없이 해시만). 사진 칸에 이 기기만의 원본이 있으면 그 해시를 sha256으로 적습니다.
+    async function winterCloudBase(board, revision) {
+      const strip = async slot => {
+        if (!slot || typeof slot !== "object") return slot;
+        const { blob: _blob, ...rest } = slot;
+        if (slot.blob) {
+          rest.sha256 = await winterSlotHash(slot);
+          if (rest.asset?.sha256 !== rest.sha256) delete rest.asset;
+        }
+        return rest;
+      };
+      const snapshot = {};
+      for (const [key, value] of Object.entries(board)) {
+        if (key === "photos" || key === "facility" || key === "inspection" || WINTER_MERGE_LOCAL_KEYS.has(key)) continue;
+        snapshot[key] = cloneBoardData(value);
+      }
+      snapshot.photos = await Promise.all((board.photos || []).map(strip));
+      for (const key of ["facility", "inspection"]) {
+        if (!isPlainWinterRecord(board[key])) continue;
+        snapshot[key] = {};
+        for (const [name, slot] of Object.entries(board[key])) snapshot[key][name] = await strip(slot);
+      }
+      return { revision, board: snapshot };
+    }
+
+    // 글자·선택 칸(사진 밖): 3자 비교. 기준이 없으면 서버 판(서버에 없는 칸만 이 기기 값).
+    function mergeWinterValue(local, base, remote, hasBase, localLater) {
+      const same = (a, b) => stableWinterJson(a) === stableWinterJson(b);
+      if (same(local, remote)) return remote;
+      if (hasBase) {
+        if (same(local, base)) return remote;
+        if (same(remote, base)) return local;
+      } else if (remote === undefined) return local;
+      if (isPlainWinterRecord(local) && isPlainWinterRecord(remote)) {
+        const merged = {};
+        for (const key of new Set([...Object.keys(local), ...Object.keys(remote)])) {
+          const value = mergeWinterValue(local[key], isPlainWinterRecord(base) ? base[key] : undefined, remote[key],
+            hasBase && (base === undefined || isPlainWinterRecord(base)), localLater);
+          if (value !== undefined) merged[key] = value;
+        }
+        return merged;
+      }
+      return hasBase && localLater ? local : remote;
+    }
+
+    async function mergeWinterSlot(local, base, remote, hasBase, context) {
+      const [sl, sr] = await Promise.all([winterSlotSignature(local), winterSlotSignature(remote)]);
+      if (sl === sr) return remote;
+      let localChanged;
+      if (hasBase) {
+        const sb = await winterSlotSignature(base);
+        if (sl === sb) return remote;
+        if (sr === sb) return local;
+        localChanged = true;
+      } else {
+        // 예전 기기: 이 기기가 넣고 서버에 한 번도 오르지 않은 사진만 이 기기의 변경입니다. 서버에 같은 원본이 있으면
+        // 그 사진은 한때 공유됐던 것이고, 서버에서 지금 다르면 다른 기기가 바꾸거나 지운 것입니다.
+        // 원본만 오르고 저장이 실패한 사진도 있어, 서버 칸이 비어 있으면 이 기기에만 든 사진은 남깁니다(지운 사진이 되살아날
+        // 수는 있으나 잃는 것보다 나음).
+        const hash = local?.blob ? await winterSlotHash(local) : "";
+        const deviceOnly = Boolean(hash) && hash !== local.asset?.sha256;
+        if (deviceOnly && !await winterSlotHash(remote) && !remote?.warmHold) return local;
+        localChanged = deviceOnly && !await context.assetExists(hash);
+        if (!localChanged) return remote;
+      }
+      const localTime = Date.parse(local?.takenAt) || context.localTime;
+      const remoteTime = Date.parse(remote?.takenAt) || context.remoteTime;
+      if (localChanged && localTime > remoteTime) return local;
+      if (local?.blob && await winterSlotHash(local) !== await winterSlotHash(remote)) context.losers.push(local.blob);
+      return remote;
+    }
+
+    async function mergeWinterConflict(local, remoteRow) {
+      const remote = remoteRow.payload?.board || {};
+      const linked = local.cloudLink?.remoteRevision;
+      const hasBase = Boolean(local.cloudBase?.board) && Number(local.cloudBase.revision) === Number(linked);
+      const base = hasBase ? local.cloudBase.board : {};
+      const assetChecks = new Map();
+      const context = {
+        localTime: Date.parse(local.changedAt) || 0,
+        remoteTime: Date.parse(remoteRow.updated_at) || 0,
+        losers: [],
+        assetExists: hash => {
+          if (!assetChecks.has(hash)) {
+            assetChecks.set(hash, (async () => {
+              const mixed = await digestHex(new TextEncoder().encode(local.id + ":photo:" + hash));
+              const id = mixed.slice(0, 8) + "-" + mixed.slice(8, 12) + "-4" + mixed.slice(13, 16) +
+                "-8" + mixed.slice(17, 20) + "-" + mixed.slice(20, 32);
+              const [found] = await winterRoomRpc(cloud, "asset_info", { p_id: id });
+              return Boolean(found);
+            })());
+          }
+          return assetChecks.get(hash);
+        },
+      };
+      const localLater = context.localTime > context.remoteTime;
+      const merged = { ...local };
+      // 기상증빙 확정(lock)은 통째로: 서버에 있으면 서버 것, 그때 증빙에 묶인 타설일·현장·예정 시각도 서버 것.
+      const lockKeys = new Set(["lock", ...(remote.lock ? ["site", "pourDate", "expectedAt"] : [])]);
+      for (const key of lockKeys) {
+        const value = remote.lock || key !== "lock" ? remote[key] : local[key];
+        if (value === undefined) delete merged[key];
+        else merged[key] = cloneBoardData(value);
+      }
+      for (const key of new Set([...Object.keys(local), ...Object.keys(remote)])) {
+        if (WINTER_MERGE_LOCAL_KEYS.has(key) || lockKeys.has(key)) continue;
+        const value = mergeWinterValue(local[key], base[key], remote[key], hasBase, localLater);
+        if (value === undefined) delete merged[key];
+        else merged[key] = cloneBoardData(value);
+      }
+      const localPhotos = local.photos || [], remotePhotos = remote.photos || [], basePhotos = base.photos || [];
+      const photos = [];
+      for (let index = 0; index < Math.max(localPhotos.length, remotePhotos.length); index++) {
+        photos[index] = await mergeWinterSlot(localPhotos[index], basePhotos[index], remotePhotos[index], hasBase, context);
+      }
+      // 일차 수: 한쪽만 바꿨으면 그쪽, 아니면 서버. 내용이 남은 칸은 줄이지 않습니다.
+      let length = remotePhotos.length;
+      if (hasBase && remotePhotos.length === basePhotos.length) length = localPhotos.length;
+      for (let index = photos.length - 1; index >= length; index--) {
+        if (await winterSlotSignature(photos[index]) !== "{}|") { length = index + 1; break; }
+      }
+      merged.photos = Array.from({ length }, (_, index) => photos[index] ? cloneBoardData(photos[index]) : { id: newId() });
+      for (const key of ["facility", "inspection"]) {
+        const l = isPlainWinterRecord(local[key]) ? local[key] : {}, r = isPlainWinterRecord(remote[key]) ? remote[key] : {};
+        const b = hasBase && isPlainWinterRecord(base[key]) ? base[key] : {};
+        const record = {};
+        for (const name of new Set([...Object.keys(l), ...Object.keys(r)])) {
+          const slot = await mergeWinterSlot(l[name], b[name], r[name], hasBase, context);
+          if (slot && typeof slot === "object") record[name] = cloneBoardData(slot);
+        }
+        if (Object.keys(record).length) merged[key] = record;
+        else delete merged[key];
+      }
+      return { board: merged, losers: context.losers };
     }
 
     // Site name, pour date and part with all whitespace removed. Empty while the part is blank.
@@ -21488,7 +21662,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       backgroundCloudTransfer = true;
       state.busy.add("cloud");
       syncingWinterBoardId = id;
-      let sentMutation = null;
+      let sentMutation = null, sentExpected = null;
       let pendingId = null;
       try {
         const copy = restoreWinterStoredRecord("boards", await readStoredRecord("boards", id));
@@ -21506,7 +21680,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         }
         const localRevision = copy.revision;
         const rowId = safeSegment(id);
-        const known = copy.cloudLink;
+        let known = copy.cloudLink;
         // A board made in this tab is created with expected revision zero without asking for it first.
         // The server rejects an ID collision. A retry must query the recorded mutation.
         const firstCreate = newSharedWinterBoards.delete(state.boards.get(id)) && !known && !copy.cloudAttempt &&
@@ -21518,31 +21692,61 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           throw sharedBoardConflict("같은 현장·타설일·부위의 대지가 이미 있어 이 대지는 이 기기에만 저장했습니다.");
         }
         if (remote?.mutation_id === pending.id) {
-          await acknowledgeCloudBoard(id, pending, localRevision, remote.revision);
+          const link = winterAttemptLink(copy.cloudAttempt?.id === pending.id ? copy.cloudAttempt : null, remote.revision);
+          await acknowledgeCloudBoard(id, pending, localRevision, link.revision,
+            link.base || await winterCloudBase(remote.payload?.board || {}, remote.revision).catch(() => null));
+          if (link.merged) receiveMergedWinterBoard(id);
           return false;
         }
-        const previousAttemptCommitted = copy.cloudAttempt?.scope === author && copy.cloudAttempt.id === remote?.mutation_id;
-        if (remote && !previousAttemptCommitted && (known?.author !== author || Number(known.remoteRevision) !== Number(remote.revision))) {
-          cloudDraftConflicts.set(id, pending.id);
-          if (state.active === id) renderSaveRetry();
-          throw sharedBoardConflict("공유본이 다른 기기에서 바뀌었습니다. 현재 초안은 기기에 보관돼 있습니다.");
+        // 앞선 시도가 서버에 닿았는데 응답을 못 받고 그 뒤 또 고친 경우: 그 시도의 판(합친 시도면 합치기 전 판)에 잇습니다.
+        const committedAttempt = remote && copy.cloudAttempt?.scope === author && copy.cloudAttempt.id === remote.mutation_id
+          ? copy.cloudAttempt : null;
+        if (committedAttempt) {
+          const link = winterAttemptLink(committedAttempt, remote.revision);
+          known = { author, remoteRevision: link.revision, localRevision: known?.localRevision ?? 0 };
+          copy.cloudLink = known;
+          if (link.base) copy.cloudBase = link.base;
+          else delete copy.cloudBase;
         }
-        const reuseAttachments = pending.titleOnly && remote?.payload?.board?.id === id;
+        // 다른 기기가 먼저 저장했으면 멈추지 않고 서버 최신본 위에 이 기기의 변경을 합쳐 올립니다(위 mergeWinterConflict).
+        let source = copy, merging = null;
+        if (remote && (known?.author !== author || Number(known.remoteRevision) !== Number(remote.revision))) {
+          // 한 번도 서버와 이어진 적 없는 기기 대지가 같은 ID의 공유 대지와 부딪히면(공유 전 옛 자료) 같은 대지라는 근거가
+          // 없으므로 합치지 않고 이 기기에 둡니다.
+          if (known?.author !== author) {
+            throw sharedBoardConflict("같은 대지가 다른 기기에서 바뀌었습니다. 이 기기의 대지는 이 기기에 그대로 보관돼 있습니다.");
+          }
+          if (remote.payload?.schema !== 1 || remote.payload.board?.id !== id || !Array.isArray(remote.payload.board.photos)) {
+            throw sharedBoardConflict("공유 대지의 형식을 확인할 수 없습니다. 이 기기의 변경은 보관돼 있습니다.");
+          }
+          // 다른 기기가 지운 대지에는 합치지 않습니다(7일 뒤 서버에서 사라지므로 이 기기의 변경은 이 기기에 둠).
+          if (remote.payload.board.deletedAt && !copy.deletedAt) {
+            throw sharedBoardConflict("다른 기기에서 삭제한 대지입니다. 이 기기의 변경은 이 기기에 보관돼 있습니다.");
+          }
+          const merged = await mergeWinterConflict(copy, remote);
+          source = merged.board;
+          // 진 쪽 사진도 원본은 서버의 이 대지 첨부로 남깁니다(화면 밖, 관리자 복구용).
+          for (const blob of merged.losers) await uploadAsset(copy, blob, "photo");
+          // 합친 뒤 이 기기는 합치기 전 서버 판(remote.revision)에 이 기기 초안을 기준으로 이어 둡니다. 그사이 또 고치면
+          // 다음 올리기가 그 기준으로 다시 합치고, 그대로면 열린 대지가 합친 판을 받아 옵니다.
+          merging = { remote, base: await winterCloudBase(copy, remote.revision) };
+        }
+        const reuseAttachments = !merging && pending.titleOnly && remote?.payload?.board?.id === id;
         const photos = reuseAttachments ? remote.payload.board.photos : [];
         if (!reuseAttachments) {
           const previousPhotos = new Map((remote?.payload?.board?.photos || []).map(photo => [photo.id, photo.asset]));
-          for (const { blob, ...photo } of copy.photos) {
+          for (const { blob, ...photo } of source.photos) {
             photos.push(blob ? { ...photo, asset: await uploadAsset(copy, blob, "photo", previousPhotos.get(photo.id)) } : photo);
           }
         }
         // 보온시설 전경 사진도 일차 사진처럼 원본을 먼저 올리고 asset만 보냅니다. 서버는 photos[]만 검사하므로 올리기가
         // 끝난 뒤에 저장합니다. 제목만 고친 저장은 서버에 있는 것을 그대로 씁니다.
         let facility = reuseAttachments ? remote.payload.board.facility : undefined;
-        if (!reuseAttachments && winterFacilitySlots(copy).length) {
+        if (!reuseAttachments && winterFacilitySlots(source).length) {
           const previousFacility = remote?.payload?.board?.facility || {};
           facility = {};
           for (const key of WINTER_FACILITY_KEYS) {
-            const slot = copy.facility[key];
+            const slot = source.facility[key];
             if (!slot || typeof slot !== "object") continue;
             const { blob, ...photo } = slot;
             const previous = previousFacility[key]?.id === photo.id ? previousFacility[key].asset : undefined;
@@ -21551,28 +21755,32 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         }
         // 표면·강도 사진도 같은 방식입니다(board.inspection).
         let inspection = reuseAttachments ? remote.payload.board.inspection : undefined;
-        if (!reuseAttachments && winterInspectionSlots(copy).length) {
+        if (!reuseAttachments && winterInspectionSlots(source).length) {
           const previousInspection = remote?.payload?.board?.inspection || {};
           inspection = {};
           for (const key of WINTER_INSPECTION_KEYS) {
-            const slot = copy.inspection[key];
+            const slot = source.inspection[key];
             if (!slot || typeof slot !== "object") continue;
             const { blob, ...photo } = slot;
             const previous = previousInspection[key]?.id === photo.id ? previousInspection[key].asset : undefined;
             inspection[key] = blob ? { ...photo, asset: await uploadAsset(copy, blob, "photo", previous) } : photo;
           }
         }
-        let capture = reuseAttachments ? remote.payload.capture : undefined;
-        const locked = lockedCapture(copy);
-        if (copy.lock && !reuseAttachments) {
+        // 합친 판의 기상 확인이 서버 것과 같으면 서버의 캡처를 그대로 씁니다.
+        const remoteLock = merging && stableWinterJson(source.lock) === stableWinterJson(remote.payload.board.lock);
+        let capture = reuseAttachments || remoteLock ? remote.payload.capture : undefined;
+        const locked = lockedCapture(source);
+        if (source.lock && !reuseAttachments && !remoteLock) {
           if (!locked?.blob) throw new Error("보관된 기상청 캡처를 확인할 수 없습니다.");
           const { blob, detailBlob, asset, detailAsset, cloudScope, ...metadata } = locked;
           const previous = remote?.payload?.capture;
           capture = { ...metadata, asset: await uploadAsset(copy, blob, "screenshot", previous?.asset) };
           if (detailBlob) capture.detailAsset = await uploadAsset(copy, detailBlob, "screenshot", previous?.detailAsset);
         }
-        const { pendingCapture, cloudLink, cloudPending, cloudAttempt, revision, cloudScope, facility: _localFacility, inspection: _localInspection, ...metadata } = copy;
+        const { pendingCapture, cloudLink, cloudPending, cloudAttempt, cloudBase: _cloudBase, revision, cloudScope, facility: _localFacility, inspection: _localInspection, ...metadata } = source;
         if (author !== accountScope()) return false;
+        // 보내는 내용의 사본: 서버에 닿으면 이 기기의 다음 기준이 됩니다(응답이 끊겨도 cloudAttempt에 남음).
+        const sent = await winterCloudBase(source, 0);
         // Keep the mutation identity through a lost reply, tab closure, and subsequent edits.
         // Writing only metadata at the same revision preserves all committed photo and form contents.
         const stillCurrent = await queue(async () => {
@@ -21581,38 +21789,56 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           // The earlier attempt reached the server though its reply was lost. Record that revision before the attempt
           // is replaced, or a failed send of this edit makes the retry read the board as changed on another device
           // (2026-12-11). The local revision of that attempt is unknown; the old one never matches a newer draft.
-          if (previousAttemptCommitted && (!saved.cloudLink || Number(saved.cloudLink.remoteRevision) < Number(remote.revision))) {
-            const link = { author, remoteRevision: remote.revision, localRevision: saved.cloudLink?.localRevision ?? 0 };
-            saved.cloudLink = link;
+          if (committedAttempt && (!saved.cloudLink || Number(saved.cloudLink.remoteRevision) <= Number(known.remoteRevision))) {
+            saved.cloudLink = known;
+            if (copy.cloudBase) saved.cloudBase = copy.cloudBase;
+            else delete saved.cloudBase;
             const opened = state.boards.get(id);
-            if (opened && opened.cloudScope === author) opened.cloudLink = link;
+            if (opened && opened.cloudScope === author) {
+              opened.cloudLink = known;
+              if (copy.cloudBase) opened.cloudBase = copy.cloudBase;
+              else delete opened.cloudBase;
+            }
           }
-          saved.cloudAttempt = { scope: author, id: pending.id };
+          saved.cloudAttempt = { scope: author, id: pending.id, sent: sent.board,
+            ...(merging ? { merge: { revision: merging.remote.revision, base: merging.base } } : {}) };
           await write("boards", saved, saved.revision);
           return true;
         });
         if (!stillCurrent) return false;
         sentMutation = pending.id;
+        sentExpected = remote?.revision || 0;
         const [updated] = await winterRoomRpc(cloud, "save", {
           p_id: rowId, p_expected: remote?.revision || 0, p_mutation: pending.id,
           p_payload: { schema: 1, mutationId: pending.id, board: { ...metadata, photos, ...(facility ? { facility } : {}), ...(inspection ? { inspection } : {}) }, capture },
         });
-        if (!updated) throw sharedBoardConflict("다른 기기에서 먼저 공유 저장했습니다. 이 기기의 내용은 보관돼 있습니다.");
-        await acknowledgeCloudBoard(id, pending, localRevision, updated.revision);
-      } catch (error) {
-        if (author === accountScope()) {
-          if (sentMutation && error.status === 409) {
-            cloudDraftConflicts.set(id, sentMutation);
-            if (state.active === id) renderSaveRetry();
-          }
-          if (state.active === id) {
-            byId("winter-cloud-error").textContent = hasCloudDraftConflict(current())
-              ? "같은 대지가 다른 기기에서 바뀌었습니다. 내 초안을 따로 보관하고 공유본을 열 수 있습니다."
-              : error.message;
-          }
+        // 읽은 뒤 저장 전에 다른 기기가 또 저장했으면(409) 다시 읽어 합치도록 재시도합니다.
+        if (!updated) throw Object.assign(new Error("다른 기기가 방금 저장해 다시 합칩니다."), { status: 409 });
+        if (merging) {
+          await acknowledgeCloudBoard(id, pending, localRevision, merging.remote.revision, merging.base);
+          receiveMergedWinterBoard(id);
+        } else {
+          await acknowledgeCloudBoard(id, pending, localRevision, updated.revision, { revision: updated.revision, board: sent.board });
         }
-        if (error.name === "CloudBoardConflict" && pendingId) haltedCloudWrites.set(id, pendingId);
-        return error.name !== "CloudBoardConflict";
+      } catch (error) {
+        if (author === accountScope() && state.active === id && !(sentMutation && error.status === 409)) {
+          byId("winter-cloud-error").textContent = error.message;
+        }
+        // 저장하는 순간 다른 기기가 또 저장했으면(409) 멈추지 않고 다시 읽어 합칩니다.
+        // 서버는 다른 거절(확정한 기상증빙의 타설일 변경, 원본이 덜 오른 사진)도 409로 냅니다. 판이 그대로면 경합이
+        // 아니므로 멈추고 문구를 보입니다(같은 거절을 되풀이하지 않게).
+        let raced = Boolean(sentMutation) && error.status === 409;
+        if (raced) {
+          try {
+            const [now] = await winterRoomRpc(cloud, "get", { p_id: safeSegment(id) });
+            raced = Boolean(now) && Number(now.revision) !== Number(sentExpected) && now.mutation_id !== sentMutation;
+          } catch {
+            // 다시 읽지 못하면 연결 문제로 보고 다시 시도합니다.
+          }
+          if (!raced && author === accountScope() && state.active === id) byId("winter-cloud-error").textContent = error.message;
+        }
+        if (error.name === "CloudBoardConflict" && pendingId && !raced) haltedCloudWrites.set(id, pendingId);
+        return raced || error.name !== "CloudBoardConflict";
       } finally {
         syncingWinterBoardId = null;
         state.busy.delete("cloud");
@@ -21805,30 +22031,24 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       return Object.keys(facility).length ? facility : undefined;
     }
 
-    async function prepareCloudDraftBackup(local, incomingCapture, pendingId) {
-      const saved = await readStoredRecord("boards", local.id);
-      if (saved?.cloudPending?.id !== pendingId || saved.cloudScope !== accountScope()) {
-        throw Object.assign(new Error("기기에 저장한 초안이 바뀌었습니다."), { name: "BoardRevisionConflict" });
-      }
-      const draft = { ...saved, id: newBoardId(), recoveredFrom: local.id, revision: 1, changedAt: new Date().toISOString() };
-      delete draft.cloudLink;
-      delete draft.cloudPending;
-      delete draft.cloudAttempt;
-      // A remote capture may replace a record with the same ID. Give the local draft its original bytes.
-      let capture = null;
-      const captureId = incomingCapture?.id;
-      if (captureId && (draft.lock?.captureId === captureId || draft.pendingCapture?.reuseId === captureId)) {
-        const stored = await readStoredRecord("captures", captureId);
-        if (!stored?.blob || !accessible(stored)) throw new Error("기기에 저장한 기상 캡처를 확인할 수 없습니다.");
-        capture = { ...stored, id: newId() };
-        if (draft.lock?.captureId === captureId) draft.lock = { ...draft.lock, captureId: capture.id };
-        if (draft.pendingCapture?.reuseId === captureId) draft.pendingCapture = { ...draft.pendingCapture, reuseId: capture.id };
-      }
-      // Recovery is user initiated. Prepare portable bytes before opening the single IndexedDB transaction.
-      const [storedDraft, storedCapture] = await Promise.all([
-        encodeWinterStoredRecord("boards", draft), capture && encodeWinterStoredRecord("captures", capture),
-      ]);
-      return { board: storedDraft, capture: storedCapture, pendingId };
+    // 이 기기가 올린 사진은 기기 사본에 asset이 없습니다(올린 뒤 다시 받지 않음). 받을 asset을 붙여 주면 loadAsset이
+    // 원본 해시를 확인한 뒤 다시 내려받지 않고 씁니다(합쳐 올린 뒤 받아 올 때 자기 사진을 또 받지 않게).
+    function cachedWinterSlot(cached, asset) {
+      return cached?.blob && !cached.asset && asset ? { ...cached, asset } : cached;
+    }
+
+    // 서버에 닿은 올리기 시도(cloudAttempt)에 이 기기를 잇는 판과 기준. 보통은 그 판 = 보낸 내용(sent)이고, 합쳐 올린
+    // 시도면 합치기 전 판과 그때의 이 기기 초안(merge.base)에 잇습니다. 그래야 응답이 끊긴 뒤에도 열린 대지가 합친 판을
+    // 받아 오고, 그사이 고친 것은 다시 합쳐 올립니다(합친 판을 이 기기 초안으로 덮지 않음).
+    function winterAttemptLink(attempt, remoteRevision) {
+      if (attempt?.merge) return { revision: attempt.merge.revision, base: attempt.merge.base || null, merged: true };
+      return { revision: remoteRevision, base: attempt?.sent ? { revision: remoteRevision, board: attempt.sent } : null, merged: false };
+    }
+
+    function receiveMergedWinterBoard(id) {
+      skippedCloudRevisions.delete(id);
+      nextCloudRead = 0;
+      cloudRefreshDue = true;
     }
 
     async function readLinkedWinterDetail(room, id) {
@@ -21850,8 +22070,6 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     async function refreshCloudBoards(onSelectedReady, background = false, importIds = null) {
       if (!cloud || state.busy.has("cloud")) return;
       const author = accountScope();
-      const recovery = importIds ? null : requestedDraftRecovery;
-      let recoveryError = "";
       backgroundCloudTransfer = background || typeof onSelectedReady === "function";
       startupCloudRefresh = typeof onSelectedReady === "function";
       const linkedId = winterBoardParameter();
@@ -21861,8 +22079,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       let refreshed = false;
       try {
         const selected = linkedId;
-        const ids = importIds ? [...importIds] : recovery ? (recovery.id === state.active && recovery.scope === author ? [recovery.id] : []) :
-          openLinkFirst ? [linkedId] : await readChangedCloudBoards();
+        const ids = importIds ? [...importIds] : openLinkFirst ? [linkedId] : await readChangedCloudBoards();
         const imported = new Set();
         let displayedDuringRefresh = null;
         for (const id of ids) {
@@ -21885,7 +22102,11 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           const local = state.boards.get(row.id);
           const previous = local?.cloudLink;
           if (local?.cloudPending?.scope === author && local.cloudPending.id === row.mutation_id) {
-            await acknowledgeCloudBoard(row.id, local.cloudPending, state.versions.get(row.id), row.revision);
+            const record = await readStoredRecord("boards", row.id).catch(() => null);
+            const link = winterAttemptLink(record?.cloudAttempt?.id === row.mutation_id ? record.cloudAttempt : null, row.revision);
+            await acknowledgeCloudBoard(row.id, local.cloudPending, state.versions.get(row.id), link.revision,
+              link.base || await winterCloudBase(payload.board, row.revision).catch(() => null));
+            if (link.merged) receiveMergedWinterBoard(row.id);
             continue;
           }
           if (previous?.author === author && previous?.remoteRevision === row.revision) {
@@ -21895,16 +22116,14 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             }
             facilityPhotoReads.set(row.id, row.revision);
           }
-          const recovering = recovery?.id === row.id && hasCloudDraftConflict(local) && local.cloudPending.id === recovery.pendingId;
-          if (!recovering && local && (local.cloudPending || previous?.author !== author || previous.localRevision !== state.versions.get(row.id) ||
+          if (local && (local.cloudPending || previous?.author !== author || previous.localRevision !== state.versions.get(row.id) ||
               state.writes.get(row.id) || state.failed.has(row.id) || ledgerDirty.has(local))) {
             if (!state.writes.get(row.id) && !pendingCloudBoards.has(row.id)) skippedCloudRevisions.set(row.id, row.revision);
             continue;
           }
           const canImport = () => stillSelected() && !state.writes.get(row.id) && !state.failed.has(row.id) && state.boards.get(row.id) === local &&
             !(local && ledgerDirty.has(local)) &&
-            (!local || (recovering ? local.cloudPending?.id === recovery.pendingId && state.versions.get(row.id) === recovery.revision :
-              previous.localRevision === state.versions.get(row.id))) &&
+            (!local || previous.localRevision === state.versions.get(row.id)) &&
             ![...state.busy].some(task => task.startsWith("photo:" + row.id + ":"));
           try {
             const board = payload.board;
@@ -21914,14 +22133,14 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             delete board.pendingCapture;
             const localPhotos = new Map(local?.photos.map(photo => [photo.id, photo]));
             const attachments = board.photos.filter(photo => photo.asset).map(photo => ({
-              target: photo, key: "blob", asset: photo.asset, cached: localPhotos.get(photo.id),
+              target: photo, key: "blob", asset: photo.asset, cached: cachedWinterSlot(localPhotos.get(photo.id), photo.asset),
             }));
             const facility = sharedFacilityRecord(board.id, board.facility);
             if (facility) board.facility = facility;
             else delete board.facility;
             for (const key of WINTER_FACILITY_KEYS) {
               const slot = facility?.[key];
-              if (slot) attachments.push({ target: slot, key: "blob", asset: slot.asset, cached: local?.facility?.[key] });
+              if (slot) attachments.push({ target: slot, key: "blob", asset: slot.asset, cached: cachedWinterSlot(local?.facility?.[key], slot.asset) });
             }
             // 표면·강도: 같은 검사(자기 대지의 완전한 사진만)로 받습니다.
             const inspection = sharedFacilityRecord(board.id, board.inspection, WINTER_INSPECTION_KEYS);
@@ -21929,7 +22148,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             else delete board.inspection;
             for (const key of WINTER_INSPECTION_KEYS) {
               const slot = inspection?.[key];
-              if (slot) attachments.push({ target: slot, key: "blob", asset: slot.asset, cached: local?.inspection?.[key] });
+              if (slot) attachments.push({ target: slot, key: "blob", asset: slot.asset, cached: cachedWinterSlot(local?.inspection?.[key], slot.asset) });
             }
             const item = payload.capture;
             const cached = item && state.captures.get(item.id);
@@ -21958,11 +22177,14 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
                 board.pourDate <= weather.addDate(weather.dateKey(), 1) && !navigator.connection?.saveData && navigator.onLine !== false) {
               Promise.resolve(outputEvidence(board)).catch(() => {});
             }
+            // 이 판의 내용 사본: 다음에 이 기기와 다른 기기가 함께 고쳤을 때 누가 무엇을 고쳤는지 가리는 기준입니다.
+            const cloudBase = await winterCloudBase(board, row.revision);
             const saved = await queue(async () => {
               if (accountScope() !== author || !canImport()) return false;
               const prior = state.versions.get(row.id) || 0;
               board.revision = prior + 1;
               board.cloudLink = { author, remoteRevision: row.revision, localRevision: board.revision };
+              board.cloudBase = cloudBase;
               board.cloudScope = author;
               const layout = elements.mainLayout;
               const forecastInput = byId("forecastAreaInput");
@@ -21975,15 +22197,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
                 forecastInput.disabled = true;
               }
               try {
-                const backup = recovering ? await prepareCloudDraftBackup(local, capture, recovery.pendingId) : null;
-                if (backup && (accountScope() !== author || !canImport())) return false;
-                await write("boards", board, prior, capture ? { capture, replace: true } : null, null, false, backup);
-                if (backup) {
-                  if (backup.capture) state.captures.set(backup.capture.id, backup.capture);
-                  rememberStoredWinterBoard(backup.board);
-                  publishWorkspaceBoardChange(winterBoardChangeKey, backup.board.id, backup.board.revision);
-                }
-                cloudDraftConflicts.delete(board.id);
+                await write("boards", board, prior, capture ? { capture, replace: true } : null, null, false);
                 if (capture) state.captures.set(capture.id, capture);
                 state.boards.delete(board.id);
                 rememberStoredWinterBoard(board);
@@ -22001,8 +22215,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
               }
               if (board.id === state.active || (board.id === winterBoardParameter() && !state.active)) {
                 setActive(board.id, false, { imported: true });
-                if (recovering) byId("winter-cloud-error").textContent = "";
-                report(recovering ? "내 초안을 이 기기의 복구본으로 보관하고 최신 공유본을 열었습니다." : "");
+                report("");
                 displayedDuringRefresh = board;
               }
               return true;
@@ -22012,14 +22225,11 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             if (board.id !== state.active) scheduleWinterList();
             if (board.id === selected && displayedDuringRefresh === board) onSelectedReady?.();
           } catch (error) {
-            if (recovering && error?.name === "QuotaExceededError") {
-              recoveryError = "저장 공간이 부족해 공유본을 열지 못했습니다. 이 기기에 공간을 확보한 뒤 다시 시도해 주세요.";
-            }
             if (error?.name === "BoardRevisionConflict") {
               requestStoredWinterBoardRefresh(row.id);
             } else {
               if (error?.terminal) skippedCloudRevisions.set(row.id, row.revision);
-              if (stillSelected() && !recovering && !importIds) report("공유본을 이 기기에 보관하지 못했습니다.", true);
+              if (stillSelected() && !importIds) report("공유본을 이 기기에 보관하지 못했습니다.", true);
               console.warn("Could not import a shared winter board", error);
             }
           }
@@ -22035,13 +22245,6 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         scheduleWinterList();
         cloudReadFailed(error);
       } finally {
-        if (recovery && requestedDraftRecovery === recovery) {
-          requestedDraftRecovery = null;
-          renderSaveRetry();
-          if (state.active === recovery.id && hasCloudDraftConflict(current())) {
-            report(recoveryError || "공유본을 열지 못했습니다. 내 초안은 보관돼 있습니다. 다시 시도해 주세요.", true);
-          }
-        }
         state.busy.delete("cloud");
         backgroundCloudTransfer = false;
         startupCloudRefresh = false;
@@ -22071,6 +22274,59 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       await refreshCloudBoards(onSelectedReady);
     }
 
+    // 새 판 자동 새로고침(아래 workspaceAppUpdate)이 기다릴 때: 기기 저장·사진 처리·올리기·관리대장 칸 저장 대기.
+    window.workspaceWinterReloadBlocked = () => state.failed.size > 0 || winterPhotoPlacing || [...state.writes.values()].some(Boolean) ||
+      [...state.busy].some(task => task !== "cloud") || syncingWinterBoardId !== null || Boolean(pendingWinterBatchWrite) ||
+      Boolean(pendingWinterTitleSave) || Boolean(current() && ledgerDirty.has(current()));
+
     void initialize();
   })();
 }
+
+// ── 새 판 자동 새로고침 (2026-12-24, 사용자 ‘다른 사람 핸드폰까지 강제로 새로고침’) ──
+// 열어 둔 화면은 새 판을 배포해도 옛 app.js로 계속 돌았습니다(12-17 대지의 휴대폰). 이제 화면에 돌아올 때와 10분마다
+// 공개 index.html의 app.js 번호를 읽어 다르면 다시 엽니다. 사진을 고르는 중·입력칸에 커서·대화상자·저장·올리기
+// 중에는 기다렸다가 다음에 합니다(기기에 저장된 것과 올리기 대기는 다시 연 뒤 이어서 올라감). PC의 파일 실행본은 하지 않습니다.
+(function workspaceAppUpdate() {
+  if (location.protocol !== "https:" && location.protocol !== "http:") return;
+  let running = "";
+  try { running = new URL(document.getElementById("workspaceAppPreload")?.href || "").searchParams.get("v") || ""; } catch {}
+  if (!running) return;
+  const memory = "workspace-app-reload";
+  let lastInput = Date.now(), hiddenAt = 0, checking = false;
+  for (const type of ["pointerdown", "keydown", "input"]) {
+    window.addEventListener(type, () => { lastInput = Date.now(); }, { capture: true, passive: true });
+  }
+  const blocked = () => document.hidden || isFilePickerOpen || metaSaveTimer !== null || Boolean(metaSavePromise) ||
+    isMetaSaveInProgress || activePhotoMutationCount > 0 || boardSettingsSaveCount > 0 || isCreatingBoard ||
+    (Boolean(state.shareCode) && isMetaInputDirty()) || unresolvedLocalBoardWrites.size > 0 || Boolean(document.querySelector("dialog[open], body > input[type=file], [aria-busy=\"true\"]")) ||
+    Boolean(document.activeElement?.matches?.("input:not([type=button]):not([type=checkbox]):not([type=radio]), textarea, select, [contenteditable]:not([contenteditable=false])")) ||
+    Boolean(window.workspaceWinterReloadBlocked?.());
+  async function check(idleMs) {
+    if (checking || document.hidden || navigator.onLine === false) return;
+    checking = true;
+    try {
+      const response = await fetch(new URL("./index.html", location.href), { cache: "no-store", credentials: "same-origin" });
+      if (!response.ok) return;
+      const latest = (await response.text()).match(/app\.js\?v=([\w.-]+)/)?.[1];
+      if (!latest || latest === running) return;
+      // 같은 번호로는 10분에 한 번만(배포 직후 캐시가 옛 파일을 주면 되풀이하지 않게).
+      let tried = null;
+      try { tried = JSON.parse(sessionStorage.getItem(memory) || "null"); } catch {}
+      if (tried?.version === latest && Date.now() - tried.at < 600_000) return;
+      if (Date.now() - lastInput < idleMs || blocked()) return;
+      try { sessionStorage.setItem(memory, JSON.stringify({ version: latest, at: Date.now() })); } catch {}
+      location.reload();
+    } catch {
+      // 연결이 없으면 다음에 다시 봅니다.
+    } finally {
+      checking = false;
+    }
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { hiddenAt = Date.now(); return; }
+    // 사진 고르기 창에서 돌아올 때는 change 뒤에 사진 처리가 이어지므로 잠시 기다립니다.
+    if (hiddenAt && Date.now() - hiddenAt > 20_000) setTimeout(() => check(1500), 2500);
+  });
+  setInterval(() => check(180_000), 600_000);
+})();
