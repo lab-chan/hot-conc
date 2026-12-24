@@ -445,8 +445,8 @@
     </script>
     <script async src="./config.js?v=20261204-12" onload="finishWorkspaceConfig()" onerror="finishWorkspaceConfig()"></script>
     <style>html:not([data-season="hanjung"]) [data-season-only="hanjung"],html[data-season="hanjung"] [data-season-only="seojung"]{display:none!important}</style>
-  <link rel="stylesheet" href="./styles.css?v=20261225-2">
-    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261225-2">
+  <link rel="stylesheet" href="./styles.css?v=20261225-3">
+    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261225-3">
   </head>
   <body>
     <div class="app curing-workspace">
@@ -898,6 +898,12 @@
         else if (workspaceListPreview.quiet && workspaceListPreview.scope !== workspaceHandoffScope()) clearWorkspacePreview();
         const appScript = document.createElement("script");
         appScript.src = document.getElementById("workspaceAppPreload").href;
+        // 연결이 끊겨 앱 파일을 못 받으면 눌리지 않는 뼈대 화면만 남으므로, 다시 열라고 계속 보이게 알립니다.
+        appScript.onerror = () => {
+          const toast = document.getElementById("toast");
+          toast.textContent = "화면을 불러오지 못했습니다. 연결을 확인한 뒤 새로고침해 주세요.";
+          toast.classList.add("show");
+        };
         document.body.append(appScript);
       });
     </script>

@@ -12753,8 +12753,11 @@ function ledgerCheckRows(pourDate, days, pourEnd = "", pourStart = "") {
   const clock = minute => String(Math.floor(minute % 1440 / 60)).padStart(2, "0") + ":00";
   if (timed) {
     // 같은 날 18:00 뒤에 측정을 시작하면 첫 야간 칸을 그 시각으로(19:00 시작이면 19:00, 그날 점검이 없지 않게).
-    const first = offsets[0] * 1440 + start;
-    if (first % 1440 > 1080) put(first, "night", clock(first));
+    // 앞 일차가 양생이 아닌(첫 일차이거나 바로 앞이 기온 상승 대기) 일차마다 적용합니다.
+    for (const offset of offsets) {
+      const first = offset * 1440 + start;
+      if (!offsets.includes(offset - 1) && first % 1440 > 1080) put(first, "night", clock(first));
+    }
     const finish = (offsets[offsets.length - 1] + 1) * 1440 + start;
     put(finish, finish % 1440 <= 480 ? "day" : "night", clock(finish));
   }
@@ -15775,11 +15778,14 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       // 종료 시각 없는 것으로 보고 72시간 규칙을 말없이 빼던 것(2026-12-25 전수검사).
       if (event.type === "change" && (name === "pourStart" || name === "pourEnd")) {
         // ‘9’·‘15’(시만), ‘15.45’·‘15 45’, ‘오후 3시’·‘오전 9시 30분’도 받습니다.
-        const pm = /^오후\s*/.test(value), text = value.replace(/^오[전후]\s*/, "");
-        const match = /^(\d{1,2})\s*(?:[:：.시\s]\s*(\d{1,2})?\s*분?)?$/.exec(text) || /^(\d{1,2})(\d{2})$/.exec(text);
+        // ‘.’·띄어쓰기 뒤 분은 두 자리만(‘12.5’ 같은 온도를 시각으로 바꾸지 않게), ‘오전 12시’는 0시.
+        const pm = /^오후\s*/.test(value), am = /^오전\s*/.test(value), text = value.replace(/^오[전후]\s*/, "");
+        const match = /^(\d{1,2})\s*(?:[:：]\s*(\d{2})|[.\s]\s*(\d{2})|시\s*(?:(\d{1,2})\s*분)?)?$/.exec(text) ||
+          /^(\d{1,2})(\d{2})$/.exec(text);
         let hour = match ? Number(match[1]) : NaN;
-        const minute = match ? Number(match[2] || 0) : NaN;
+        const minute = match ? Number(match[2] || match[3] || match[4] || 0) : NaN;
         if (pm && hour < 12) hour += 12;
+        if (am && hour === 12) hour = 0;
         if (match && minute < 60 && (hour < 24 || (hour === 24 && minute === 0))) {
           value = String(hour).padStart(2, "0") + ":" + String(minute).padStart(2, "0");
           input.value = value;
@@ -16187,7 +16193,9 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     function canEditWinterPourDate(board) {
       return Boolean(board && !board.lock && (
         (state.daySlotAdmin && canManageWinterDaySlots()) ||
-        (state.draftDateBoard === board && !board.pouredAt && !board.photos.some(hasWinterPhotoSlotRecord))
+        // 이번 방문에 만든 대지, 또는 아직 서버에 오르지 않은 대지(새로고침·탭 다시 열기 뒤)는 사진·타설 시각이 없으면 고칠 수
+        // 있습니다(부위만 적고 다시 열면 기본값인 오늘 날짜가 잠기던 것, 2026-12-25 전수검사).
+        ((state.draftDateBoard === board || (!board.summaryOnly && isUnsharedWinterBoard(board))) && !board.pouredAt && !board.photos.some(hasWinterPhotoSlotRecord))
       ));
     }
 
