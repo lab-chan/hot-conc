@@ -13865,7 +13865,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             narrowed?.crop ?? day.crop, false, true);
         }
         const crop = rested?.crop ?? tableCrop;
-        const room = forecastContentBottom - (weekly ? hourlyTitleTop : weeklyTitleTop) - 7;
+        // 시간별 그림은 폭 177.25mm 그대로가 원칙이라, 키 큰 원본(12-18 보관분 1606×854, 94.3mm)은 제목을 7일 그림 아래
+        // 8mm까지 올려 자리를 냅니다(예전은 90.75mm에 맞춰 양옆이 약 3.3mm씩 좁게 나옴, 2026-12-25 전수검사). 815 이하는 그대로.
+        const room = weekly ? forecastContentBottom - (weeklyFrameTop + weeklyFrameHeight + 8) - 7
+          : forecastContentBottom - weeklyTitleTop - 7;
         const tableHeight = Math.min(room, forecastFrameWidth * crop.height / crop.width);
         const tableTop = weekly ? forecastContentBottom - tableHeight : weeklyFrameTop;
         const lastDate = formatPrintDate(addDate(pourDate, 1));
@@ -21787,16 +21790,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         const lm = manual(local.ledger), rm = manual(remote.ledger), bm = hasBase ? manual(base.ledger) : {};
         for (const name of LEDGER_FIELDS) {
           if (Boolean(lm[name]) === Boolean(rm[name])) continue;
-          // 다른 쪽이 나중에 그 칸을 일부러 비웠으면 비움을 따릅니다(손 입력 표시도 지워 엑셀이 다시 채울 수 있게).
-          const other = lm[name] ? remote.ledger : local.ledger;
-          if (hasBase && (lm[name] ? !localLater : localLater) &&
-              (other?.[name] ?? "") === "" && (base.ledger?.[name] ?? "") !== "") {
-            const flags = { ...manual(merged.ledger) };
-            delete flags[name];
-            merged.ledger.manual = flags;
-            if (merged.ledger[name] !== undefined) merged.ledger[name] = "";
-            continue;
-          }
+          // 다른 쪽의 빈 칸은 따르지 않습니다: 사람이 비운 것과 엑셀 다시 넣기가 비운 것(대기 최고 비우기·행 바뀜·한 행 두
+          // 대지 수량)을 구분할 수 없어, 따르면 손으로 적은 값이 지워집니다(-7에서 넣었다가 12차 검토로 뺌, 2026-12-25).
           const winner = lm[name] ? local.ledger : remote.ledger;
           // 기준에도 손 입력이던 칸은 3자 합치기가 고른 값이 손 입력 쪽 값일 때만 표시를 살립니다(한쪽이 그 칸을 지웠는데
           // 옛 사본의 표시로 되살아나지 않게, 다시 적은 값이 이겼으면 손 입력 표시를 잃지 않게).
