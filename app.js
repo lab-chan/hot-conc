@@ -21775,9 +21775,11 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         const manual = side => (isPlainWinterRecord(side?.manual) ? side.manual : {});
         const lm = manual(local.ledger), rm = manual(remote.ledger), bm = hasBase ? manual(base.ledger) : {};
         for (const name of LEDGER_FIELDS) {
-          // 기준에 이미 손 입력이던 칸은 3자 합치기 결과 그대로(한쪽이 그 칸을 지웠는데 옛 사본의 표시로 되살아나지 않게).
-          if (bm[name] || Boolean(lm[name]) === Boolean(rm[name])) continue;
+          if (Boolean(lm[name]) === Boolean(rm[name])) continue;
           const winner = lm[name] ? local.ledger : remote.ledger;
+          // 기준에도 손 입력이던 칸은 3자 합치기가 고른 값이 손 입력 쪽 값일 때만 표시를 살립니다(한쪽이 그 칸을 지웠는데
+          // 옛 사본의 표시로 되살아나지 않게, 다시 적은 값이 이겼으면 손 입력 표시를 잃지 않게).
+          if (bm[name] && (merged.ledger[name] ?? "") !== (winner?.[name] ?? "")) continue;
           if (winner?.[name] === undefined) delete merged.ledger[name];
           else merged.ledger[name] = winner[name];
           merged.ledger.manual = { ...manual(merged.ledger), [name]: true };
