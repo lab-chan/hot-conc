@@ -1952,11 +1952,13 @@ async function handleSeasonNavigation(link, navigate) {
   isSeasonNavigationPending = true;
   link.setAttribute("aria-busy", "true");
   try {
-    if (!getCurrentCloudReadBlockReason() && (metaSavePromise || metaSaveTimer || isMetaInputDirty()) &&
+    // 아직 만들지 않은 대지(빈 화면)의 입력은 저장할 곳이 없어 이동을 막지 않습니다.
+    const metaDirty = () => Boolean(state.shareCode) && isMetaInputDirty();
+    if (!getCurrentCloudReadBlockReason() && (metaSavePromise || metaSaveTimer || metaDirty()) &&
         await flushMetaSave() === "cancelled") return;
     await boardSettingsSaveChain;
     if (state !== selectedBoard || boardLoadToken !== selectedToken) return;
-    if (writing() || isMetaInputDirty() || unsavedStorageCleanupPaths.size) {
+    if (writing() || metaDirty() || unsavedStorageCleanupPaths.size) {
       showToast("저장 상태를 확인한 뒤 이동해 주세요.");
       return;
     }
@@ -4282,7 +4284,9 @@ async function handlePhotoSelection(photoType, startDay, files) {
         const entry = getEntry(day);
         const patch = photoPatch = {
           uploadContext: image.uploadContext,
-          expectedSharedVersion,
+          // 같은 기기가 그사이 부위 등을 저장해 대지 버전이 바뀌었으면 그 버전으로(일차 사진 버전은 처음 본 것 그대로).
+          expectedSharedVersion: { ...expectedSharedVersion,
+            boardUpdatedAt: state.updatedAt || lastSyncedMeta.updatedAt || expectedSharedVersion.boardUpdatedAt },
           photo: image.nextPhoto,
           rainHold: normalizedType === PHOTO_TYPES.CURING ? false : isRainHoldEntry(entry),
         };
@@ -4372,7 +4376,10 @@ async function preparePhotoEntry(photoType, day, file) {
     if (state.boardId !== uploadContext.boardId || state.shareCode !== uploadContext.shareCode) {
       throw new Error("Photo board changed while preparing the upload.");
     }
-    const objectId = window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    // 파일 이름은 숫자만: 서버의 삭제·교체 정책이 day-N-숫자.jpg만 허용해, 예전 UUID 이름은 바꾸거나 지운 뒤에도 서버에
+    // 남았습니다(2026-12-24 전수검사, 쓰이지 않는 사진 71개). 시각(ms) + 9자리 난수.
+    const random = window.crypto?.getRandomValues ? window.crypto.getRandomValues(new Uint32Array(1))[0] % 1e9 : Math.floor(Math.random() * 1e9);
+    const objectId = `${Date.now()}${String(random).padStart(9, "0")}`;
     const path = `${uploadContext.shareCode}/${normalizedType}/day-${day}-${objectId}.jpg`;
     let uploadError = null;
     try {
@@ -4561,6 +4568,11 @@ async function toggleRainHold(day) {
     return;
   }
 
+  // 앞 요청이 끝나기 전 두 번째 누름은 버전 충돌만 내므로 받지 않습니다.
+  if (activePhotoMutationCount > 0) {
+    showToast("저장하는 중입니다. 끝난 뒤 다시 눌러 주세요.");
+    return;
+  }
   beginPhotoMutation();
   try {
     const patch = { rainHold: !previousRainHold, expectedSharedVersion: captureSharedPhotoVersion(entry) };
@@ -5851,8 +5863,13 @@ async function removeDaySlot(day) {
     confirmLabel: "삭제",
     countdownSeconds: photoCount > 0 ? 3 : 0,
   });
-  if (!confirmed || state !== board || !isAdminMode || state.entries[dayNo] !== entry ||
-      activePhotoMutationCount > 0 || boardSettingsSaveCount > 0) return;
+  if (!confirmed) return;
+  if (state !== board || !isAdminMode || state.entries[dayNo] !== entry ||
+      activePhotoMutationCount > 0 || boardSettingsSaveCount > 0) {
+    // 확인하는 사이 대지가 바뀌었거나(다른 기기 저장 등) 저장 중이면 지우지 않고 알립니다(말없이 끝나던 것).
+    if (state === board) showToast(`${dayNo}일차가 그사이 바뀌어 삭제하지 않았습니다. 다시 확인한 뒤 삭제해 주세요.`);
+    return;
+  }
 
   const keptDays = slots.filter(value => value !== dayNo);
   const remaining = cleanBoardSlotList(getStoredDaySlotList().filter(value => value !== dayNo),
@@ -7470,7 +7487,12 @@ function scheduleWorkspaceStartupListSave() {
           weatherMismatchFilterActive || (!elements.boardSearchBar.hidden && elements.boardSearchInput.value) ||
           elements.boardList.children.length > 400) return;
       const rows = workspaceRowSnapshot();
-      if (!rows.length || rows.length !== elements.boardList.children.length) return;
+      // 기기에만 있는 줄은 넘기지 않으므로 그 줄 수를 빼고 비교합니다(그런 줄이 하나라도 있으면 저장이 멈추던 것).
+      const deviceOnly = [...elements.boardList.children].filter(element => {
+        const record = renderedWorkspaceRows.get(element.dataset.listKey);
+        return record?.element === element && record.deviceOnly;
+      }).length;
+      if (!rows.length || rows.length + deviceOnly !== elements.boardList.children.length) return;
       const value = JSON.stringify({ scope, saved: Date.now(), year: workspaceFolder.year || "",
         folder: workspaceFolder.season || "", rows });
       localStorage.setItem(workspaceSavedListKey, value);
@@ -12619,7 +12641,8 @@ function ledgerFromRow(row, { partial = false, rise = null } = {}) {
 // 엑셀 값을 대지 관리대장에 합칩니다: 손으로 고친 칸(manual)과 엑셀에 없는 탈형 강도는 그대로. 바뀐 것이 없으면 null.
 // 엑셀은 빈 칸만 채웁니다(사용자 결정 2026-12-22 ‘빈 칸만 채워’): 한 번 채운 칸은 엑셀이 바뀌거나 비어도 그대로이고,
 // 고치려면 대지 카드에서 손으로 고치거나 칸을 비운 뒤 엑셀을 다시 넣습니다. 채운 칸이 없으면 저장하지 않습니다.
-function mergeLedgerValues(previous, values, source) {
+// shared: 그 엑셀 행을 대지 둘 이상이 나눠 씀 → 수량은 어느 대지 몫인지 몰라 비웁니다(먼저 혼자 채운 수량도, 손 입력은 그대로).
+function mergeLedgerValues(previous, values, source, shared = false) {
   const ledger = normalizeLedgerRecord(previous);
   // 엑셀 값도 저장과 같은 규칙(제어 문자 빼고 40자)으로 정리한 뒤 비교합니다(같은 엑셀을 다시 넣으면 바뀐 것 없음).
   values = normalizeLedgerRecord(values);
@@ -12634,6 +12657,10 @@ function mergeLedgerValues(previous, values, source) {
   const recompute = Boolean(ledger.source) && (ledger.source.formula || 1) < LEDGER_CONCRETE.formula;
   for (const name of LEDGER_FIELDS) {
     if (name === "demoldStrength" || ledger.manual[name]) continue;
+    if (shared && name === "volume") {
+      if (ledger.volume) { next.volume = ""; filled = true; }
+      continue;
+    }
     if (moved || (recompute && LEDGER_CONCRETE_FIELDS.includes(name) && values[name])) {
       if ((values[name] || "") === ledger[name]) continue;
       next[name] = values[name] || "";
@@ -15801,7 +15828,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           const local = ledgerLocalBoard(target.id);
           if (local && !ledgerApplies(local)) continue;
           const year = target.pourDate.slice(0, 4);
-          const rows = await sheetRows(year);
+          // 한 연도 탭이 잘못돼도(제목 줄 없음 등) 다른 연도 대지는 채웁니다.
+          let rows;
+          try { rows = await sheetRows(year); }
+          catch (error) { ledgerMissingTitles.set(year, `${year} 시트: ${error.message}`); noRow++; continue; }
           if (!rows) missingSheets.add(year);
           else if (rows.missingTitles?.length) ledgerMissingTitles.set(year, `${year} 시트에 ${rows.missingTitles.map(title => "‘" + title + "’").join("·")} 제목 없음`);
           const match = rows && matchLedgerRow(rows, target.pourDate, target.part);
@@ -15840,7 +15870,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           if (!match) return null;
           const shared = (rowUse.get(plan.year + ":" + match.row.row) || 0) >= 2;
           const rise = await ledgerAirRise(board, match.row, index);
-          return { values: ledgerFromRow(match.row, { partial: shared, rise }), source: { sheet: plan.year, row: match.row.row, board: ledgerBoardKey(board.pourDate, board.part) } };
+          return { shared, values: ledgerFromRow(match.row, { partial: shared, rise }), source: { sheet: plan.year, row: match.row.row, board: ledgerBoardKey(board.pourDate, board.part) } };
         };
         // 3) 공유본에 바뀔 것이 있는 대지만 전체(사진 포함)를 받습니다.
         const fetchIds = new Set();
@@ -15849,7 +15879,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           const next = await valuesFor(plan.remote, plan);
           if (next === "skip") plan.skip = true;
           else if (!next) plan.noRow = true;
-          else if (!mergeLedgerValues(plan.remote.ledger, next.values, next.source)) plan.same = true;
+          else if (!mergeLedgerValues(plan.remote.ledger, next.values, next.source, next.shared)) plan.same = true;
           else fetchIds.add(plan.id);
         }
         if (fetchIds.size) {
@@ -15874,7 +15904,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           if (!board || state.failed.has(id)) { failed++; continue; }
           if (next === "skip") continue;
           if (!next) { noRow++; continue; }
-          const merged = mergeLedgerValues(board.ledger, next.values, next.source);
+          const merged = mergeLedgerValues(board.ledger, next.values, next.source, next.shared);
           if (!merged) continue;
           // 대지 글자(출처)만 새로 적은 것은 ‘채움’으로 세지 않습니다.
           const before = normalizeLedgerRecord(board.ledger);
@@ -19218,7 +19248,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             forecastVerdict(board, forecast) === "review") return forecast;
         for (const other of others) {
           const candidate = await forecastForArea(board, other, options).catch(() => null);
-          if (candidate && forecastVerdict(board, candidate) === "review") return candidate;
+          // 다른 지역을 다 읽지 못했으면(한 회차만 읽힘 등) 그 결과로 고르지 않습니다. 연결 실패와 같이 이 대지 지역 증빙을
+          // 그대로 씁니다(다음 출력에서 그 지역을 다시 읽음). 한 회차만으로 ‘제외’를 고르던 것(2026-12-24 전수검사).
+          if (!candidate || candidate.state === "unavailable") continue;
+          if (forecastVerdict(board, candidate) === "review") return candidate;
         }
         return forecast;
       });
@@ -19609,8 +19642,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       });
     }
 
+    // 증빙 쪽(forecastTemperatureText)과 같은 반올림(영하 .25·.75에서 Math.round와 갈림).
+    const tallyTemperatureFormat = new Intl.NumberFormat("ko-KR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
     function tallyTemperature(value) {
-      return Number.isFinite(value) ? `${(Math.round(value * 10) / 10).toFixed(1)}℃` : "";
+      return Number.isFinite(value) ? `${tallyTemperatureFormat.format(value)}℃` : "";
     }
 
     // Structure and member read from the 타설부위 text, e.g. "STA.9+600~9+740(포천) 소단측구 기초" → "측구 기초".
@@ -21557,6 +21592,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         const sb = await winterSlotSignature(base);
         if (sl === sb) return remote;
         if (sr === sb) return local;
+        // 둘 다 바뀌었는데 한쪽은 사진을 지웠고 다른 쪽은 새 사진을 넣었으면 새 사진을 남깁니다(지운 것은 옛 사진).
+        const [lh, rh] = await Promise.all([winterSlotHash(local), winterSlotHash(remote)]);
+        if (!lh && rh && !local?.warmHold) return remote;
+        if (lh && !rh && !remote?.warmHold) return local;
         localChanged = true;
       } else {
         // 예전 기기: 이 기기가 넣고 서버에 한 번도 오르지 않은 사진만 이 기기의 변경입니다. 서버에 같은 원본이 있으면
@@ -22173,6 +22212,18 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           const payload = row.payload;
           if (payload?.schema !== 1 || payload.board?.id !== row.id || !Array.isArray(payload.board?.photos)) continue;
           const local = state.boards.get(row.id);
+          // 같은 기기의 다른 탭이 이 대지를 이미 올렸으면 이 탭 메모리에만 ‘올리기 대기’가 남습니다. 기기 기록이 같은 판이고
+          // 대기가 없으면 그 기록의 연결 정보로 맞춰, 다른 기기 변경을 계속 받게 합니다.
+          if (local?.cloudPending && !state.writes.get(row.id) && !pendingCloudBoards.has(row.id) && !state.failed.has(row.id)) {
+            const record = await readStoredRecord("boards", row.id).catch(() => null);
+            if (record && !record.cloudPending && record.cloudLink?.author === author &&
+                Number(record.revision) === Number(state.versions.get(row.id)) && state.boards.get(row.id) === local) {
+              delete local.cloudPending;
+              local.cloudLink = record.cloudLink;
+              if (record.cloudBase) local.cloudBase = record.cloudBase;
+              else delete local.cloudBase;
+            }
+          }
           const previous = local?.cloudLink;
           if (local?.cloudPending?.scope === author && local.cloudPending.id === row.mutation_id) {
             const record = await readStoredRecord("boards", row.id).catch(() => null);
@@ -22348,7 +22399,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     }
 
     // 새 판 자동 새로고침(아래 workspaceAppUpdate)이 기다릴 때: 기기 저장·사진 처리·올리기·관리대장 칸 저장 대기.
-    window.workspaceWinterReloadBlocked = () => state.failed.size > 0 || winterPhotoPlacing || [...state.writes.values()].some(Boolean) ||
+    window.workspaceWinterReloadBlocked = () => state.failed.size > 0 || winterPhotoPlacing || ledgerImportRunning || [...state.writes.values()].some(Boolean) ||
       [...state.busy].some(task => task !== "cloud") || syncingWinterBoardId !== null || Boolean(pendingWinterBatchWrite) ||
       Boolean(pendingWinterTitleSave) || Boolean(current() && ledgerDirty.has(current()));
 
@@ -22372,7 +22423,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
   }
   const blocked = () => document.hidden || isFilePickerOpen || metaSaveTimer !== null || Boolean(metaSavePromise) ||
     isMetaSaveInProgress || activePhotoMutationCount > 0 || boardSettingsSaveCount > 0 || isCreatingBoard ||
-    (Boolean(state.shareCode) && isMetaInputDirty()) || unresolvedLocalBoardWrites.size > 0 || Boolean(document.querySelector("dialog[open], body > input[type=file], [aria-busy=\"true\"]")) ||
+    (Boolean(state.shareCode) && isMetaInputDirty()) || unresolvedLocalBoardWrites.size > 0 || Boolean(document.querySelector("dialog[open], body > input[type=file], [aria-busy=\"true\"]:not(#printArea)")) ||
     Boolean(document.activeElement?.matches?.("input:not([type=button]):not([type=checkbox]):not([type=radio]), textarea, select, [contenteditable]:not([contenteditable=false])")) ||
     Boolean(window.workspaceWinterReloadBlocked?.());
   async function check(idleMs) {
@@ -22389,6 +22440,14 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       if (tried?.version === latest && Date.now() - tried.at < 600_000) return;
       if (Date.now() - lastInput < idleMs || blocked()) return;
       try { sessionStorage.setItem(memory, JSON.stringify({ version: latest, at: Date.now() })); } catch {}
+      // 서중은 대지를 열면 주소의 board를 지우므로, 다시 열 때 같은 대지가 열리게 주소에 되돌려 둡니다(한중은 winterBoard가 남음).
+      if (document.documentElement.dataset.season !== "hanjung" && state.shareCode) {
+        try {
+          const url = new URL(location.href);
+          url.searchParams.set("board", state.shareCode);
+          history.replaceState(history.state, "", url.toString());
+        } catch {}
+      }
       location.reload();
     } catch {
       // 연결이 없으면 다음에 다시 봅니다.

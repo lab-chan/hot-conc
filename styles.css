@@ -3610,6 +3610,11 @@ body:not(.admin-mode) .admin-only {
   .day-workspace .day-thumbnail-media { max-height: 70px; }
 }
 
+/* 큰 휴대폰(421~600px)에서도 표면·강도가 붙으면 3일차가 두 묶음 뒤에 가려져 5등분(2026-12-24 전수검사, 430px에서 3일차 0/98px 보임). */
+@media screen and (min-width: 421px) and (max-width: 600px) {
+  html[data-season="hanjung"] .day-workspace .summary-list:has(> .extra-thumbnail-group) { grid-auto-columns: max(54px, calc((100% - 24px) / 5)); }
+}
+
 @media screen and (max-width: 420px) {
   .curing-workspace .topbar h1 { font-size: 17px; white-space: normal; }
   .curing-workspace .topbar-actions :is(.primary-button, .icon-button) { gap: 3px; padding-inline: 5px; font-size: 12px; }
