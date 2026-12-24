@@ -5591,7 +5591,16 @@ function getStoredTemperatureSlotList(settings = state.settings) {
   return getNormalizedBoardSettings(settings).temperatureSlots;
 }
 
+// 사진을 올리는 중에 사람이 대지 설정을 바꾸면 남은 사진의 버전 확인이 낡아 등록에 실패합니다. 다 올린 뒤에 바꿉니다.
+// (일차 삭제는 사진 작업 안에서 설정을 저장하므로 여기서 막지 않고 removeDaySlot이 스스로 막습니다.)
+function photoUploadBlocksSettings() {
+  if (!dbClient || activePhotoMutationCount <= 0) return false;
+  showToast("사진을 올리는 중입니다. 다 올라간 뒤 다시 눌러 주세요.");
+  return true;
+}
+
 function saveTemperatureSlotList(list) {
+  if (photoUploadBlocksSettings()) return Promise.resolve(false);
   return updateBoardSettings((settings) => {
     settings.temperatureSlots = cleanBoardSlotList(list, [1], MAX_TEMPERATURE_SLOT_COUNT);
     return settings;
@@ -5603,6 +5612,7 @@ function loadExtraDaySlotHiddenMode(settings = state.settings) {
 }
 
 function saveExtraDaySlotHiddenMode(enabled) {
+  if (photoUploadBlocksSettings()) return Promise.resolve(false);
   return updateBoardSettings((settings) => {
     settings.extraDaySlotsHidden = Boolean(enabled);
     return settings;
@@ -5700,6 +5710,7 @@ async function addDaySlot() {
     showToast(dbClient ? `현재 공유 저장소는 ${maxDay}일차까지만 저장할 수 있습니다. 기존 자료는 유지됩니다.` : `일차는 최대 ${maxDay}개까지 추가할 수 있습니다.`);
     return;
   }
+  if (photoUploadBlocksSettings()) return;
   const shareCode = state.shareCode;
   const loadToken = boardLoadToken;
   list.push(nextDay);
@@ -12539,8 +12550,11 @@ function matchLedgerRow(rows, pourDate, part) {
 
 // 예보 상승폭: 타설 시작~종료 사이 3시간 예보(점 사이 직선)의 최고 − 시작 시각 값, 0보다 작으면 0. 구간을 덮지 못하면 null.
 function ledgerForecastRise(points, start, end) {
-  const from = ledgerMinutes(start), to = ledgerMinutes(end);
-  if (from === null || to === null || to < from) return null;
+  const from = ledgerMinutes(start);
+  let to = ledgerMinutes(end);
+  if (from === null || to === null) return null;
+  // 자정을 넘긴 타설은 다음 날 예보(시각 +24)로 이어 봅니다(그 점이 없으면 아래에서 null → 10년 표).
+  if (to < from) to += 1440;
   const known = (Array.isArray(points) ? points : [])
     .map(point => ({ at: Number(point?.hour) * 60,
       temp: typeof point?.temp === "number" ? point.temp : typeof point?.temp === "string" && point.temp.trim() ? Number(point.temp) : NaN }))
@@ -14471,7 +14485,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             // 미리보기가 다 그린 쪽 묶음을 출력(PDF·인쇄·한글 파일)도 쓰게 같은 캐시에 둡니다. 출력과 자료가 같으면(타설일
             // 표시를 끈 기본 출력) 버튼을 누를 때 다시 그리지 않습니다(2026-12-24, 예전에는 같은 쪽을 두 번 그림).
             const signature = imageSignature(finalSnapshot, true);
-            if (!buildCache.has(signature)) {
+            // 증빙을 기다리는 동안 대지(관리대장 칸 등)가 바뀌었으면 이 쪽은 옛 자료로 그린 것이라 출력 캐시에 넣지 않습니다.
+            const sameBoard = imageSignature(normalizeSnapshot({ ...finalInput,
+              forecastImages: input.forecastImages, forecastAssessment: input.forecastAssessment }), true) === imageSignature(snapshot, true);
+            if (sameBoard && !buildCache.has(signature)) {
               buildCache.set(signature, { consumers: null, result: Promise.resolve(result) });
               if (buildCache.size > 3) buildCache.delete(buildCache.keys().next().value);
             }
@@ -15703,7 +15720,11 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         if (index === undefined) index = area && automaticForecastEvidence ? await readTallyEvidenceNumbers(board.pourDate, board.pourDate) : null;
         else if (!area) index = null;
         const record = index ? tallyPickFromNumbers(index, area, board.pourDate)?.record : null;
-        const points = record?.temperatureForecast?.days?.find?.(day => day?.date === board.pourDate)?.points;
+        const days = record?.temperatureForecast?.days;
+        const dayPoints = date => (Array.isArray(days) ? days.find(day => day?.date === date)?.points : null) || [];
+        const next = new Date(Date.parse(board.pourDate + "T00:00:00Z") + 86400000).toISOString().slice(0, 10);
+        const points = [...dayPoints(board.pourDate),
+          ...dayPoints(next).map(point => ({ ...point, hour: Number(point?.hour) + 24 }))];
         rise = ledgerForecastRise(points, time.start, time.end);
       } catch { return NaN; }
       return rise ?? ledgerTableRise(time.start, time.end);
@@ -16721,6 +16742,25 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       const summary = sharedWinterCatalog.get(id);
       const board = local || summary;
       if (!board || board.deletedAt) return;
+      // 다른 기기가 이미 지워 이 기기의 올리기가 멈춘 대지: 확인 뒤 이 기기에서도 지웁니다(서버는 이미 삭제 표시).
+      if (local && summary?.deletedAt && local.cloudPending && haltedCloudWrites.get(id) === local.cloudPending.id &&
+          !state.writes.get(id) && ![...state.busy].some(task => task.startsWith("photo:" + id + ":"))) {
+        const confirmed = await confirmDangerousAction({
+          title: "사진대지 삭제",
+          message: `${formatListDate(board.pourDate)} ${getPourPartInlineText(board.part, "작성 중인 대지")} 사진대지는 다른 기기에서 이미 삭제했습니다. ` +
+            "이 기기에만 남은 변경도 지웁니다.",
+          confirmLabel: "삭제",
+        });
+        if (!confirmed || !state.daySlotAdmin) return;
+        haltedCloudWrites.delete(id);
+        pendingCloudBoards.delete(id);
+        delete local.cloudPending;
+        if (state.active === id) setActive(null);
+        local.deletedAt = summary.deletedAt;
+        await updateBoard(local);
+        renderList({ reuseRows: true });
+        return;
+      }
       if ((hasUnsavedWinterEdits(local) && !isUnsharedWinterBoard(local)) || cloudImportCommit === id ||
           [...state.busy].some(task => task.startsWith("photo:" + id + ":"))) {
         return report("이 대지의 저장이 끝난 뒤 삭제하세요.", true);
@@ -19294,7 +19334,22 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     // the same checks as the print path (standaloneForecastMeta, standaloneForecastAssessment, selectFieldForecast,
     // the area auto-pick of forecastForOutput). A date stored in an older format, or every date while that function
     // is missing, goes through outputEvidence itself.
+    // 서버는 한 번에 400일까지만 줍니다(넘으면 0행). 더 긴 범위는 나눠 읽어 합칩니다.
     async function readTallyEvidenceNumbers(from, to) {
+      const day = 86400000, start = Date.parse(from + "T00:00:00Z"), end = Date.parse(to + "T00:00:00Z");
+      if (!(end - start > 400 * day)) return readTallyEvidenceRange(from, to);
+      let index = null;
+      for (let at = start; at <= end; at += 401 * day) {
+        const part = await readTallyEvidenceRange(new Date(at).toISOString().slice(0, 10),
+          new Date(Math.min(end, at + 400 * day)).toISOString().slice(0, 10));
+        if (!part) return null;
+        index ||= new Map();
+        for (const [key, slots] of part) index.set(key, slots);
+      }
+      return index;
+    }
+
+    async function readTallyEvidenceRange(from, to) {
       if (!evidenceDatabase?.supabaseUrl || !evidenceDatabase.supabaseAnonKey) return null;
       const url = new URL("/rest/v1/rpc/hanjung_weather_evidence_numbers", evidenceDatabase.supabaseUrl);
       if (url.protocol !== "https:" || url.username || url.password) return null;
@@ -20994,6 +21049,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     const cloudWriteRetryDelays = [1000, 4000, 12000, 30000, 60000, 120000, 300000];
     // Pending mutation IDs that stopped on a non-retryable result (conflict, forbidden, quota).
     const haltedCloudWrites = new Map();
+    let winterQuotaReported = false;
     // When this tab first saw each pending mutation. Another tab gets time to send its own edit.
     const observedCloudPending = new Map();
     // Startup reads the full list directly. Later tab returns, reconnections and selections set this flag.
@@ -21412,7 +21468,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     //  - 기준(마지막으로 이 기기가 맞춘 서버 판, cloudBase)이 없는 예전 기기: 이 기기에서 넣고 한 번도 올라가지 않은
     //    사진(서버에 같은 원본이 없음)만 이 기기 변경으로 보고, 나머지는 서버 판을 따릅니다.
     //  - 진 쪽 사진도 버리지 않고 원본을 서버(이 대지의 첨부)에 올려 둡니다(화면에는 안 보임, 관리자가 되살릴 수 있음).
-    const WINTER_MERGE_LOCAL_KEYS = new Set(["id", "revision", "changedAt", "cloudLink", "cloudPending", "cloudAttempt",
+    const WINTER_MERGE_LOCAL_KEYS = new Set(["id", "revision", "changedAt", "recentMutations", "cloudLink", "cloudPending", "cloudAttempt",
       "cloudScope", "cloudBase", "pendingCapture", "recoveredFrom", "storageBlobFormat", "photos", "facility", "inspection"]);
 
     function stableWinterJson(value) {
@@ -21528,7 +21584,9 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       const assetChecks = new Map();
       const context = {
         localTime: Date.parse(local.changedAt) || 0,
-        remoteTime: Date.parse(remoteRow.updated_at) || 0,
+        // 서버 쪽도 저장 시각이 아니라 고친 시각(대지의 changedAt)으로 비교합니다. 오프라인에서 먼저 고쳐 늦게 올린 변경이
+        // 그 사이 다른 기기가 고친 것을 이기지 않게 합니다(없으면 서버 저장 시각).
+        remoteTime: Date.parse(remote.changedAt) || Date.parse(remoteRow.updated_at) || 0,
         losers: [],
         assetExists: hash => {
           if (!assetChecks.has(hash)) {
@@ -21581,6 +21639,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         if (Object.keys(record).length) merged[key] = record;
         else delete merged[key];
       }
+      if (context.remoteTime > context.localTime && remote.changedAt) merged.changedAt = remote.changedAt;
       return { board: merged, losers: context.losers };
     }
 
@@ -21618,6 +21677,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     // An added day alone is no record (it only keeps the day count), so a blank board with one stays on this device.
     function hasWinterBoardRecord(board) {
       return Boolean(board.lock || board.pendingCapture || board.pouredAt || board.curingMethod ||
+        Object.keys(board.ledger?.manual || {}).length ||
         (board.photos || []).some(photo => !availableForWinterPhotoBatch(photo)) ||
         winterExtraSlots(board).some(hasPhotoAttachment));
     }
@@ -21699,10 +21759,15 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           return false;
         }
         // 앞선 시도가 서버에 닿았는데 응답을 못 받고 그 뒤 또 고친 경우: 그 시도의 판(합친 시도면 합치기 전 판)에 잇습니다.
-        const committedAttempt = remote && copy.cloudAttempt?.scope === author && copy.cloudAttempt.id === remote.mutation_id
-          ? copy.cloudAttempt : null;
+        const attempt = copy.cloudAttempt?.scope === author ? copy.cloudAttempt : null;
+        // 응답이 끊긴 뒤 다른 기기가 그 위에 또 저장했으면 최신 판의 mutation_id는 그 기기 것입니다. 대지에 남는 최근
+        // 저장 목록(recentMutations)에 이 시도가 있으면 서버에 닿은 것으로 보고, 보낸 판을 기준으로 다시 합칩니다
+        // (그래야 그 기기가 그 뒤 지운 사진을 되살리지 않음).
+        const buried = Boolean(remote && attempt && attempt.id !== remote.mutation_id &&
+          Array.isArray(remote.payload?.board?.recentMutations) && remote.payload.board.recentMutations.includes(attempt.id));
+        const committedAttempt = remote && attempt && (attempt.id === remote.mutation_id || buried) ? attempt : null;
         if (committedAttempt) {
-          const link = winterAttemptLink(committedAttempt, remote.revision);
+          const link = winterAttemptLink(committedAttempt, buried ? Number(remote.revision) - 1 : remote.revision);
           known = { author, remoteRevision: link.revision, localRevision: known?.localRevision ?? 0 };
           copy.cloudLink = known;
           if (link.base) copy.cloudBase = link.base;
@@ -21810,7 +21875,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         sentExpected = remote?.revision || 0;
         const [updated] = await winterRoomRpc(cloud, "save", {
           p_id: rowId, p_expected: remote?.revision || 0, p_mutation: pending.id,
-          p_payload: { schema: 1, mutationId: pending.id, board: { ...metadata, photos, ...(facility ? { facility } : {}), ...(inspection ? { inspection } : {}) }, capture },
+          p_payload: { schema: 1, mutationId: pending.id, board: { ...metadata,
+            recentMutations: [...(Array.isArray(remote?.payload?.board?.recentMutations) ? remote.payload.board.recentMutations : [])
+              .filter(value => typeof value === "string" && value !== pending.id), pending.id].slice(-12),
+            photos, ...(facility ? { facility } : {}), ...(inspection ? { inspection } : {}) }, capture },
         });
         // 읽은 뒤 저장 전에 다른 기기가 또 저장했으면(409) 다시 읽어 합치도록 재시도합니다.
         if (!updated) throw Object.assign(new Error("다른 기기가 방금 저장해 다시 합칩니다."), { status: 409 });
@@ -21823,6 +21891,11 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       } catch (error) {
         if (author === accountScope() && state.active === id && !(sentMutation && error.status === 409)) {
           byId("winter-cloud-error").textContent = error.message;
+        }
+        // 기기 저장 공간이 차면 올리기 기록을 못 남겨 사진이 서버로 못 나갑니다. 연 대지가 아니어도 알립니다(한 번).
+        if (error?.name === "QuotaExceededError" && !winterQuotaReported) {
+          winterQuotaReported = true;
+          report("이 기기의 저장 공간이 부족해 사진을 올리지 못했습니다. 저장 공간을 비운 뒤 앱을 다시 열어 주세요.", true);
         }
         // 저장하는 순간 다른 기기가 또 저장했으면(409) 멈추지 않고 다시 읽어 합칩니다.
         // 서버는 다른 거절(확정한 기상증빙의 타설일 변경, 원본이 덜 오른 사진)도 409로 냅니다. 판이 그대로면 경합이
