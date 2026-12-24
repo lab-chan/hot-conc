@@ -12524,7 +12524,9 @@ const LEDGER_FIELDS = ["spec", "volume", "pourStart", "pourEnd", "airMin", "airM
 // 추정으로 더한 타설 최고는 pourLimit(KCS 14 20 40·현장 방침의 타설 온도 5~20℃)를 넘기지 않음(사용자 2026-12-23 ‘20℃에서 멈추기’,
 //   잰 값이 20℃를 넘으면 잰 값 그대로). formula 3부터.
 // formula가 이것보다 작은 기록(예전 고정 폭·20℃ 상한 전)은 엑셀을 다시 넣으면 손으로 적지 않은 콘크리트 온도 칸을 새로 계산합니다.
-const LEDGER_CONCRETE = { pourSpread: 2.2, pourLimit: 20, prodLowRate: 0.15, prodHighRate: 0.25, haulHours: 0.75, formula: 3 };
+// formula 4(2026-12-25): 타설 시각 없이 채운 대기 최고(잰 값 최고)를 엑셀을 다시 넣을 때 비웁니다. 콘크리트 네 칸의 다시
+// 계산은 그대로 3보다 작은 기록만(concreteFormula).
+const LEDGER_CONCRETE = { pourSpread: 2.2, pourLimit: 20, prodLowRate: 0.15, prodHighRate: 0.25, haulHours: 0.75, formula: 4, concreteFormula: 3 };
 const LEDGER_CONCRETE_FIELDS = ["prodMin", "prodMax", "pourMin", "pourMax"];
 
 // 소수 첫째 자리 반올림 글자(14.7 + 1.3 → "16.0", -0 → "0.0"). 숫자가 아니면 "".
@@ -12626,7 +12628,9 @@ function ledgerFromRow(row, { partial = false, rise = null } = {}) {
   // 첫 측정(위 행 Y, 비었으면 병합된 아래 행의 첫 값)에 상승폭을 더합니다.
   const risen = airs.length && time && Number.isFinite(rise) ? airs[0] + rise : null;
   // 예보를 읽지 못했으면(rise가 NaN) 측정이 여럿이어도 대기 최고를 비웁니다(빈 칸만 채우므로 나중에 예보로 채워지게).
-  const airTop = Number.isNaN(rise) ? null : airs.length > 1 ? Math.max(...airs, risen ?? -Infinity) : risen;
+  // 타설 시각이 없으면 상승폭을 못 구하므로 측정이 여럿이어도 비웁니다(잰 값 최고로 채우면 ‘빈 칸만 채움’ 때문에 나중에
+  // 시각을 적어 다시 넣어도 그 값이 남던 것, 2026-12-25 전수검사: 12-22 기룡2교 가로보 −3·1 → 1.0).
+  const airTop = Number.isNaN(rise) || risen === null ? null : airs.length > 1 ? Math.max(...airs, risen) : risen;
   const specs = [...new Set(measures.map(item => String(item?.spec || "").trim()).filter(Boolean))];
   const values = {
     spec: specs.join(", "), volume: partial ? "" : ledgerQuantity(row?.volume),
@@ -12664,14 +12668,16 @@ function mergeLedgerValues(previous, values, source, shared = false) {
   // source.board가 없는 예전 기록은 빈 칸만 채웁니다.
   const moved = Boolean(source?.board && ledger.source?.board && ledger.source.board !== source.board);
   // 콘크리트 온도를 예전 계산(formula 없음 = 고정 폭)으로 채운 기록은 그 네 칸만 새 계산으로 바꿉니다(2026-12-23 사용자 ‘다시 채움’).
-  const recompute = Boolean(ledger.source) && (ledger.source.formula || 1) < LEDGER_CONCRETE.formula;
+  const recompute = Boolean(ledger.source) && (ledger.source.formula || 1) < LEDGER_CONCRETE.concreteFormula;
+  // formula 4 전에 타설 시각 없이 채운 대기 최고는 새 값(시각이 없으면 빈 칸)으로 바꿉니다(손으로 적은 칸은 그대로).
+  const airFix = Boolean(ledger.source) && (ledger.source.formula || 1) < 4 && !ledger.pourStart && !ledger.pourEnd;
   for (const name of LEDGER_FIELDS) {
     if (name === "demoldStrength" || ledger.manual[name]) continue;
     if (shared && name === "volume") {
       if (ledger.volume) { next.volume = ""; filled = true; }
       continue;
     }
-    if (moved || (recompute && LEDGER_CONCRETE_FIELDS.includes(name) && values[name])) {
+    if (moved || (recompute && LEDGER_CONCRETE_FIELDS.includes(name) && values[name]) || (airFix && name === "airMax" && ledger.airMax)) {
       if ((values[name] || "") === ledger[name]) continue;
       next[name] = values[name] || "";
       filled = true;
@@ -15779,8 +15785,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       if (event.type === "change" && (name === "pourStart" || name === "pourEnd")) {
         // ‘9’·‘15’(시만), ‘15.45’·‘15 45’, ‘오후 3시’·‘오전 9시 30분’도 받습니다.
         // ‘.’·띄어쓰기 뒤 분은 두 자리만(‘12.5’ 같은 온도를 시각으로 바꾸지 않게), ‘오전 12시’는 0시.
-        const pm = /^오후\s*/.test(value), am = /^오전\s*/.test(value), text = value.replace(/^오[전후]\s*/, "");
-        const match = /^(\d{1,2})\s*(?:[:：]\s*(\d{2})|[.\s]\s*(\d{2})|시\s*(?:(\d{1,2})\s*분)?)?$/.exec(text) ||
+        // ‘15시45’·‘15:45분’·‘9:’·‘7시반’도 받습니다(앞 판에서 빠졌던 것, 2026-12-25 전수검사).
+        const pm = /^오후\s*/.test(value), am = /^오전\s*/.test(value);
+        const text = value.replace(/^오[전후]\s*/, "").replace(/시\s*반$/, "시 30분");
+        const match = /^(\d{1,2})\s*(?:[:：]\s*(\d{1,2})\s*분?|[.\s]\s*(\d{2})\s*분?|시\s*(?:(\d{1,2})\s*분?)?|[:：])?$/.exec(text) ||
           /^(\d{1,2})(\d{2})$/.exec(text);
         let hour = match ? Number(match[1]) : NaN;
         const minute = match ? Number(match[2] || match[3] || match[4] || 0) : NaN;
@@ -21588,6 +21596,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             delete opened.cloudPending;
             if (state.active === id) byId("winter-cloud-error").textContent = "";
           }
+          // 처음 서버에 오르면 타설일 칸이 잠기므로(공유 전 빈 대지만 고칠 수 있음) 열린 대지면 바로 다시 그립니다.
+          if (state.active === id) applyWinterPourDateUi(opened);
         }
       });
     }
@@ -21752,6 +21762,19 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         const value = mergeWinterValue(local[key], base[key], remote[key], hasBase, localLater);
         if (value === undefined) delete merged[key];
         else merged[key] = cloneBoardData(value);
+      }
+      // 관리대장: 한쪽만 손으로 적은 칸은 그쪽 값(엑셀 값이 나중이라도 손 입력을 덮지 않음, ‘빈 칸만 채움’ 규칙과 같게).
+      // 칸별로 따로 합치면 값은 엑셀 것인데 손 입력 표시만 남던 것(2026-12-25 전수검사).
+      if (isPlainWinterRecord(merged.ledger) && (isPlainWinterRecord(local.ledger) || isPlainWinterRecord(remote.ledger))) {
+        const manual = side => (isPlainWinterRecord(side?.manual) ? side.manual : {});
+        const lm = manual(local.ledger), rm = manual(remote.ledger);
+        for (const name of LEDGER_FIELDS) {
+          if (Boolean(lm[name]) === Boolean(rm[name])) continue;
+          const winner = lm[name] ? local.ledger : remote.ledger;
+          if (winner?.[name] === undefined) delete merged.ledger[name];
+          else merged.ledger[name] = winner[name];
+          merged.ledger.manual = { ...manual(merged.ledger), [name]: true };
+        }
       }
       const localPhotos = local.photos || [], remotePhotos = remote.photos || [], basePhotos = base.photos || [];
       const photos = [];
