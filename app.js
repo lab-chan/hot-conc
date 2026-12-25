@@ -3597,8 +3597,12 @@ function clearMetaDraftIfMatches(shareCode, meta) {
   } catch (error) { console.warn("Meta draft cleanup failed", error); }
 }
 
+// 이 기기의 저장이 바꾼 대지 버전(앞 → 뒤). 다른 기기가 바꾼 버전은 들어가지 않습니다.
+const ownSharedBoardVersions = new Map();
+
 function rebaseMetaDraftRevision(shareCode, previousUpdatedAt, nextUpdatedAt) {
   if (!shareCode || !nextUpdatedAt || String(previousUpdatedAt || "") === String(nextUpdatedAt)) return;
+  ownSharedBoardVersions.set(`${shareCode}|${previousUpdatedAt || ""}`, nextUpdatedAt);
   try {
     const key = getOwnMetaDraftKey(shareCode);
     const saved = localStorage.getItem(key);
@@ -3676,6 +3680,20 @@ function captureSharedPhotoVersion(entry) {
   };
 }
 
+// 부위 저장이 가는 중이면 끝난 뒤, 이 기기의 저장으로 바뀐 대지 버전까지만 따라갑니다. 일차 버전은 처음 본 것 그대로이고,
+// 다른 기기가 대지를 고쳤으면 처음 본 버전으로 보내 서버가 거절합니다.
+async function followOwnSharedBoardVersion(expected, shareCode) {
+  while (dbClient && metaSavePromise) await metaSavePromise.catch(() => {});
+  let boardUpdatedAt = expected.boardUpdatedAt;
+  const seen = new Set();
+  for (;;) {
+    const key = `${shareCode}|${boardUpdatedAt || ""}`;
+    if (seen.has(key) || !ownSharedBoardVersions.has(key)) return { ...expected, boardUpdatedAt };
+    seen.add(key);
+    boardUpdatedAt = ownSharedBoardVersions.get(key);
+  }
+}
+
 async function requestCheckedSharedPhotoMutation(args, expected, remaining = null) {
   const client = dbClient;
   if (checkedPhotoRpcUnavailableClient === client) return { unavailable: true };
@@ -3750,7 +3768,7 @@ async function persistEntryAtomically(day, photoType, entry, patch = null) {
     p_rain_hold: rainHold,
     p_mutate_photo: Boolean(patch?.photo),
   };
-  const expected = patch?.expectedSharedVersion || captureSharedPhotoVersion(entry);
+  const expected = await followOwnSharedBoardVersion(patch?.expectedSharedVersion || captureSharedPhotoVersion(entry), state.shareCode);
   const checked = await requestCheckedSharedPhotoMutation(args, expected);
   let { result, error } = checked;
   if (checked.unavailable) {
@@ -4477,12 +4495,20 @@ function renderStorageCleanupNotice() {
   if (elements.storageCleanupNotice) elements.storageCleanupNotice.hidden = unsavedStorageCleanupPaths.size === 0;
 }
 
+// 앱은 이 PDF를 올린 적이 없습니다. 예전 판이 대지를 지울 때마다 이 경로를 지우려다 정리 목록에 남긴 것을 뺍니다.
+function isNeverUploadedPdfPath(path) {
+  return /^[^/]+\/pdf\/(?:curing|temperature)\.pdf$/.test(path);
+}
+
 async function flushStorageCleanupQueue() {
   if (!dbClient) return;
   let paths = [];
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_CLEANUP_QUEUE_KEY) || "[]");
-    paths = Array.isArray(saved) ? Array.from(new Set(saved.filter(Boolean).map(String))) : [];
+    const queued = Array.isArray(saved) ? Array.from(new Set(saved.filter(Boolean).map(String))) : [];
+    paths = queued.filter((path) => !isNeverUploadedPdfPath(path));
+    if (!paths.length && queued.length) localStorage.removeItem(STORAGE_CLEANUP_QUEUE_KEY);
+    else if (paths.length < queued.length) localStorage.setItem(STORAGE_CLEANUP_QUEUE_KEY, JSON.stringify(paths));
   } catch {
     return;
   }
@@ -4746,7 +4772,7 @@ async function loadWeatherData({ force = false, recheck = false } = {}) {
       let detail = "";
       try {
         const errorPayload = await response.json();
-        detail = String(errorPayload?.error || "");
+        detail = koreanErrorMessage({ message: errorPayload?.error }, "");
       } catch {
         // 응답 본문이 JSON이 아니면 상태 코드만 표시합니다.
       }
@@ -4803,7 +4829,7 @@ async function loadWeatherData({ force = false, recheck = false } = {}) {
     weatherLoadState = "error";
     weatherLoadError = error?.name === "AbortError"
       ? "기상 조회 시간이 초과됐습니다."
-      : error?.message || "기상자료를 확인하지 못했습니다.";
+      : koreanErrorMessage(error, "기상자료를 확인하지 못했습니다.");
   } finally {
     window.clearTimeout(timeoutId);
     if (requestSequence === weatherLoadSequence) {
@@ -5764,9 +5790,11 @@ function matchesSharedDayRemoval(board, entry, boardId, day, remaining, expected
     !hasDaySlotData(cloudRowToEntry(entry));
 }
 
-async function removeSharedDaySlot(board, day, remaining, expected) {
+async function removeSharedDaySlot(board, day, remaining, observed) {
   const client = dbClient;
   const boardId = board.boardId;
+  const expected = await followOwnSharedBoardVersion(observed, board.shareCode);
+  if (state !== board || state.boardId !== boardId || dbClient !== client) return false;
   const args = {
     p_board_id: boardId,
     p_day_no: day,
@@ -11448,7 +11476,7 @@ async function cleanMarkedCloudBoard(target, verify) {
     console.warn("Deleted board entry cleanup deferred", error);
     return { deleted: true, cleanupPending: true, status: "deleted" };
   }
-  const photoPaths = collectBoardPhotoPaths(latestEntries, target.shareCode);
+  const photoPaths = collectBoardPhotoPaths(latestEntries);
 
   let storageCleanupPending = false;
   try {
@@ -11554,7 +11582,7 @@ async function fetchCloudBoardDeleteRecord(boardId) {
   return data || null;
 }
 
-function collectBoardPhotoPaths(entries, shareCode = "") {
+function collectBoardPhotoPaths(entries) {
   const paths = new Set();
   getEntryItems(entries).forEach(({ entry }) => {
     Object.values(PHOTO_TYPES).forEach((photoType) => {
@@ -11562,10 +11590,6 @@ function collectBoardPhotoPaths(entries, shareCode = "") {
       if (photo.photoPath) paths.add(photo.photoPath);
     });
   });
-  if (shareCode) {
-    paths.add(`${shareCode}/pdf/${PHOTO_TYPES.CURING}.pdf`);
-    paths.add(`${shareCode}/pdf/${PHOTO_TYPES.TEMPERATURE}.pdf`);
-  }
   return Array.from(paths);
 }
 
@@ -11796,6 +11820,12 @@ function getKnownPhotoBytes() {
   const listPhotoCount = countVisibleBoardPhotos();
   const currentPhotoCount = countPhotoEntries(state.entries || {});
   return Math.max(listPhotoCount, currentPhotoCount) * ESTIMATED_PHOTO_BYTES;
+}
+
+// 앱이 만든 한글 안내는 그대로, 브라우저·라이브러리·서버의 영어 원문이나 빈 오류는 그 자리의 한글 문구로 보입니다.
+function koreanErrorMessage(error, fallback) {
+  const message = String(error?.message || "");
+  return /[가-힣]/.test(message) ? message : fallback;
 }
 
 async function loadAttachedPhotoImage(file, quality) {
@@ -15507,7 +15537,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           if (conflict) state.conflicts.add(id);
           report(error?.name === "QuotaExceededError"
             ? confirmation ? "저장 공간이 부족합니다. 예보와 캡처를 보관하지 못했습니다." : "저장 공간이 부족합니다. 이 대지를 저장하지 못했습니다."
-            : error.message, true);
+            : koreanErrorMessage(error, confirmation ? "예보와 캡처를 보관하지 못했습니다." : "이 대지를 저장하지 못했습니다."), true);
           return false;
         } finally {
           state.writes.set(id, state.writes.get(id) - 1);
@@ -16216,7 +16246,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         saved = true;
         report("내 변경본을 별도 대지로 저장했습니다.");
       } catch (error) {
-        report(error.message || "변경본을 저장하지 못했습니다.", true);
+        report(koreanErrorMessage(error, "변경본을 저장하지 못했습니다."), true);
       } finally {
         state.busy.delete(task);
         layout.inert = false;
@@ -16866,6 +16896,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       }
       if (left && left !== next && !dropped) sendLeftWinterBoard(left);
       if (state.draftDateBoard?.id !== state.active) state.draftDateBoard = null;
+      const armed = left === next ? state.pasteSlot : null;
       clearPhotoPasteSlot();
       const activeBoard = current();
       if (imported && activeBoard) {
@@ -16877,6 +16908,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       } else renderList({ reuseRows: true });
       renderForm();
       renderPhotos();
+      if (armed) rearmPhotoPasteSlot(armed);
       schedulePreview(listSelection ? 100 : 0);
       if (explicit) {
         const url = new URL(location.href);
@@ -17244,13 +17276,15 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         if (error?.name === "WinterPhotoBoardMissing") return fail(error.message);
         if (!valid()) return stale();
         return fail(error?.name === "QuotaExceededError"
-          ? "저장 공간이 부족합니다. 공간을 확보한 뒤 다시 넣어 주세요." : error.message || "사진을 저장하지 못했습니다.");
+          ? "저장 공간이 부족합니다. 공간을 확보한 뒤 다시 넣어 주세요." : koreanErrorMessage(error, "사진을 저장하지 못했습니다."));
       } finally {
         if (pendingWinterBatchWrite?.controller === controller) pendingWinterBatchWrite = null;
         state.busy.delete(token);
         scheduleStoredWinterBoardRefresh();
       }
     }
+
+    const PHOTO_ATTACH_ERROR_TEXT = "사진 등록에 실패했습니다. 다른 사진이나 JPG 사진으로 다시 시도해 주세요.";
 
     async function attachPhoto(board, index, previousPhoto, file) {
       const token = photoOperationToken(board, index);
@@ -17276,7 +17310,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         if (shot) photo.capturedAt = shot;
         if (await updateBoard(board, { photos: true })) report("");
       } catch (error) {
-        report(error.message, true);
+        report(koreanErrorMessage(error, PHOTO_ATTACH_ERROR_TEXT), true);
       } finally {
         state.busy.delete(token);
       }
@@ -17298,37 +17332,137 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         Object.assign(photos[index], { blob, takenAt: new Date().toISOString(), ...(shot ? { capturedAt: shot } : {}) });
         if (await startBoard(photos)) report("");
       } catch (error) {
-        report(error.message, true);
+        report(koreanErrorMessage(error, PHOTO_ATTACH_ERROR_TEXT), true);
       } finally {
         state.busy.delete(token);
       }
     }
 
-    let winterPhotoPlacing = false;
+    // 사진 넣기(일차·근경·전경·표면·강도)는 한 번에 하나씩, 붙인 차례대로 합니다. 앞 사진을 넣는 중에 온 사진은 버리지 않고
+    // 기다렸다가, 들어갈 칸을 차례가 왔을 때의 대지로 정합니다. 그사이 다른 대지를 열었으면 넣지 않습니다.
+    let winterPhotoPlacing = 0;
+    let winterPhotoQueue = Promise.resolve();
+    let winterPhotoFailure = "";
+    let winterPhotoNewBoard = null;
+    function queueWinterPhotos(board, place) {
+      const id = board?.id || "";
+      const selection = winterSelectionVersion;
+      winterPhotoPlacing += 1;
+      const run = async () => {
+        const output = byId("status");
+        try {
+          const before = current();
+          // 대지 없이 이어 붙인 사진은 바로 앞 사진이 만든 새 대지에 넣습니다.
+          const made = winterPhotoNewBoard;
+          const follows = !id && made && made.selection === selection && made.opened === winterSelectionVersion && before?.id === made.id;
+          if (!follows && (selection !== winterSelectionVersion || (before?.id || "") !== id)) {
+            report("대지가 바뀌었습니다. 사진을 다시 넣어 주세요.", true);
+          } else {
+            // 넣기가 2분 넘게 끝나지 않으면(기기가 사진을 읽다 멈춤 등) 기다리지 않고 다음 차례로 넘어갑니다. 그 넣기는 그대로 둡니다.
+            let watchdog;
+            try {
+              await Promise.race([place(before), new Promise(resolve => { watchdog = setTimeout(resolve, 120000); })]);
+            } finally {
+              clearTimeout(watchdog);
+            }
+            const opened = current();
+            if (!before && opened && state.draftDateBoard === opened) {
+              winterPhotoNewBoard = { selection, opened: winterSelectionVersion, id: opened.id };
+            }
+          }
+        } catch (error) {
+          report(koreanErrorMessage(error, "사진을 저장하지 못했습니다."), true);
+        } finally {
+          // 뒤 사진이 들어가며 안내를 지워도 앞 사진이 안 들어간 안내는 남깁니다.
+          if (output.dataset.error === "true" && output.textContent) winterPhotoFailure = output.textContent;
+          else if (winterPhotoFailure && !output.textContent) report(winterPhotoFailure, true);
+          winterPhotoPlacing -= 1;
+          if (!winterPhotoPlacing) {
+            winterPhotoFailure = "";
+            winterPhotoNewBoard = null;
+          }
+        }
+      };
+      winterPhotoQueue = winterPhotoQueue.then(run);
+      return winterPhotoQueue;
+    }
+
+    // 고른 칸에 한 장. 그 칸에 이미 넣는 중이거나 기다리는 사진이 있으면 같은 사진의 중복이므로 받지 않습니다.
+    // 칸은 차례가 왔을 때 다시 봅니다: 그대로면 그 칸에, 빈 칸을 골랐는데 앞 사진이 채웠으면 다음 빈 일차에 넣고,
+    // 바꾸려던 사진이 그사이 달라졌으면 attachPhoto가 넣지 않고 알립니다.
+    const winterPhotoWaiting = new Set();
+    function placeWinterPhoto(board, index, previousPhoto, file) {
+      const token = photoOperationToken(board || { id: "new-board" }, index);
+      if (state.busy.has(token) || winterPhotoWaiting.has(token)) return;
+      winterPhotoWaiting.add(token);
+      const chosen = { ...previousPhoto };
+      void queueWinterPhotos(board, now => {
+        if (!now) return attachFirstPhoto(index, file);
+        const slot = now.photos[index];
+        const same = ["takenAt", "warmHold"].every(key => (chosen[key] || "") === (slot?.[key] || "")) &&
+          hasPhotoAttachment(chosen) === hasPhotoAttachment(slot);
+        if (!same && availableForWinterPhotoBatch(chosen)) return placeWinterPhotosInTurn(now, index, [file]);
+        return attachPhoto(now, index, same ? slot : previousPhoto || chosen, file);
+      }).finally(() => winterPhotoWaiting.delete(token));
+    }
+
+    // 근경·전경·표면·강도에서 고른 칸(key)을 차례가 왔을 때 다시 봅니다: 빈 칸을 골랐는데 앞 사진이 채웠으면 다음 빈 칸("")으로,
+    // 바꾸려던 사진이 그사이 달라졌으면 넣지 않습니다(null).
+    function extraPhotoKey(key, chosen, slot) {
+      if (!key || chosen?.id === slot?.id) return key;
+      if (!hasPhotoAttachment(chosen)) return hasPhotoAttachment(slot) ? "" : key;
+      report("대지 내용이 바뀌었습니다. 사진을 다시 선택해 주세요.", true);
+      return null;
+    }
+
     // Several photos go straight into the empty days from the chosen day on: camera-time order when every photo
     // has one (pickers and KakaoTalk do not keep the tap order), otherwise the order received. Days that hold a
     // photo or a hold are never overwritten; photos left over open new days after the last one.
-    async function placeWinterPhotos(board, index, files) {
+    function placeWinterPhotos(board, index, files) {
       files = Array.from(files);
-      if (!files.length || winterPhotoPlacing) return;
+      if (files.length) void queueWinterPhotos(board, now => placeWinterPhotosInTurn(now, index, files));
+    }
+
+    async function placeWinterPhotosInTurn(board, index, files) {
       const issue = files.map(file => winterPhotoFileIssue(file)).find(Boolean);
       if (issue) return report(issue, true);
-      winterPhotoPlacing = true;
-      try {
-        const shots = await Promise.all(files.map(photoCaptureTime));
-        const picked = files.map((file, position) => ({ file, shot: shots[position] || "", position }));
-        if (picked.every(item => item.shot)) picked.sort((a, b) => a.shot.localeCompare(b.shot) || a.position - b.position);
-        for (let waited = 0; waited < 8000 && (hasPendingWork() || (board && state.writes.get(board.id))); waited += 100) {
-          await new Promise(resolve => setTimeout(resolve, 100));
-        }
-        if (board !== current()) return report("대지가 바뀌었습니다. 사진을 다시 넣어 주세요.", true);
-        const target = captureWinterPhotoBatchTarget(board);
-        const days = target.available.flatMap((free, day) => free && day >= index ? [day] : []);
-        while (days.length < picked.length) days.push(Math.max(target.available.length, (days.length ? days[days.length - 1] : -1) + 1));
-        await saveWinterPhotoAssignments(target, picked.map(({ file, shot }, order) => ({ file, shot, index: days[order] })));
-      } finally {
-        winterPhotoPlacing = false;
+      const selection = winterSelectionVersion;
+      const shots = await Promise.all(files.map(photoCaptureTime));
+      const picked = files.map((file, position) => ({ file, shot: shots[position] || "", position }));
+      if (picked.every(item => item.shot)) picked.sort((a, b) => a.shot.localeCompare(b.shot) || a.position - b.position);
+      for (let waited = 0; waited < 8000 && (hasPendingWork() || (board && state.writes.get(board.id))); waited += 100) {
+        await new Promise(resolve => setTimeout(resolve, 100));
       }
+      // 기다리는 사이 같은 대지가 다른 기기의 변경으로 새로 그려졌으면 그 대지에 넣습니다.
+      if (selection !== winterSelectionVersion || current()?.id !== board?.id) return report("대지가 바뀌었습니다. 사진을 다시 넣어 주세요.", true);
+      const target = captureWinterPhotoBatchTarget(current());
+      const days = target.available.flatMap((free, day) => free && day >= index ? [day] : []);
+      while (days.length < picked.length) days.push(Math.max(target.available.length, (days.length ? days[days.length - 1] : -1) + 1));
+      await saveWinterPhotoAssignments(target, picked.map(({ file, shot }, order) => ({ file, shot, index: days[order] })));
+    }
+
+    function armPhotoPasteSlot(button, slot) {
+      const label = button.querySelector("span");
+      state.pasteSlot = { ...slot, button, label, text: label.textContent };
+      button.classList.add("paste-armed");
+      button.setAttribute("aria-pressed", "true");
+      label.textContent = "Ctrl+V로 사진 붙여넣기";
+    }
+
+    // 같은 대지를 다시 그린 뒤(다른 기기의 변경, 앞 사진 저장) 눌러 둔 칸을 다시 붙여넣기 대기로 둡니다.
+    // 그사이 사진이나 양생 대기가 들어간 칸, 안 보이게 된 칸은 풀린 채로 둡니다.
+    function rearmPhotoPasteSlot(slot) {
+      const board = current();
+      if (!board || slot.board?.id !== board.id) return;
+      const { facilityKey, inspectionKey, index } = slot;
+      const button = document.querySelector(facilityKey ? `#winterFacilityCard [data-facility-slot="${facilityKey}"] .empty-photo`
+        : inspectionKey ? `#winterInspectionCard [data-inspection-slot="${inspectionKey}"] .empty-photo`
+          : `#winter-photo-${index + 1} .empty-photo`);
+      if (!button || button.closest("[hidden]")) return;
+      if (facilityKey || inspectionKey) return armPhotoPasteSlot(button, { board, facilityKey, inspectionKey });
+      const photo = board.photos[index];
+      if (photo?.warmHold === true && !slot.held) return;
+      armPhotoPasteSlot(button, { board, photo, index, held: photo?.warmHold === true });
     }
 
     function clearPhotoPasteSlot() {
@@ -17372,9 +17506,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         const index = Number(card.dataset.dayCard) - 1;
         if (!Number.isInteger(index) || index < 0 || index >= photoDayCount(board)) return;
         clearPhotoPasteSlot();
-        if (files.length > 1) void placeWinterPhotos(board, index, files);
-        else if (board) void attachPhoto(board, index, board.photos[index], files[0]);
-        else void attachFirstPhoto(index, files[0]);
+        if (files.length > 1) placeWinterPhotos(board, index, files);
+        else placeWinterPhoto(board, index, board?.photos[index], files[0]);
       });
       window.addEventListener("pagehide", () => highlight(null));
     }
@@ -17400,11 +17533,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       }
       if (action === "paste") {
         if (wasArmed) return;
-        const label = button.querySelector("span");
-        state.pasteSlot = { board, photo: previousPhoto, index, button, label, text: label.textContent };
-        button.classList.add("paste-armed");
-        button.setAttribute("aria-pressed", "true");
-        label.textContent = "Ctrl+V로 사진 붙여넣기";
+        armPhotoPasteSlot(button, { board, photo: previousPhoto, index, held: previousPhoto?.warmHold === true });
         return;
       }
       if (action === "warm-hold") {
@@ -17457,10 +17586,9 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             (files.length === 1 && selected !== board)) {
           return report("대지가 바뀌었습니다. 사진을 다시 선택해 주세요.", true);
         }
-        if (files.length > 1) return void placeWinterPhotos(selected, index, files);
+        if (files.length > 1) return placeWinterPhotos(selected, index, files);
         const file = files[0];
-        if (board) void attachPhoto(board, index, previousPhoto, file);
-        else void attachFirstPhoto(index, file);
+        placeWinterPhoto(board, index, previousPhoto, file);
       }, { once: true });
       input.addEventListener("cancel", () => input.remove(), { once: true });
       input.click();
@@ -17705,7 +17833,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         board.facility = { ...(board.facility || {}), ...Object.fromEntries(made) };
         if (await updateBoard(board, { photos: true })) report("");
       } catch (error) {
-        report(error.message, true);
+        report(koreanErrorMessage(error, PHOTO_ATTACH_ERROR_TEXT), true);
       } finally {
         tokens.forEach(token => state.busy.delete(token));
         if (!board) state.busy.delete("photo:new-board");
@@ -17717,7 +17845,11 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       if (!files.every(isImageFile)) return report("사진 파일만 선택해 주세요.", true);
       const board = current();
       clearPhotoPasteSlot();
-      void attachFacilityPhotos(board, facilityAssignments(board, files, key));
+      const chosen = key ? facilitySlot(board, key) : null;
+      void queueWinterPhotos(board, now => {
+        const turnKey = extraPhotoKey(key, chosen, key ? facilitySlot(now, key) : null);
+        return turnKey === null ? undefined : attachFacilityPhotos(now, facilityAssignments(now, files, turnKey));
+      });
     }
 
     function deleteFacilityPhoto(board, key) {
@@ -17743,11 +17875,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       clearPhotoPasteSlot();
       if (action === "paste") {
         if (wasArmed) return;
-        const label = button.querySelector("span");
-        state.pasteSlot = { board, facilityKey: key, button, label, text: label.textContent };
-        button.classList.add("paste-armed");
-        button.setAttribute("aria-pressed", "true");
-        label.textContent = "Ctrl+V로 사진 붙여넣기";
+        armPhotoPasteSlot(button, { board, facilityKey: key });
         return;
       }
       if (action === "view") {
@@ -18038,7 +18166,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         board.inspection = { ...(board.inspection || {}), ...Object.fromEntries(made) };
         if (await updateBoard(board, { photos: true })) report("");
       } catch (error) {
-        report(error.message, true);
+        report(koreanErrorMessage(error, PHOTO_ATTACH_ERROR_TEXT), true);
       } finally {
         tokens.forEach(token => state.busy.delete(token));
         if (!board) state.busy.delete("photo:new-board");
@@ -18050,7 +18178,11 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       if (!files.every(isImageFile)) return report("사진 파일만 선택해 주세요.", true);
       const board = current();
       clearPhotoPasteSlot();
-      void attachInspectionPhotos(board, inspectionAssignments(board, files, key));
+      const chosen = key ? inspectionSlot(board, key) : null;
+      void queueWinterPhotos(board, now => {
+        const turnKey = extraPhotoKey(key, chosen, key ? inspectionSlot(now, key) : null);
+        return turnKey === null ? undefined : attachInspectionPhotos(now, inspectionAssignments(now, files, turnKey));
+      });
     }
 
     function deleteInspectionPhoto(board, key) {
@@ -18076,11 +18208,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       clearPhotoPasteSlot();
       if (action === "paste") {
         if (wasArmed) return;
-        const label = button.querySelector("span");
-        state.pasteSlot = { board, inspectionKey: key, button, label, text: label.textContent };
-        button.classList.add("paste-armed");
-        button.setAttribute("aria-pressed", "true");
-        label.textContent = "Ctrl+V로 사진 붙여넣기";
+        armPhotoPasteSlot(button, { board, inspectionKey: key });
         return;
       }
       if (action === "view") {
@@ -20478,7 +20606,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         } catch (error) {
           if (state.previewToken !== token || current() !== board) return;
           rememberOutputPhotoFailure(error);
-          setWorkspacePreviewMessage(area, error.message);
+          setWorkspacePreviewMessage(area, koreanErrorMessage(error, "미리보기를 만들지 못했습니다."));
         } finally {
           if (state.previewToken === token && !state.pendingPreview) area.removeAttribute("aria-busy");
           if (state.previewBuilding === token) state.previewBuilding = false;
@@ -20579,7 +20707,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             forecastEvidenceKey(shown) !== forecastEvidenceKey(forecast)) schedulePreview();
       } catch (error) {
         rememberOutputPhotoFailure(error);
-        report(error.message || "출력 생성에 실패했습니다.", true);
+        report(koreanErrorMessage(error, "출력 생성에 실패했습니다."), true);
       } finally {
         state.busy.delete("output");
       }
@@ -20925,10 +21053,9 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         event.preventDefault();
         clearPhotoPasteSlot();
         if (!files.every(isImageFile)) return report("사진 파일만 선택해 주세요.", true);
-        if (!slot) void placeWinterPhotos(board, 0, files);
-        else if (files.length > 1) void placeWinterPhotos(slot.board, slot.index, files);
-        else if (slot.board) void attachPhoto(slot.board, slot.index, slot.photo, files[0]);
-        else void attachFirstPhoto(slot.index, files[0]);
+        if (!slot) placeWinterPhotos(board, 0, files);
+        else if (files.length > 1) placeWinterPhotos(slot.board, slot.index, files);
+        else placeWinterPhoto(slot.board, slot.index, slot.photo, files[0]);
       });
       on("add-photo-day", "click", () => {
         const board = current();
@@ -21116,7 +21243,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           notice.textContent = error?.message === "다른 한중 탭을 닫은 뒤 다시 열어 주세요." ? error.message
             : "이 브라우저의 저장소를 읽지 못해 한중 대지를 열거나 저장할 수 없습니다. 브라우저 저장 설정을 확인한 뒤 새로고침해 주세요.";
           notice.hidden = false;
-        } else if (!winterCatalogUnavailable) report(error.message || "기기에서 한중 대지 목록을 읽지 못했습니다.", true);
+        } else if (!winterCatalogUnavailable) report(koreanErrorMessage(error, "기기에서 한중 대지 목록을 읽지 못했습니다."), true);
       } finally {
         enableWorkspace();
       }
@@ -22174,7 +22301,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         }
       } catch (error) {
         if (author === accountScope() && state.active === id && !(sentMutation && error.status === 409)) {
-          byId("winter-cloud-error").textContent = error.message;
+          byId("winter-cloud-error").textContent = koreanErrorMessage(error, "이 대지를 저장하지 못했습니다.");
         }
         // 기기 저장 공간이 차면 올리기 기록을 못 남겨 사진이 서버로 못 나갑니다. 연 대지가 아니어도 알립니다(한 번).
         if (error?.name === "QuotaExceededError" && !winterQuotaReported) {
@@ -22192,7 +22319,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           } catch {
             // 다시 읽지 못하면 연결 문제로 보고 다시 시도합니다.
           }
-          if (!raced && author === accountScope() && state.active === id) byId("winter-cloud-error").textContent = error.message;
+          if (!raced && author === accountScope() && state.active === id) byId("winter-cloud-error").textContent = koreanErrorMessage(error, "이 대지를 저장하지 못했습니다.");
         }
         if (error.name === "CloudBoardConflict" && pendingId && !raced) haltedCloudWrites.set(id, pendingId);
         return raced || error.name !== "CloudBoardConflict";
@@ -22296,7 +22423,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             hasUnsavedWinterEdits(local) || cloudImportCommit === id ||
             [...state.busy].some(task => task.startsWith("photo:" + id + ":"))) continue;
         local.deletedAt = summary.deletedAt;
-        updateBoard(local).catch(error => report(error.message, true));
+        updateBoard(local).catch(error => report(koreanErrorMessage(error, "이 대지를 저장하지 못했습니다."), true));
       }
     }
 
@@ -22333,7 +22460,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         local.deletedAt = new Date().toISOString();
         delete local.cloudPending;
         if (state.active === local.id) setActive(null);
-        await updateBoard(local).catch(error => report(error.message, true));
+        await updateBoard(local).catch(error => report(koreanErrorMessage(error, "이 대지를 저장하지 못했습니다."), true));
         scheduleWinterList();
       }
     }
@@ -22645,7 +22772,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     }
 
     // 새 판 자동 새로고침(아래 workspaceAppUpdate)이 기다릴 때: 기기 저장·사진 처리·올리기·관리대장 칸 저장 대기.
-    window.workspaceWinterReloadBlocked = () => state.failed.size > 0 || winterPhotoPlacing || ledgerImportRunning || [...state.writes.values()].some(Boolean) ||
+    window.workspaceWinterReloadBlocked = () => state.failed.size > 0 || winterPhotoPlacing > 0 || ledgerImportRunning || [...state.writes.values()].some(Boolean) ||
       [...state.busy].some(task => task !== "cloud") || syncingWinterBoardId !== null || Boolean(pendingWinterBatchWrite) ||
       Boolean(pendingWinterTitleSave) || Boolean(current() && ledgerDirty.has(current()));
 
