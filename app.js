@@ -88,7 +88,8 @@ const PHOTO_LOAD_ERROR_TEXT = "등록 사진을 불러오지 못했습니다";
 const PHOTO_PASTE_SLOT_TITLE = "여기를 누른 뒤 Ctrl+V로 붙여넣기";
 const PHOTO_PICK_SLOT_TITLE = "사진 선택";
 const PHOTO_FILE_LABELS = { take: "촬영", choose: "첨부" };
-const winterCuringMethods = new Map([["insulation", "보온양생"], ["steam", "증기양생"]]);
+// 화면·집계·꼬리표의 순서도 이 순서(열선·보온·증기, 열선은 사용자 지시 2026-12-25).
+const winterCuringMethods = new Map([["cable", "열선양생"], ["insulation", "보온양생"], ["steam", "증기양생"]]);
 const PHOTO_BOARD_LIST_EMPTY_TEXT = "등록된 사진대지가 없습니다.";
 const PHOTO_PREVIEW_EMPTY_TEXT = "사진대지를 선택하면 미리보기를 볼 수 있습니다.";
 const RAIN_HOLD_TEXT = "우천으로 인한 양생 대기";
@@ -8035,7 +8036,7 @@ function renderWorkspaceBoardRow({ id, season, pourDate, title, details = "", co
       : `양생 ${count}/${total}`;
   const countClass = getWorkspaceBoardCountClass(completed, total, weatherStatus);
   // The list shows the short method word; the full name stays in the label.
-  const methodKind = /증기/.test(method || "") ? "steam" : /보온/.test(method || "") ? "insulation" : "";
+  const methodKind = /열선/.test(method || "") ? "cable" : /증기/.test(method || "") ? "steam" : /보온/.test(method || "") ? "insulation" : "";
   const methodText = methodKind ? method.replace(/양생$/, "") : method;
   const label = [`${date} ${title} 사진대지 열기`, workspaceSeasonNames[season], progress, method, ...badges.map(badge => badge[1])].filter(Boolean).join(", ");
   const tag = href ? "a" : "button";
@@ -12507,7 +12508,7 @@ function storedZipBlob(entries, type = "application/zip", date = new Date()) {
 
 // 한중 표준양식(붙임 4 ‘한중콘크리트 양생관리 현황’, 사용자 제공 한글 양식 2026-12-17)의 채울 내용. 사진대지 뒤 출력 쪽과
 // 한글 파일(hwpx)이 같은 값을 씁니다. 내부온도·특이사항은 사용자가 한글에서 직접 쓰므로 빈칸입니다.
-const HANJUNG_FORM_HEATERS = new Map([["보온양생", "고체연료"], ["증기양생", "증기양생"]]);
+const HANJUNG_FORM_HEATERS = new Map([["열선양생", "열선"], ["보온양생", "고체연료"], ["증기양생", "증기양생"]]);
 // 현장대리인 이름(사용자 결정 2026-12-17, 공개 사이트에 그대로 보임). 바꿀 때는 이 한 줄만 고칩니다.
 const HANJUNG_FORM_AGENT = "이 상 윤";
 const HANJUNG_FORM_FOOTER = `세종~포천(세종~천안) 건설공사 제2공구 현장대리인 ${HANJUNG_FORM_AGENT} (인)`;
@@ -12582,7 +12583,20 @@ function ledgerPartKey(value) {
   return String(value || "").normalize("NFC").replace(/[\s,，]+/g, "");
 }
 
-// 같은 타설일 행 중에서 위치가 같은 행, 없으면 서로 포함하는 행. 후보가 정확히 하나일 때만 고릅니다(후보 자동 연결 금지).
+// 되풀이한 머리말을 뺀 위치 글자(2026-12-25): 엑셀은 줄마다 ‘세종휴게소’를 되풀이하고 대지는 한 번만 적습니다. 줄바꿈·쉼표로
+// 마디를 나눠, 둘째 마디부터 첫 마디와 앞에서부터 같은 낱말만 떼고 순서대로 붙입니다(낱말 순서가 다르면 다른 위치).
+function ledgerPartHeadlessKey(value) {
+  const segments = String(value || "").normalize("NFC").split(/[\r\n,，]+/)
+    .map(segment => segment.replace(/\)(?=\S)/g, ") ").split(/\s+/).filter(Boolean)).filter(words => words.length);
+  return segments.map((words, index) => {
+    let head = 0;
+    if (index) while (head < words.length && words[head] === segments[0][head]) head++;
+    return words.slice(head).join("");
+  }).join("");
+}
+
+// 같은 타설일 행 중에서 위치가 같은 행, 없으면 서로 포함하는 행, 그것도 없으면 되풀이한 머리말만 다른 행.
+// 단계마다 후보가 정확히 하나일 때만 고릅니다(후보 자동 연결 금지).
 // 엑셀 행이 대지보다 넓으면(한 행이 대지 둘을 덮음) partial: 수량은 나눌 수 없어 비웁니다.
 function matchLedgerRow(rows, pourDate, part) {
   const key = ledgerPartKey(part);
@@ -12594,7 +12608,10 @@ function matchLedgerRow(rows, pourDate, part) {
     const other = ledgerPartKey(row.part);
     return other.includes(key) || key.includes(other);
   });
-  return loose.length === 1 ? { row: loose[0], partial: ledgerPartKey(loose[0].part).length > key.length } : null;
+  if (loose.length) return loose.length === 1 ? { row: loose[0], partial: ledgerPartKey(loose[0].part).length > key.length } : null;
+  const headless = ledgerPartHeadlessKey(part);
+  const same = sameDay.filter(row => ledgerPartHeadlessKey(row.part) === headless);
+  return same.length === 1 ? { row: same[0], partial: false } : null;
 }
 
 // 예보 상승폭: 타설 시작~종료 사이 3시간 예보(점 사이 직선)의 최고 − 시작 시각 값, 0보다 작으면 0. 구간을 덮지 못하면 null.
@@ -12686,8 +12703,11 @@ function mergeLedgerValues(previous, values, source, shared = false) {
   const recompute = Boolean(ledger.source) && (ledger.source.formula || 1) < LEDGER_CONCRETE.concreteFormula;
   // formula 4 전에 타설 시각 없이 채운 대기 최고는 새 값(시각이 없으면 빈 칸)으로 바꿉니다(손으로 적은 칸은 그대로).
   // 타설 시각을 카드에 손으로 적었어도 그 기록의 대기 최고는 엑셀(시각 없음)로 채운 것이므로 같이 고칩니다.
+  // 다만 기록의 시작·종료가 둘 다 손 입력이고 엑셀 행에도 시각이 있으면, 시각이 있는 행으로 채운 뒤 사람이 고친 것이므로
+  // 그대로 둡니다. 한쪽만 손으로 적은 기록은 시각 없는 행에서 온 것이라 고칩니다(2026-12-25).
   const airFix = Boolean(ledger.source) && (ledger.source.formula || 1) < 4
-    && (!ledger.pourStart || ledger.manual.pourStart) && (!ledger.pourEnd || ledger.manual.pourEnd);
+    && (!ledger.pourStart || ledger.manual.pourStart) && (!ledger.pourEnd || ledger.manual.pourEnd)
+    && (!values.pourStart || !values.pourEnd || !(ledger.pourStart && ledger.pourEnd));
   for (const name of LEDGER_FIELDS) {
     if (name === "demoldStrength" || ledger.manual[name]) continue;
     if (shared && name === "volume") {
@@ -12930,7 +12950,8 @@ const LEDGER_ATTACHMENT_LEAD = "▣ 첨 부 : ";
 // 점검일지 아래 안내(양식 원문 ‘최소 5일간’을 사용자 2026-12-23 ‘최소 3일간’으로).
 const LEDGER_CHECK_NOTE = "※ 최소 3일간, 일 2회 이상(주, 야간) 감독원 및 양생관리 책임자 점검․확인";
 function hanjungLedgerContent({ pourDate = "", pourPart = "", ledger = null, ledgerMethod = "", days = 0, measure = null } = {}) {
-  const values = Object.fromEntries(Object.entries(ledgerUnitless(normalizeLedgerRecord(ledger))).map(([key, value]) =>
+  const record = normalizeLedgerRecord(ledger);
+  const values = Object.fromEntries(Object.entries(ledgerUnitless(record)).map(([key, value]) =>
     [key, typeof value === "string" ? ledgerPlain(value) : value]));
   // 온도 여섯 칸 중 가장 긴 값(최소 ‘00.0’)의 폭에 맞춰 짧은 값 앞을 보이지 않는 글자로 채워 ℃가 한 줄로 섭니다.
   const temperatures = ["airMin", "airMax", "prodMin", "prodMax", "pourMin", "pourMax"].map(name => values[name]);
@@ -12939,6 +12960,11 @@ function hanjungLedgerContent({ pourDate = "", pourPart = "", ledger = null, led
   const pair = (low, high) => `․최저온도 : ${temperature(low)}  ℃        ․ 최고온도 : ${temperature(high)}  ℃`;
   const count = Array.isArray(days) ? new Set(days.filter(day => Number.isSafeInteger(day) && day >= 0)).size
     : Number.isSafeInteger(days) && days > 0 ? days : 0;
+  // 탈형시: 숫자뿐이면(단위는 떼고 봄) 한 칸 띄고 MPa, 글자가 섞였으면 적은 그대로, 빈 값·단위뿐이면 빈칸 + MPa(2026-12-25).
+  const typedStrength = ledgerPlain(record.demoldStrength).trim();
+  const strength = typedStrength.normalize("NFKC").replace(LEDGER_UNITS.demoldStrength, "").trim();
+  const demold = !strength ? ledgerBlank("") + "  MPa"
+    : /^\d+(?:[.,]\d+)?$/.test(strength) ? ledgerBlank(strength).trimEnd() + " MPa" : ledgerBlank(typedStrength).trimEnd();
   return {
     ...(({ lines, size }) => ({ parts: lines, partSize: size }))(ledgerWrapPart(ledgerTidyPart(pourPart), measure)),
     // 타설 일자는 사진대지·양생관리 현황·기상증빙과 같은 ‘2026. 12. 18. (금)’(사용자 2026-12-22 ‘요일 붙여 맞춰’).
@@ -12950,9 +12976,9 @@ function hanjungLedgerContent({ pourDate = "", pourPart = "", ledger = null, led
     air: pair(values.airMin, values.airMax),
     production: pair(values.prodMin, values.prodMax),
     placing: pair(values.pourMin, values.pourMax),
-    // ‘총 3 일 (’ 괄호 앞 띄어쓰기, MPa 앞 두 칸 더(사용자 2026-12-23).
+    // ‘총 3 일 (’ 괄호 앞 띄어쓰기(사용자 2026-12-23).
     curing: `․총${ledgerBlank(count || "")}일 (10℃이상 유지일수)`,
-    demold: `․ 거푸집 및 동바리 탈형시 :${ledgerBlank(values.demoldStrength)}  MPa`,
+    demold: `․ 거푸집 및 동바리 탈형시 :${demold}`,
     checks: ledgerCheckRows(pourDate, Array.isArray(days) ? days : count, values.pourEnd, values.pourStart),
     attachment: `${LEDGER_ATTACHMENT_LEAD}1. 자동온도기록 Data(${count || 5}일)`,
     attachments: ["2. 양생사진첩", "3. 양생관련 도면", "4. 압축강도시험 결과치"].map(text => ledgerHidden(LEDGER_ATTACHMENT_LEAD) + text),
@@ -15485,7 +15511,11 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           return false;
         } finally {
           state.writes.set(id, state.writes.get(id) - 1);
-          if (current() === board) renderSaveRetry();
+          if (current() === board) {
+            renderSaveRetry();
+            // 저장 중에 올리기가 끝나 타설일 칸이 잠긴 채였으면 다시 풉니다.
+            if (elements.pourDateInput.disabled) applyWinterPourDateUi(board);
+          }
           scheduleStoredWinterBoardRefresh();
         }
       }, titleSave);
@@ -15912,6 +15942,9 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       return row?.id === id && row.payload?.schema === 1 && row.payload.board?.id === id ? row.payload.board : null;
     }
 
+    // 앱이 만든 안내(‘엑셀’이 든 한글 문구)만 그대로 보이고, 깨진 파일에서 난 브라우저의 영어 오류는 일반 문구로 바꿉니다.
+    const ledgerExcelError = (error, fallback = "타설 엑셀을 읽지 못했습니다.") => error?.message && /엑셀/.test(error.message) ? error.message : fallback;
+
     async function importLedgerExcel(file) {
       if (!file || !state.daySlotAdmin) return;
       if (ledgerImportRunning) return report("타설 엑셀을 읽는 중입니다.");
@@ -15947,7 +15980,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           // 한 연도 탭이 잘못돼도(제목 줄 없음 등) 다른 연도 대지는 채웁니다.
           let rows;
           try { rows = await sheetRows(year); }
-          catch (error) { ledgerMissingTitles.set(year, `${year} 시트: ${error.message}`); noRow++; continue; }
+          catch (error) { ledgerMissingTitles.set(year, `${year} 시트: ${ledgerExcelError(error, "읽지 못했습니다.")}`); noRow++; continue; }
           if (!rows) missingSheets.add(year);
           else if (rows.missingTitles?.length) ledgerMissingTitles.set(year, `${year} 시트에 ${rows.missingTitles.map(title => "‘" + title + "’").join("·")} 제목 없음`);
           const match = rows && matchLedgerRow(rows, target.pourDate, target.part);
@@ -16039,7 +16072,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         // 화면에 쓰지 않는 결과(시험·점검용): 회차 채움 맞는행없음 저장실패.
         document.documentElement.dataset.ledgerImport = `${++ledgerImportRuns} ${filled} ${noRow} ${failed}`;
       } catch (error) {
-        report(error?.message && /엑셀/.test(error.message) ? error.message : "타설 엑셀을 읽지 못했습니다.", true);
+        report(ledgerExcelError(error), true);
         document.documentElement.dataset.ledgerImport = `${++ledgerImportRuns} error`;
       } finally {
         ledgerImportRunning = false;
@@ -16233,11 +16266,17 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       pourDateInput.disabled = prevPourDateButton.disabled = nextPourDateButton.disabled = !editable;
       pourDateInput.title = board?.lock ? "확정 예보 증빙에 타설일이 연결되어 있습니다."
         : board && !editable ? "기존 대지의 타설일은 관리자 모드에서 변경합니다." : "";
+      // 적던 중에 잠기면 적던 글자가 아니라 대지의 타설일을 보입니다.
+      if (board && !editable) pourDateInput.value = board.pourDate || "";
     }
 
     async function commitWinterPourDate(date) {
       const board = current();
-      if (!canEditWinterPourDate(board)) return;
+      if (!canEditWinterPourDate(board)) {
+        // 바꿀 수 없는 때(첫 올리기 중 등) 들어온 날짜는 입력칸에 남기지 않습니다.
+        elements.pourDateInput.value = board?.pourDate || "";
+        return;
+      }
       const originalDate = board.pourDate;
       const dateInput = elements.pourDateInput;
       if (board.pouredAt || board.photos.some(hasWinterPhotoSlotRecord)) {
@@ -19759,7 +19798,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         const minimum = row => Number.isFinite(row.assessment?.minimum24) ? row.assessment.minimum24 : Infinity;
         const shown = verdict ? day.rows.filter(row => tallyVerdict(row) === verdict).reduce((a, b) => minimum(b) < minimum(a) ? b : a)
           : day.rows[0];
-        const methods = ["insulation", "steam"].filter(method => day.rows.some(row => row.board.curingMethod === method));
+        const methods = ["cable", "insulation", "steam"].filter(method => day.rows.some(row => row.board.curingMethod === method));
         const parts = [...new Set(day.rows.flatMap(row => tallyStructures(row.board.part)))];
         return { date: day.date, row: shown, methods, parts, count: day.rows.length, boards: day.rows.map(row => row.board) };
       });
@@ -19879,7 +19918,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       // Two lines (사용자 결정 2026-12-21): every count but 타설 and 타설부위 is of the dates judged 적용 only. A board
       // cured on a 제외 date is in no count (its 양생 cell below is faint); 제외 itself is the rest and is not written.
       //   - 타설 8일 : 적용 1일 (타설부위 26건 中 적용 4건)
-      //   - 양생 4건 : 보온 4, 증기 0
+      //   - 양생 4건 : 열선 0, 보온 4, 증기 0
       const applied = days.filter(day => tallyVerdict(day.row) === "applies");
       const appliedBoards = applied.flatMap(day => day.boards);
       const cured = method => appliedBoards.filter(board => board.curingMethod === method).length;
@@ -19887,8 +19926,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         `<div class="winter-tally-line"><span><span class="winter-tally-mark">-</span> <b>타설</b>${days.filter(day => day.date).length}일 ` +
         `<span class="winter-tally-sep">:</span></span><span><b>적용</b>${applied.length}일</span>` +
         `<span>(<b>타설부위</b>${rows.length}건 中 <b>적용</b>${appliedBoards.length}건)</span></div>` +
-        `<div class="winter-tally-line"><span><span class="winter-tally-mark">-</span> <b>양생</b>${cured("insulation") + cured("steam")}건 ` +
-        `<span class="winter-tally-sep">:</span></span><span><b>보온</b>${cured("insulation")},</span><span><b>증기</b>${cured("steam")}</span></div>`;
+        `<div class="winter-tally-line"><span><span class="winter-tally-mark">-</span> <b>양생</b>${cured("cable") + cured("insulation") + cured("steam")}건 ` +
+        `<span class="winter-tally-sep">:</span></span><span><b>열선</b>${cured("cable")},</span><span><b>보온</b>${cured("insulation")},</span><span><b>증기</b>${cured("steam")}</span></div>`;
       fitWinterTallySummary();
       // 12/17(목) — with the weekday (사용자 지시 2026-12-17).
       const shortDay = date => date ? `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}` +
@@ -20184,12 +20223,12 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         })),
         facility: facilityOutput(board),
         inspection: inspectionOutput(board),
-        // 관리대장(붙임 3): 엑셀·카드에서 받은 칸과 양생 방법(보온 설비 이름, 없으면 보온/증기 이름).
+        // 관리대장(붙임 3): 엑셀·카드에서 받은 칸과 양생 방법(보온 설비 이름, 없으면 열선/보온/증기 이름).
         ledger: board.ledger || null,
         // 관리대장 쪽은 관리자 모드에서만 미리보기·PDF·인쇄·한글 파일에 붙습니다(사용자 지시 2026-12-22).
         withLedger: Boolean(state.daySlotAdmin) && ledgerApplies(board),
         withForm: ledgerApplies(board),
-        // 양생관리 현황 쪽과 같은 이름(보온양생 → 고체연료). 보온 기구를 골랐으면 그 이름.
+        // 양생관리 현황 쪽과 같은 이름(열선양생 → 열선, 보온양생 → 고체연료). 보온 기구를 골랐으면 그 이름.
         ledgerMethod: curingEquipmentLabel(board) || HANJUNG_FORM_HEATERS.get(winterCuringMethods.get(board.curingMethod))
           || winterCuringMethods.get(board.curingMethod) || "",
         forecastImages: originalForecast || standalone ? forecast.images : [],
@@ -21715,35 +21754,80 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       return hasBase && localLater ? local : remote;
     }
 
+    // 양쪽이 다르게 고친 일차 칸은 사진과 양생 대기를 따로 정해 합칩니다(2026-12-25). 칸 전체로 승패를 가리면 먼저 누른 대기가
+    // 나중에 넣은 사진을 밀어내거나, 나중에 누른 대기가 바꾸기 전 사진을 함께 되돌렸습니다.
+    //  - 사진: 한쪽만 바꿨으면 그쪽, 둘 다 새로 넣었으면 나중에 넣은 것.
+    //  - 대기: 나중에 새 사진을 넣었거나 한쪽이 풀었으면 꺼짐, 아니면 켜짐. 푼 시각은 남지 않아, 한쪽이 풀고 다른 쪽이 풀었다
+    //    다시 누른 칸은 푼 쪽 대지를 고친 시각과 견줍니다. 누른 시각이 없는 옛 대기는 새 사진에 집니다.
     async function mergeWinterSlot(local, base, remote, hasBase, context) {
       const [sl, sr] = await Promise.all([winterSlotSignature(local), winterSlotSignature(remote)]);
       if (sl === sr) return remote;
-      let localChanged;
+      const held = slot => slot?.warmHold === true;
+      const [lh, rh, bh] = await Promise.all([local, remote, hasBase ? base : null].map(winterSlotHash));
+      // 이 기기·서버 칸에 새 사진(또는 사진 삭제)이 있는가. 기준이 없으면 서버 사진은 모두 새 사진으로 봅니다.
+      let localNew, remoteNew;
       if (hasBase) {
         const sb = await winterSlotSignature(base);
         if (sl === sb) return remote;
         if (sr === sb) return local;
         // 둘 다 바뀌었는데 한쪽은 사진을 지웠고 다른 쪽은 새 사진을 넣었으면 새 사진을 남깁니다(지운 것은 옛 사진).
-        const [lh, rh] = await Promise.all([winterSlotHash(local), winterSlotHash(remote)]);
         if (!lh && rh && !local?.warmHold) return remote;
         if (lh && !rh && !remote?.warmHold) return local;
-        localChanged = true;
+        localNew = lh !== bh;
+        remoteNew = rh !== bh;
       } else {
         // 예전 기기: 이 기기가 넣고 서버에 한 번도 오르지 않은 사진만 이 기기의 변경입니다. 서버에 같은 원본이 있으면
         // 그 사진은 한때 공유됐던 것이고, 서버에서 지금 다르면 다른 기기가 바꾸거나 지운 것입니다.
         // 원본만 오르고 저장이 실패한 사진도 있어, 서버 칸이 비어 있으면 이 기기에만 든 사진은 남깁니다(지운 사진이 되살아날
         // 수는 있으나 잃는 것보다 나음).
-        const hash = local?.blob ? await winterSlotHash(local) : "";
-        const deviceOnly = Boolean(hash) && hash !== local.asset?.sha256;
-        if (deviceOnly && !await winterSlotHash(remote) && !remote?.warmHold) return local;
-        localChanged = deviceOnly && !await context.assetExists(hash);
-        if (!localChanged) return remote;
+        const deviceOnly = Boolean(local?.blob && lh) && lh !== local.asset?.sha256;
+        if (deviceOnly && !rh && !remote?.warmHold) return local;
+        localNew = deviceOnly && !await context.assetExists(lh);
+        remoteNew = Boolean(rh);
+        if (!localNew) return remote;
       }
-      const localTime = Date.parse(local?.takenAt) || context.localTime;
-      const remoteTime = Date.parse(remote?.takenAt) || context.remoteTime;
-      if (localChanged && localTime > remoteTime) return local;
-      if (local?.blob && await winterSlotHash(local) !== await winterSlotHash(remote)) context.losers.push(local.blob);
-      return remote;
+      const photoTime = (slot, boardTime) => Date.parse(slot?.takenAt) || boardTime;
+      const localTime = photoTime(local, context.localTime), remoteTime = photoTime(remote, context.remoteTime);
+      const anyHold = held(local) || held(remote) || (hasBase && held(base));
+      let takeLocal = localTime > remoteTime;
+      if (!hasBase) takeLocal = !rh || takeLocal;
+      else if (anyHold && lh !== rh) {
+        if (localNew !== remoteNew) takeLocal = localNew;
+        else if (!lh || !rh) takeLocal = Boolean(lh);
+      }
+      let merged = takeLocal ? local : remote;
+      if (anyHold) {
+        const holdTime = slot => Date.parse(slot?.warmHoldAt) || 0;
+        // 대기 상태를 따를 칸: 둘 다 켜졌으면 나중에 누른 쪽, 한쪽만 켜졌으면 아래 판단대로 켠 쪽(on) 또는 끈 쪽(off).
+        let source = merged;
+        if (held(local) && held(remote)) source = holdTime(local) > holdTime(remote) ? local : remote;
+        else if (held(local) || held(remote)) {
+          const [on, off] = held(local) ? [local, remote] : [remote, local];
+          const [offHash, offNew, offPhotoTime, offBoardTime] = off === local
+            ? [lh, localNew, localTime, context.localTime] : [rh, remoteNew, remoteTime, context.remoteTime];
+          const baseHeld = hasBase && held(base);
+          let keep = true;
+          if (baseHeld && base.warmHoldAt === on.warmHoldAt) keep = false;
+          else if (offHash && offNew) keep = holdTime(on) > offPhotoTime;
+          else if (baseHeld) keep = holdTime(on) > offBoardTime;
+          source = keep ? on : off;
+        }
+        // 사진이 같으면(둘 다 없음 포함) 대기를 정한 칸이 곧 결과이고, 다르면 고른 사진 칸에 대기 표시만 옮깁니다.
+        if (lh === rh) merged = source;
+        else if (source !== merged) {
+          const { warmHold: _hold, warmHoldAt: _heldAt, ...photo } = merged || { id: source.id };
+          merged = photo;
+          if (held(source)) {
+            merged.warmHold = true;
+            if (source.warmHoldAt !== undefined) merged.warmHoldAt = source.warmHoldAt;
+          }
+          const signature = await winterSlotSignature(merged);
+          if (signature === sr) merged = remote;
+          else if (signature === sl) merged = local;
+        }
+      }
+      if (local?.blob && lh !== await winterSlotHash(merged)) context.losers.push(local.blob);
+      return merged;
     }
 
     async function mergeWinterConflict(local, remoteRow) {
@@ -21816,6 +21900,15 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         if (await winterSlotSignature(photos[index]) !== "{}|") { length = index + 1; break; }
       }
       merged.photos = Array.from({ length }, (_, index) => photos[index] ? cloneBoardData(photos[index]) : { id: newId() });
+      // 모든 일차가 대기라 앱이 지운 양생방법은, 합친 대지에 양생하는 일차가 있으면 되살립니다(2026-12-25). 자기 쪽에 양생하는
+      // 일차가 있는데 비운 것은 사람이 해제한 것이라 그대로 둡니다.
+      if (!merged.curingMethod && !isWinterCuringAllOnHold(merged)) {
+        const cleared = [local, remote].filter(side => !side.curingMethod);
+        if (cleared.every(side => isWinterCuringAllOnHold(side))) {
+          const method = local.curingMethod || remote.curingMethod || base.curingMethod;
+          if (method) merged.curingMethod = method;
+        }
+      }
       for (const key of ["facility", "inspection"]) {
         const l = isPlainWinterRecord(local[key]) ? local[key] : {}, r = isPlainWinterRecord(remote[key]) ? remote[key] : {};
         const b = hasBase && isPlainWinterRecord(base[key]) ? base[key] : {};
@@ -21923,6 +22016,9 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           if (Number.isFinite(heldUntil) && !pendingCloudBoards.has(id)) enqueueCloudBoard(id, author, heldUntil - Date.now());
           return false;
         }
+        // 올리기가 시작되면 타설일 칸도 공유 대지처럼 잠급니다: 첫 올리기 중에 바꾼 날짜가 보이다가 응답 뒤 말없이
+        // 되돌아가던 것(2026-12-25). 끝나면 아래 finally에서 다시 그립니다(올라가지 못했으면 풀림).
+        if (state.active === id) applyWinterPourDateUi(current());
         if (copy.photos.some(hasUnavailablePhoto) || winterExtraSlots(copy).some(hasUnavailablePhoto)) {
           throw sharedBoardConflict("공유 사진의 원본을 확인한 뒤 저장하세요.");
         }
@@ -22102,6 +22198,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         return raced || error.name !== "CloudBoardConflict";
       } finally {
         syncingWinterBoardId = null;
+        if (state.active === id) applyWinterPourDateUi(current());
         state.busy.delete("cloud");
         backgroundCloudTransfer = false;
         scheduleStoredWinterBoardRefresh();

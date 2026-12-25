@@ -445,8 +445,8 @@
     </script>
     <script async src="./config.js?v=20261204-12" onload="finishWorkspaceConfig()" onerror="finishWorkspaceConfig()"></script>
     <style>html:not([data-season="hanjung"]) [data-season-only="hanjung"],html[data-season="hanjung"] [data-season-only="seojung"]{display:none!important}</style>
-  <link rel="stylesheet" href="./styles.css?v=20261225-9">
-    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261225-9">
+  <link rel="stylesheet" href="./styles.css?v=20261225-10">
+    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261225-10">
   </head>
   <body>
     <div class="app curing-workspace">
@@ -718,8 +718,9 @@
             </div>
             <div class="day-section-actions">
               <div id="winter-curing-method" class="curing-method-options" data-season-only="hanjung" role="radiogroup" aria-label="양생방법">
-                <label><input type="radio" form="board-form" name="curingMethod" value="insulation"><span>보온양생</span></label>
-                <label><input type="radio" form="board-form" name="curingMethod" value="steam"><span>증기양생</span></label>
+                <label><input type="radio" form="board-form" name="curingMethod" value="cable" aria-label="열선양생"><span>열선<i class="curing-method-rest">양생</i></span></label>
+                <label><input type="radio" form="board-form" name="curingMethod" value="insulation" aria-label="보온양생"><span>보온<i class="curing-method-rest">양생</i></span></label>
+                <label><input type="radio" form="board-form" name="curingMethod" value="steam" aria-label="증기양생"><span>증기<i class="curing-method-rest">양생</i></span></label>
               </div>
               <button id="add-photo-day" type="button" class="small-button" data-season-only="hanjung" aria-controls="dayGrid" aria-label="양생 사진 일차 추가">+ 추가</button>
             </div>

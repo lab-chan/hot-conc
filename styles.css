@@ -2503,7 +2503,7 @@ body:not(.admin-mode) .admin-only {
   cursor: not-allowed;
 }
 
-/* 보온·증기 양생은 둘 중 하나를 고르는 선택이므로 이어 붙인 세그먼트 한 개로 표시한다. */
+/* 열선·보온·증기 양생은 셋 중 하나를 고르는 선택이므로 이어 붙인 세그먼트 한 개로 표시한다. */
 .curing-method-options {
   display: inline-flex;
   flex: none;
@@ -2544,6 +2544,7 @@ body:not(.admin-mode) .admin-only {
   font-weight: 650;
   white-space: nowrap;
 }
+.curing-method-rest { font-style: normal; }
 .curing-method-options label:first-child span { border-radius: 8px 0 0 8px; }
 .curing-method-options label:last-child span { border-radius: 0 8px 8px 0; }
 /* No hover tint here: phones keep the last-touched button "hovered", which kept a cleared method looking chosen
@@ -2694,10 +2695,10 @@ body:not(.admin-mode) .admin-only {
   .winter-tally-verdict.is-applies { color: #1f4fa3; font-weight: 800; }
   .winter-tally-verdict.is-review { color: #a3aab4; }
   .winter-tally-verdict.is-none, .winter-tally-method.is-none { color: var(--muted); }
-  /* A 제외 date cured anyway: its 보온·증기 as faint as its 제외 (the note on top counts these). */
+  /* A 제외 date cured anyway: its 열선·보온·증기 as faint as its 제외 (the note on top counts these). */
   .winter-tally-method.is-extra { color: #a3aab4; }
   .winter-tally-verdict.is-failed { color: var(--muted); font-size: 12px; }
-  /* 보온·증기 and 불러오지 못함 take a second line rather than run into the next column. */
+  /* 열선·보온·증기 and 불러오지 못함 take a second line rather than run into the next column. */
   .winter-tally-table td:is(.winter-tally-method, .is-failed) { white-space: normal; word-break: keep-all; }
   /* Every column but the date is centred under its head; temperatures share one width, so their units still line up. */
   .winter-tally-table th:nth-child(1) { width: 20%; }
@@ -3061,7 +3062,7 @@ body:not(.admin-mode) .admin-only {
       contain-intrinsic-block-size: auto 58px;
     }
   }
-  /* Two lines per board: the season mark and date, then the 보온·증기 tag and the part; the count sits on the right. */
+  /* Two lines per board: the season mark and date, then the 열선·보온·증기 tag and the part; the count sits on the right. */
   .curing-workspace .board-open-button {
     grid-template-columns: max-content minmax(0, 1fr) max-content;
     grid-template-areas: "date date count" "tag part count";
@@ -3117,6 +3118,7 @@ body:not(.admin-mode) .admin-only {
     line-height: 17px;
     white-space: nowrap;
   }
+  .board-curing-method.is-cable { --tag-ring: #a9dccd; background: #def4ec; color: #0d6b56; }
   .board-curing-method.is-insulation { --tag-ring: #f1c9b1; background: #fcede3; color: #a44818; }
   .board-curing-method.is-steam { --tag-ring: #cbc5f1; background: #eeecfb; color: #5246b8; }
   /* On the selected (or pointed-at) row the tags sit on white with a thin ring: their pale fills are as light as the row's blue. */
@@ -3631,6 +3633,15 @@ body:not(.admin-mode) .admin-only {
   .day-workspace :is(.curing-method-options label, #add-photo-day) { flex: none; width: 61px; font-size: 13px; }
   .day-workspace .curing-method-options span { width: 100%; justify-content: center; padding-inline: 0; white-space: nowrap; }
   .day-workspace #add-photo-day { padding-inline: 0; }
+}
+
+/* 좁은 휴대폰과 반으로 접힌 화면은 세 버튼을 ‘열선·보온·증기’ 두 글자로 줄여 ‘양생 사진 3/3’과 한 줄에 둠(2026-12-25).
+   사진이 들어가 자물쇠가 붙어도(+18px) 344px에서 한 줄이 되게 ‘+ 추가’도 44px, 제목과의 틈은 5px.
+   화면읽기 이름은 입력의 aria-label에 그대로 있음. */
+@media screen and (max-width: 479.98px), screen and (horizontal-viewport-segments: 2) {
+  html[data-season="hanjung"] .day-workspace .section-title-row { column-gap: 5px; }
+  .day-workspace :is(#winter-curing-method label, #add-photo-day) { width: 44px; }
+  .curing-method-rest { display: none; }
 }
 
 @media screen and (pointer: coarse) {
