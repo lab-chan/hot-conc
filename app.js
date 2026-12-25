@@ -4819,8 +4819,11 @@ async function loadWeatherData({ force = false, recheck = false } = {}) {
     weatherLastCheckedAt = new Date().toISOString();
     weatherHasSuccessfulLoad = true;
     weatherPersistenceAvailable = payload?.persistence?.available === true;
-    weatherPersistenceMessage = String(payload?.persistence?.message || "");
-    weatherLiveWarning = String(payload?.warning || "");
+    // The function passes on the weather service's and the store's own words, which can be English
+    // ("error sending request …"). A text with no Korean in it is replaced by the line for that place.
+    const serverText = (value, fallback) => value ? koreanErrorMessage({ message: String(value) }, fallback) : "";
+    weatherPersistenceMessage = serverText(payload?.persistence?.message, "기상자료 저장 상태를 확인하지 못했습니다.");
+    weatherLiveWarning = serverText(payload?.warning, "기상청 자료를 새로 가져오지 못해 저장된 자료를 표시합니다.");
     weatherLoadError = "";
     weatherLoadState = "loaded";
   } catch (error) {
@@ -13342,7 +13345,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           } else url = safeImageSource(src);
         } catch (error) {
           if (objectUrl) URL.revokeObjectURL(objectUrl);
-          reject(new Error(`${label}: ${error.message}`));
+          reject(new Error(`${label}: ${koreanErrorMessage(error, "사진을 읽지 못했습니다.")}`));
           return;
         }
         const image = new Image();
@@ -17016,7 +17019,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           });
           markServerDeletedCopies();
         } catch (error) {
-          report(error.status === 409 ? "다른 기기에서 이 대지가 바뀌었습니다. 목록을 다시 확인한 뒤 삭제하세요." : error.message, true);
+          report(error.status === 409 ? "다른 기기에서 이 대지가 바뀌었습니다. 목록을 다시 확인한 뒤 삭제하세요."
+            : koreanErrorMessage(error, "대지를 삭제하지 못했습니다. 목록을 다시 확인해 주세요."), true);
           requestCloudRefresh();
           return;
         }
@@ -19530,7 +19534,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         const images = forecastImagesForOutput(board);
         if (images.length > forecast.images.length) return { ...forecast, images };
       } catch (error) {
-        return { ...forecast, error: forecast.error || error.message };
+        return { ...forecast, error: forecast.error || koreanErrorMessage(error, "보관된 기상청 예보 이미지 원본을 확인해 주세요.") };
       }
       return forecast;
     }
