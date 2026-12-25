@@ -17537,6 +17537,11 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         return;
       }
       if (action === "warm-hold") {
+        // 사진이 있는 일차는 양생한 날이라 대기를 켜지 않습니다(서중 우천 대기와 같음). 이미 켜진 대기는 풉니다.
+        if (previousPhoto?.warmHold !== true && hasPhotoAttachment(previousPhoto)) {
+          report("사진이 등록된 일차는 사진 삭제 후 양생 대기로 변경해 주세요.");
+          return;
+        }
         const photo = usePhotoSlot(board, index);
         if (photo.warmHold === true) {
           delete photo.warmHold;
