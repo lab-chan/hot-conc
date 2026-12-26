@@ -22,6 +22,7 @@ const DAY_SLOT_EXTRA_HIDDEN_STORAGE_KEY = "concrete-photo-board-ui:day-slot-extr
 const DAY_SLOT_LABELS_STORAGE_KEY = "concrete-photo-board-ui:day-slot-labels";
 const BOARD_SETTINGS_FALLBACK_PREFIX = "concrete-photo-board-ui:board-settings:";
 const STORAGE_CLEANUP_QUEUE_KEY = "concrete-photo-board-ui:storage-cleanup-queue";
+const UNCONFIRMED_PHOTO_PATHS_KEY = "concrete-photo-board-ui:unconfirmed-photo-paths";
 const PHOTO_TYPES = {
   CURING: "curing",
   TEMPERATURE: "temperature",
@@ -144,6 +145,10 @@ const JSPDF_URL = "./assets/jspdf.umd.min.js?v=2.5.2";
 const SCRIPT_LOAD_TIMEOUT_MS = 10000;
 const PRINT_PHOTO_LOAD_TIMEOUT_MS = 15000;
 const SHARED_BOARD_READ_TIMEOUT_MS = 15_000;
+const SHARED_WRITE_TIMEOUT_MS = 30_000;
+const SHARED_UPLOAD_TIMEOUT_MS = 120_000;
+const SHARED_REQUEST_TIMEOUT_MESSAGE = "Shared request timed out.";
+const LATE_PHOTO_WRITE_LIMIT_MS = 60 * 60 * 1000;
 const WEATHER_FUNCTION_NAME = "kma-weather";
 const WEATHER_STATION_ID = "494";
 const WEATHER_STATION_NAME = "세종고운 AWS";
@@ -431,6 +436,7 @@ let currentCloudRead = null;
 let currentCloudBoardDateIssue = null;
 let isCreatingBoard = false;
 let pendingCloudBoardDraft = null;
+let isCorrectingNewBoard = false;
 let cloudBoardLoadSequence = 0;
 let entryLoadSequence = 0;
 let photoMutationSequence = 0;
@@ -1751,6 +1757,7 @@ async function setupCloudMode(enableWorkspace) {
     return loaded;
   });
   flushStorageCleanupQueue().catch(console.warn);
+  void settleUnconfirmedPhotoPaths();
   if (!linkedCode) {
     enableWorkspace();
   } else {
@@ -1803,8 +1810,11 @@ async function setupCloudMode(enableWorkspace) {
       issues.push("선택한 사진대지의 최신 사진 목록을 확인하지 못했습니다. 목록에서 다시 선택해 주세요.");
     }
   }
-  if (state.boardId && !getCurrentCloudReadBlockReason()) {
+  // 대지 없이 시작해도 다른 기기의 새 대지가 목록에 나오게 구독합니다. 링크 대지를 못 읽어 구독을 미루면, 나중에 구독할 때 그사이 목록 변경을 다시 읽습니다.
+  if (!getCurrentCloudReadBlockReason()) {
     await subscribeToChanges().catch(console.warn);
+  } else {
+    realtimeNeedsReconcile = true;
   }
   if (startupBoardToken === boardLoadToken && (isInitializing || issues.length)) setSyncStatus(issues.join("\n"));
   renderBrowserLocalRecords();
@@ -2106,6 +2116,23 @@ async function readSharedBoardQuery(query) {
   }
 }
 
+// 서버 쓰기를 끝없이 기다리지 않습니다. 시간이 지나면 응답이 끊긴 것과 같은 오류로 끝내고, 들어갔는지는 부른 쪽이 서버를 읽어 확인합니다.
+async function withSharedRequestLimit(request, timeoutMs = SHARED_WRITE_TIMEOUT_MS) {
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  let timer;
+  const limit = new Promise((_, reject) => {
+    timer = window.setTimeout(() => {
+      reject(new Error(SHARED_REQUEST_TIMEOUT_MESSAGE));
+      controller?.abort();
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([controller && request?.abortSignal ? request.abortSignal(controller.signal) : request, limit]);
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 async function takeStartupSummerDetail(early, code) {
   if (early?.code !== code || early.client !== dbClient || Date.now() - early.started >= SHARED_BOARD_READ_TIMEOUT_MS) return null;
   try {
@@ -2198,19 +2225,19 @@ async function loadCloudBoard(options = {}) {
     if (boardSettingsColumnAvailable !== false) {
       createPayload.settings = normalizeBoardSettings(state.settings);
     }
-    let { data: created, error: insertError } = await dbClient
+    let { data: created, error: insertError } = await withSharedRequestLimit(dbClient
       .from("photo_boards")
       .insert(createPayload)
       .select("*, photo_entries(*)")
-      .single();
+      .single());
     if (insertError && Object.prototype.hasOwnProperty.call(createPayload, "settings") && isMissingBackendFeature(insertError, "settings")) {
       boardSettingsColumnAvailable = false;
       delete createPayload.settings;
-      ({ data: created, error: insertError } = await dbClient
+      ({ data: created, error: insertError } = await withSharedRequestLimit(dbClient
         .from("photo_boards")
         .insert(createPayload)
         .select("*, photo_entries(*)")
-        .single());
+        .single()));
     }
 
     if (!isCurrentLoad()) return null;
@@ -2866,6 +2893,11 @@ function scheduleRealtimeReconnect() {
 
 function resumeRealtimeSync(checkServer = false) {
   if (!dbClient) return;
+  if (checkServer && navigator.onLine) {
+    // 끊긴 동안 못 보낸 부위를 다시 보냅니다. 그사이 다른 기기가 고쳤으면 여느 자동 저장처럼 덮지 않고 남겨 둡니다.
+    if (state.shareCode && isMetaInputDirty()) queueMetaSave();
+    void settleUnconfirmedPhotoPaths();
+  }
   if (checkServer || realtimeNeedsReconcile) {
     scheduleRealtimeRefresh({ refreshCurrentBoard: true, refreshList: true });
   } else if (pendingRealtimeRefresh && !document.hidden && navigator.onLine) {
@@ -3143,6 +3175,37 @@ function normalizeMetaSaveOptions(options = {}) {
   };
 }
 
+// 응답을 받지 못한 부위 저장(대지 → 보낸 버전과 값). 서버에 늦게라도 들어갔는지 알아보는 데 씁니다.
+const unconfirmedMetaSaves = new Map();
+
+function getUnconfirmedMetaSaves(boardId, baseUpdatedAt) {
+  const pending = unconfirmedMetaSaves.get(boardId);
+  return pending && pending.baseUpdatedAt === (baseUpdatedAt || "") ? pending.saves : [];
+}
+
+function rememberUnconfirmedMetaSave(context, baseUpdatedAt, fields) {
+  const saves = getUnconfirmedMetaSaves(context.boardId, baseUpdatedAt).concat({ values: { ...context }, fields });
+  unconfirmedMetaSaves.set(context.boardId, { baseUpdatedAt: baseUpdatedAt || "", saves });
+}
+
+async function readSharedBoardMeta(boardId) {
+  const columns = "id, project_name, pour_part, pour_date, updated_at" + (boardSettingsColumnAvailable === true ? ", settings, deleted_at" : "");
+  try {
+    const { data, error } = await withSharedRequestLimit(
+      dbClient.from("photo_boards").select(columns).eq("id", boardId).maybeSingle(), SHARED_BOARD_READ_TIMEOUT_MS);
+    return !error && data?.id === boardId && data.updated_at && !isDeletedBoardRecord(data) ? data : null;
+  } catch (error) {
+    console.warn("Shared board readback failed", error);
+    return null;
+  }
+}
+
+function sharedMetaFieldMatches(row, field, value) {
+  if (field === "projectName") return normalizeProjectName(row.project_name || DEFAULT_PROJECT_NAME) === normalizeProjectName(value || DEFAULT_PROJECT_NAME);
+  if (field === "pourPart") return normalizePourPartValue(row.pour_part) === normalizePourPartValue(value);
+  return String(row.pour_date || "") === String(value || "");
+}
+
 async function saveMetaOnce(options = {}) {
   const silent = options.silent === true;
   const allowConfirm = options.allowConfirm !== false && !silent;
@@ -3210,7 +3273,10 @@ async function saveMetaOnce(options = {}) {
 
   const hasRecordedEvidence = countPhotoEntries(state.entries || {}) > 0 ||
     getEntryItems(state.entries || {}).some(({ entry }) => isBoardRainHoldEntry(entry));
-  if (hasRecordedEvidence && metaChangedFromSynced(saveContext, syncedAtStart)) {
+  // 확인을 거쳐 보냈으나 응답을 받지 못한 같은 내용은 자동 저장에서 다시 묻지 않고 보냅니다.
+  const confirmedBefore = !allowConfirm && getUnconfirmedMetaSaves(saveContext.boardId, syncedAtStart.updatedAt)
+    .some(({ values }) => !isMetaDirty(values, saveContext));
+  if (hasRecordedEvidence && !confirmedBefore && metaChangedFromSynced(saveContext, syncedAtStart)) {
     if (!allowConfirm) return;
     const ok = await confirmDangerousAction({
       title: "사진대지 정보 변경",
@@ -3249,16 +3315,41 @@ async function saveMetaOnce(options = {}) {
       const selectColumns = boardSettingsColumnAvailable === true
         ? "project_name, pour_part, pour_date, updated_at, settings"
         : "project_name, pour_part, pour_date, updated_at";
-      return query
-        .select(selectColumns)
-        .maybeSingle();
+      try {
+        return await withSharedRequestLimit(query
+          .select(selectColumns)
+          .maybeSingle());
+      } catch (requestError) {
+        return { data: null, error: requestError };
+      }
     };
+    const changedFields = Object.keys(dirtyFields).filter((field) => dirtyFields[field]);
+    // 응답만 끊기고 서버에는 들어간 저장이면 서버의 내용이 방금 보낸 내용과 같습니다.
+    const matchesSentMeta = (row) => Boolean(row) && changedFields.every((field) => sharedMetaFieldMatches(row, field, saveContext[field]));
 
     let overwroteSaveConflict = false;
+    let confirmedByRead = false;
     let appliedRemoteSettings = false;
     let { data: savedBoard, error } = await saveCloudMeta({
       expectedUpdatedAt: syncedAtStart.updatedAt || "",
     });
+    if (!savedBoard && !isExplicitWriteDenied(error)) {
+      let current = await readSharedBoardMeta(saveContext.boardId);
+      // 앞서 응답을 못 받은 이 기기의 저장이 들어간 뒤 더 고친 경우: 서버가 그 내용 그대로면 그 버전으로 이어서 저장합니다.
+      const earlierSave = current && !error && !matchesSentMeta(current) &&
+        getUnconfirmedMetaSaves(saveContext.boardId, syncedAtStart.updatedAt).some(({ values, fields }) =>
+          changedFields.every((field) => sharedMetaFieldMatches(current, field, fields[field] ? values[field] : syncedAtStart[field])));
+      if (earlierSave) {
+        ({ data: savedBoard, error } = await saveCloudMeta({ expectedUpdatedAt: current.updated_at }));
+        confirmedByRead = Boolean(savedBoard);
+        if (error && !isExplicitWriteDenied(error)) current = await readSharedBoardMeta(saveContext.boardId);
+      }
+      if (!savedBoard && matchesSentMeta(current)) {
+        savedBoard = current;
+        error = null;
+        confirmedByRead = true;
+      }
+    }
 
     const hasSaveConflict = !error && !savedBoard;
     if (hasSaveConflict) {
@@ -3290,9 +3381,17 @@ async function saveMetaOnce(options = {}) {
 
       overwroteSaveConflict = true;
       ({ data: savedBoard, error } = await saveCloudMeta({ checkRevision: false }));
+      if (error && !isExplicitWriteDenied(error)) {
+        const current = await readSharedBoardMeta(saveContext.boardId);
+        if (matchesSentMeta(current)) {
+          savedBoard = current;
+          error = null;
+        }
+      }
     }
 
     if (error || !savedBoard) {
+      if (error && !isExplicitWriteDenied(error)) rememberUnconfirmedMetaSave(saveContext, syncedAtStart.updatedAt, dirtyFields);
       console.error(error);
       showToast("사진대지 정보 저장에 실패했습니다.");
       return;
@@ -3304,6 +3403,14 @@ async function saveMetaOnce(options = {}) {
       pourDate: savedBoard.pour_date || saveContext.pourDate,
       updatedAt: savedBoard.updated_at || syncedAtStart.updatedAt || "",
     };
+    unconfirmedMetaSaves.delete(saveContext.boardId);
+    if (confirmedByRead && isCurrentBoard(saveContext) && Object.prototype.hasOwnProperty.call(savedBoard, "settings")) {
+      // 다시 읽은 판에 다른 기기의 일차 설정 변경도 들어 있으면 버전만 따라가지 않고 설정도 함께 받습니다.
+      const pendingSettings = Array.from(pendingBoardSettingsContexts)
+        .find((context) => context.boardId === saveContext.boardId && !context.cancelled);
+      overwroteSaveConflict = JSON.stringify(normalizeBoardSettings(savedBoard.settings)) !==
+        JSON.stringify(normalizeBoardSettings(pendingSettings ? pendingSettings.previous : state.settings));
+    }
     publishSharedSummerBoardChange(saveContext.shareCode);
     clearMetaDraftIfMatches(saveContext.shareCode, saveContext);
     rebaseMetaDraftRevision(saveContext.shareCode, syncedAtStart.updatedAt, savedMeta.updatedAt);
@@ -3699,13 +3806,13 @@ async function requestCheckedSharedPhotoMutation(args, expected, remaining = nul
   if (checkedPhotoRpcUnavailableClient === client) return { unavailable: true };
   const name = "save_photo_entry_atomic_v2";
   try {
-    const { data, error } = await client.rpc(name, {
+    const { data, error } = await withSharedRequestLimit(client.rpc(name, {
       ...args,
       p_expected_entry_id: expected.entryId,
       p_expected_entry_updated_at: expected.entryUpdatedAt,
       p_expected_board_updated_at: expected.boardUpdatedAt,
       p_remaining_day_slots: remaining,
-    });
+    }));
     // Only the API's explicit missing-function response permits a legacy write.
     if (error?.code === "PGRST202" && `${error.message || ""} ${error.details || ""}`.includes(name)) {
       checkedPhotoRpcUnavailableClient = client;
@@ -3719,11 +3826,11 @@ async function requestCheckedSharedPhotoMutation(args, expected, remaining = nul
 
 async function readSharedPhotoMutationState(client, boardId, day, includeSettings = true) {
   const columns = includeSettings ? "id, settings, updated_at, photo_entries(*)" : "id, updated_at, photo_entries(*)";
-  const { data: board, error } = await client.from("photo_boards")
+  const { data: board, error } = await withSharedRequestLimit(client.from("photo_boards")
     .select(columns)
     .eq("id", boardId)
     .eq("photo_entries.day_no", Number(day))
-    .maybeSingle();
+    .maybeSingle(), SHARED_BOARD_READ_TIMEOUT_MS);
   if (error) throw error;
   if (board?.id !== boardId || !Array.isArray(board.photo_entries) || board.photo_entries.length > 1) {
     throw new Error("Shared photo slot readback identity could not be confirmed.");
@@ -3744,6 +3851,22 @@ async function checkLegacySharedPhotoVersion(client, boardId, day, expected) {
   } catch (error) {
     console.warn("Shared photo preflight failed", error);
     return false;
+  }
+}
+
+// 대지 버전만 바뀌고(다른 기기의 부위·일차 설정, 이 기기의 일차 추가) 이 일차는 처음 본 그대로면 새 대지 버전을 돌려줍니다.
+// 일차가 바뀌었거나 다른 기기가 그 일차를 없앴으면 null(예전처럼 거절).
+async function readUnchangedPhotoSlotVersion(client, boardId, day, expected) {
+  try {
+    const { board, entry } = await readSharedPhotoMutationState(client, boardId, day, boardSettingsColumnAvailable !== false);
+    const slots = board.settings?.daySlots;
+    if (!board.updated_at || board.updated_at === expected.boardUpdatedAt ||
+        (entry?.id || null) !== expected.entryId || (entry?.updated_at || null) !== expected.entryUpdatedAt ||
+        (Array.isArray(slots) && !slots.map(Number).includes(Number(day)) && !(entry && hasDaySlotData(cloudRowToEntry(entry))))) return null;
+    return { ...expected, boardUpdatedAt: board.updated_at };
+  } catch (error) {
+    console.warn("Shared photo slot could not be rechecked", error);
+    return null;
   }
 }
 
@@ -3768,9 +3891,35 @@ async function persistEntryAtomically(day, photoType, entry, patch = null) {
     p_rain_hold: rainHold,
     p_mutate_photo: Boolean(patch?.photo),
   };
-  const expected = await followOwnSharedBoardVersion(patch?.expectedSharedVersion || captureSharedPhotoVersion(entry), state.shareCode);
-  const checked = await requestCheckedSharedPhotoMutation(args, expected);
+  let expected = await followOwnSharedBoardVersion(patch?.expectedSharedVersion || captureSharedPhotoVersion(entry), state.shareCode);
+  let checked = await requestCheckedSharedPhotoMutation(args, expected);
+  // 사진 넣기·우천만 다시 보냅니다. 사진 삭제는 예전처럼 거절하고 확인을 받습니다.
+  const canFollowBoard = !patch?.photo || Boolean(patch.photo.photoPath);
+  for (let retry = 0; retry < 3 && canFollowBoard && !checked.error && checked.result?.status === "conflict"; retry += 1) {
+    const current = await readUnchangedPhotoSlotVersion(client, requestedBoardId, day, expected);
+    if (!current || dbClient !== client || state.boardId !== requestedBoardId) break;
+    expected = current;
+    scheduleRealtimeRefresh({ refreshCurrentBoard: true });
+    checked = await requestCheckedSharedPhotoMutation(args, expected);
+  }
   let { result, error } = checked;
+  // 저장 여부를 응답으로 알 수 없을 때 남을 수 있는 파일(새로 올린 것, 바뀐 옛것)을 적어 두고 나중에 서버를 읽어 정리합니다.
+  const keepUnconfirmedPaths = (confirmed) => {
+    if (!patch?.photo) return;
+    const observedPath = entry?.cloudEntryId && entry.cloudEntryId === expected.entryId && entry.cloudEntryUpdatedAt === expected.entryUpdatedAt
+      ? getTypedPhoto(entry, photoType).photoPath || "" : "";
+    const newPath = patch.photo.photoPath || "";
+    const path = confirmed ? observedPath : newPath || observedPath;
+    if (!path || (confirmed && path === newPath)) return;
+    addUnconfirmedPhotoPath({
+      path,
+      oldPath: !confirmed && newPath && observedPath !== newPath ? observedPath : "",
+      boardId: requestedBoardId,
+      day: Number(day),
+      expected: checked.unavailable ? null : expected,
+      at: Date.now(),
+    });
+  };
   if (checked.unavailable) {
     if (atomicPhotoRpcAvailable === false) {
       return { supported: true, saved: false, backendUpgradeRequired: true, cleanupSafe: true };
@@ -3781,7 +3930,7 @@ async function persistEntryAtomically(day, photoType, entry, patch = null) {
       return { supported: true, saved: false, conflict: true, cleanupSafe: true };
     }
     try {
-      const response = await client.rpc("save_photo_entry_atomic", args);
+      const response = await withSharedRequestLimit(client.rpc("save_photo_entry_atomic", args));
       error = response.error;
       result = Array.isArray(response.data) ? response.data[0] : response.data;
     } catch (requestError) {
@@ -3807,6 +3956,7 @@ async function persistEntryAtomically(day, photoType, entry, patch = null) {
       return { supported: true, saved: false, oldPhotoPath: "", cleanupSafe: true };
     }
     const verification = await verifyCloudEntryWrite(day, requestedBoardId, photoType, patch);
+    keepUnconfirmedPaths(verification.confirmed);
     return {
       supported: true,
       saved: verification.confirmed,
@@ -3819,6 +3969,7 @@ async function persistEntryAtomically(day, photoType, entry, patch = null) {
   if (!isCloudEntryForRequest(row, requestedBoardId, day) ||
       (expected.entryId && row.id !== expected.entryId) || !cloudEntryMatchesPatch(row, photoType, patch)) {
     const verification = await verifyCloudEntryWrite(day, requestedBoardId, photoType, patch);
+    keepUnconfirmedPaths(verification.confirmed);
     return { supported: true, saved: verification.confirmed, oldPhotoPath: "", cleanupSafe: verification.cleanupSafe };
   }
   if (state.boardId === requestedBoardId) {
@@ -3849,12 +4000,12 @@ function cloudEntryMatchesPatch(row, photoType, patch) {
 async function verifyCloudEntryWrite(day, boardId, photoType, patch) {
   if (!dbClient || !boardId || !patch) return { confirmed: false, cleanupSafe: false };
   try {
-    const { data: row, error } = await dbClient
+    const { data: row, error } = await withSharedRequestLimit(dbClient
       .from("photo_entries")
       .select("*")
       .eq("board_id", boardId)
       .eq("day_no", day)
-      .maybeSingle();
+      .maybeSingle(), SHARED_BOARD_READ_TIMEOUT_MS);
     if (error) throw error;
     if (!row) {
       // 행 부재만으로는 삭제 완료와 조회 권한으로 숨겨진 행을 구분할 수 없습니다.
@@ -4232,7 +4383,9 @@ async function handlePhotoUpload(photoType, day, file) {
     if (image?.newPath && !committed && !photoPatch?.keepNewPathOnFailure) {
       await cleanupNewPhotoPath(image.newPath);
     }
-    showToast("사진 등록에 실패했습니다. 다른 사진이나 JPG 사진으로 다시 시도해 주세요.");
+    showToast(error?.uploadUnreachable
+      ? "사진 등록에 실패했습니다. 연결 상태를 확인한 뒤 다시 시도해 주세요."
+      : "사진 등록에 실패했습니다. 다른 사진이나 JPG 사진으로 다시 시도해 주세요.");
     return false;
   } finally {
     await endPhotoMutation();
@@ -4285,6 +4438,8 @@ async function handlePhotoSelection(photoType, startDay, files) {
 
   let completed = 0;
   let failed = 0;
+  let uploadUnreachable = false;
+  let uploadTimedOut = false;
   const failedSlots = [];
   const startLabel = getPhotoSlotLabel(placements[0].day, normalizedType);
   beginPhotoMutation();
@@ -4292,6 +4447,12 @@ async function handlePhotoSelection(photoType, startDay, files) {
     assertPhotoUploadContext(uploadContext);
     showToast(`${startLabel}부터 ${typeConfig.label} 사진 ${placements.length}장을 등록하는 중입니다.`);
     for (const { day, file, expectedSharedVersion } of placements) {
+      // 앞 사진 올리기가 제한 시간까지 응답이 없었으면 남은 사진마다 다시 기다리지 않습니다.
+      if (uploadTimedOut) {
+        failed += 1;
+        failedSlots.push(getPhotoSlotLabel(day, normalizedType));
+        continue;
+      }
       let image = null;
       let committed = false;
       let photoPatch = null;
@@ -4325,6 +4486,8 @@ async function handlePhotoSelection(photoType, startDay, files) {
           await cleanupNewPhotoPath(image.newPath);
         }
         failed += 1;
+        uploadUnreachable ||= Boolean(error?.uploadUnreachable);
+        uploadTimedOut ||= Boolean(error?.uploadTimedOut);
         failedSlots.push(getPhotoSlotLabel(day, normalizedType));
       }
     }
@@ -4332,7 +4495,7 @@ async function handlePhotoSelection(photoType, startDay, files) {
     const listSelection = await syncCurrentBoardIntoList();
     renderAll({ listSelection });
 
-    const failedText = failed > 0 ? ` ${failedSlots.join(", ")} 등록 실패. 뒤 사진의 일차는 변경하지 않았습니다.` : "";
+    const failedText = failed > 0 ? ` ${failedSlots.join(", ")} 등록 실패. 뒤 사진의 일차는 변경하지 않았습니다.${uploadUnreachable ? " 연결 상태를 확인한 뒤 다시 시도해 주세요." : ""}` : "";
     const doneText = completed > 0
       ? `${typeConfig.label} 사진 ${completed}장을 등록했습니다.`
       : `${typeConfig.label} 사진을 등록하지 못했습니다.`;
@@ -4401,21 +4564,27 @@ async function preparePhotoEntry(photoType, day, file) {
     const objectId = `${Date.now()}${String(random).padStart(9, "0")}`;
     const path = `${uploadContext.shareCode}/${normalizedType}/day-${day}-${objectId}.jpg`;
     let uploadError = null;
+    let uploadUnreachable = false;
     try {
-      ({ error: uploadError } = await uploadContext.client.storage
+      ({ error: uploadError } = await withSharedRequestLimit(uploadContext.client.storage
         .from(config.bucket)
         .upload(path, blob, {
           contentType: "image/jpeg",
           cacheControl: PHOTO_CACHE_CONTROL_SECONDS,
           upsert: false,
-        }));
+        }), SHARED_UPLOAD_TIMEOUT_MS));
+      uploadUnreachable = uploadError?.name === "StorageUnknownError";
     } catch (requestError) {
       uploadError = requestError;
+      uploadUnreachable = true;
     }
 
     if (uploadError) {
       // upsert:false 충돌은 이 시도에서 만든 파일이 아닙니다. 기존 원본은 지우지 않습니다.
       if (!isExistingStorageObjectError(uploadError)) await cleanupNewPhotoPath(path, uploadContext.client);
+      if (uploadUnreachable) throw Object.assign(new Error("Photo upload did not reach the server.", { cause: uploadError }), {
+        uploadUnreachable, uploadTimedOut: uploadError?.message === SHARED_REQUEST_TIMEOUT_MESSAGE,
+      });
       throw uploadError;
     }
     newPath = path;
@@ -4444,7 +4613,7 @@ async function preparePhotoEntry(photoType, day, file) {
 async function cleanupOldPhotoPath(oldPath, newPath) {
   if (!dbClient || !oldPath || oldPath === newPath) return;
   try {
-    const { data, error } = await dbClient.storage.from(config.bucket).remove([oldPath]);
+    const { data, error } = await withSharedRequestLimit(dbClient.storage.from(config.bucket).remove([oldPath]));
     if (error || !data?.some((item) => item.name === oldPath)) {
       queueStorageCleanupPath(oldPath);
       console.warn("Replaced photo storage cleanup failed", error);
@@ -4458,7 +4627,7 @@ async function cleanupOldPhotoPath(oldPath, newPath) {
 async function cleanupNewPhotoPath(newPath, client = dbClient) {
   if (!client || !newPath) return;
   try {
-    const { data, error } = await client.storage.from(config.bucket).remove([newPath]);
+    const { data, error } = await withSharedRequestLimit(client.storage.from(config.bucket).remove([newPath]));
     if (error || !data?.some((item) => item.name === newPath)) {
       queueStorageCleanupPath(newPath);
       console.warn("Failed photo upload cleanup failed", error);
@@ -4467,6 +4636,55 @@ async function cleanupNewPhotoPath(newPath, client = dbClient) {
     queueStorageCleanupPath(newPath);
     console.warn("Failed photo upload cleanup failed", error);
   }
+}
+
+function readUnconfirmedPhotoPaths() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(UNCONFIRMED_PHOTO_PATHS_KEY) || "[]");
+    return Array.isArray(saved) ? saved.filter((item) => item?.path && item.boardId) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeUnconfirmedPhotoPaths(items) {
+  try {
+    if (items.length) localStorage.setItem(UNCONFIRMED_PHOTO_PATHS_KEY, JSON.stringify(items));
+    else localStorage.removeItem(UNCONFIRMED_PHOTO_PATHS_KEY);
+  } catch (error) {
+    console.warn("Could not save unconfirmed photo paths", error);
+  }
+}
+
+function addUnconfirmedPhotoPath(item) {
+  writeUnconfirmedPhotoPaths(readUnconfirmedPhotoPaths().filter(({ path }) => path !== item.path).concat(item));
+}
+
+let unconfirmedPhotoPathWork = Promise.resolve();
+
+// 저장 여부를 모르는 사진 파일은 서버를 읽어, 어느 일차도 쓰지 않고 앞으로도 쓰일 수 없을 때만 지웁니다. 늦게 도착할 수 있는
+// 저장은 보낸 버전이 서버와 그대로일 때만 들어가므로, 대지·일차 버전이 바뀌었거나 대지가 없거나 한 시간이 지났으면 끝난 것입니다.
+function settleUnconfirmedPhotoPaths() {
+  unconfirmedPhotoPathWork = unconfirmedPhotoPathWork.then(async () => {
+    const client = dbClient;
+    if (!client) return;
+    for (const item of readUnconfirmedPhotoPaths()) {
+      const { data: board, error } = await withSharedRequestLimit(client.from("photo_boards")
+        .select("id, updated_at, photo_entries(*)").eq("id", item.boardId).maybeSingle(), SHARED_BOARD_READ_TIMEOUT_MS);
+      if (error) return;
+      if (board !== null && (board?.id !== item.boardId || !Array.isArray(board.photo_entries))) continue;
+      const rows = board?.photo_entries || [];
+      const isUsed = (path) => JSON.stringify(rows).includes(path);
+      const entry = rows.find((row) => Number(row.day_no) === item.day);
+      if (board && Date.now() - item.at < LATE_PHOTO_WRITE_LIMIT_MS && (!item.expected || (
+        board.updated_at === item.expected.boardUpdatedAt && (entry?.id || null) === item.expected.entryId &&
+        (entry?.updated_at || null) === item.expected.entryUpdatedAt))) continue;
+      const unusedPath = isUsed(item.path) ? item.oldPath : item.path;
+      if (unusedPath && !isUsed(unusedPath)) await cleanupNewPhotoPath(unusedPath, client);
+      writeUnconfirmedPhotoPaths(readUnconfirmedPhotoPaths().filter(({ path }) => path !== item.path));
+    }
+  }).catch((error) => console.warn("Unconfirmed photo paths could not be checked", error));
+  return unconfirmedPhotoPathWork;
 }
 
 function queueStorageCleanupPath(path) {
@@ -4713,7 +4931,7 @@ function isNewBoardDraft() {
 }
 
 function canEditPourDate() {
-  return isAdminMode || isNewBoardDraft();
+  return isAdminMode || isNewBoardDraft() || isCorrectingNewBoard;
 }
 
 function restoreLockedPourDate() {
@@ -5484,7 +5702,22 @@ async function persistBoardSettingsChange(context) {
       query = context.updatedAt
         ? query.eq("updated_at", context.updatedAt)
         : query.is("updated_at", null);
-      const result = await query.select("id, settings, updated_at").maybeSingle();
+      let result;
+      let boardMetaChanged = false;
+      try {
+        result = await withSharedRequestLimit(query.select("id, settings, updated_at").maybeSingle());
+      } catch (requestError) {
+        result = { data: null, error: requestError };
+      }
+      if (result.error && !isExplicitWriteDenied(result.error) && !isMissingBackendFeature(result.error, "settings")) {
+        // 응답만 끊기고 서버에는 들어갔는지 다시 읽어 봅니다.
+        const current = await readSharedBoardMeta(context.boardId);
+        if (current?.settings && JSON.stringify(normalizeBoardSettings(current.settings)) === JSON.stringify(normalizeBoardSettings(context.next))) {
+          result = { data: current, error: null };
+          // 그 뒤 다른 기기가 부위 등을 고쳤으면 화면이 옛 부위이므로 버전만 따라가지 않고 새로 읽습니다.
+          boardMetaChanged = !["projectName", "pourPart", "pourDate"].every((field) => sharedMetaFieldMatches(current, field, lastSyncedMeta[field]));
+        }
+      }
       if (context.cancelled) {
         const affectsCurrentBoard = state.shareCode === context.shareCode && state.boardId === context.boardId;
         scheduleRealtimeRefresh({ refreshCurrentBoard: affectsCurrentBoard, refreshList: !affectsCurrentBoard });
@@ -5504,8 +5737,10 @@ async function persistBoardSettingsChange(context) {
           const savedUpdatedAt = result.data.updated_at || requestedUpdatedAt;
           rebasePendingBoardSettingsContexts(context.boardId, context.updatedAt, savedUpdatedAt);
           const board = boardList.find((item) => item.shareCode === context.shareCode);
-          if (board) board.updatedAt = savedUpdatedAt;
-          if (state.shareCode === context.shareCode && state.boardId === context.boardId) {
+          if (board && !boardMetaChanged) board.updatedAt = savedUpdatedAt;
+          if (boardMetaChanged) {
+            scheduleRealtimeRefresh({ refreshCurrentBoard: true, refreshList: true });
+          } else if (state.shareCode === context.shareCode && state.boardId === context.boardId) {
             rebaseMetaDraftRevision(context.shareCode, context.updatedAt, savedUpdatedAt);
             state.updatedAt = savedUpdatedAt;
             lastSyncedMeta = { ...lastSyncedMeta, updatedAt: savedUpdatedAt };
@@ -6473,6 +6708,7 @@ function beginPhotoMutation() {
 async function endPhotoMutation() {
   activePhotoMutationCount = Math.max(0, activePhotoMutationCount - 1);
   await flushPendingRealtimeRefresh();
+  if (dbClient && readUnconfirmedPhotoPaths().length) await settleUnconfirmedPhotoPaths();
 }
 
 function shouldDeferRealtimeRefresh() {
@@ -7909,10 +8145,11 @@ function bindWorkspaceLibrary(season, render, createBoard, guardNavigation, init
     bindOppositeBoardInventoryUpdates(initialRefresh, refresh, notify => bindWorkspaceBoardChanges(sharedSummerBoardChangeKey, notify), ids =>
       sharedSummerInventory ? readChangedInactiveSharedSummerBoards(sharedSummerInventory, ids) : null);
   }
-  const recheckRainHolds = (fromDate) => {
+  // The day's total can still be raised by the server until 10:00, so the morning check reads a settled day again.
+  const recheckRainHolds = (fromDate, { settled = false } = {}) => {
     if (weatherLoadState === "idle" || weatherLoadState === "loading" || !getWeatherFunctionUrl()) return;
     const today = getSeoulTodayDateKey();
-    const isUnsettledHold = date => date >= fromDate && date < today && !getWeatherRecord(date)?.isFinal;
+    const isUnsettledHold = date => date >= fromDate && date < today && (settled || !getWeatherRecord(date)?.isFinal);
     const needsRecheck = season === "seojung"
       ? [state, ...boardList].some(board => getBoardCuringRecords(board).rainHoldDates.some(isUnsettledHold))
       : otherSeasonBoards.some(board => board.rainHoldDates?.some(isUnsettledHold));
@@ -7937,7 +8174,7 @@ function bindWorkspaceLibrary(season, render, createBoard, guardNavigation, init
   const checkMorningRain = ({ previousDate, checkAfter }) => {
     if (weatherRequestStartedAt >= checkAfter) return;
     if (weatherLoadState === "loading") pendingMorningRainCheck = { previousDate, checkAfter };
-    else recheckRainHolds(previousDate);
+    else recheckRainHolds(previousDate, { settled: true });
   };
   window.addEventListener("workspace-morning-rain-check", ({ detail }) => checkMorningRain(detail));
   window.addEventListener("workspace-summer-weather-settled", () => {
@@ -11024,22 +11261,46 @@ function prependCreatedSummerBoard(board, view) {
 // 20261213-2 nothing checked for one already there; none was doubled on 2026-12-13, but nothing stopped it. As for
 // 한중 (20261210-4), a live board of the same site, pour date and part (spaces ignored) is opened instead of a second one. A failed read does not
 // stop the new board: making it needs the same connection, and a refused board would lose what was typed.
-async function findSameSummerBoard(meta) {
+async function findSameSummerBoards(meta) {
   const part = normalizePourPartValue(meta.pourPart).replace(/\s+/gu, "");
-  if (!dbClient || !part || !isValidDateKey(meta.pourDate)) return "";
+  if (!dbClient || !part || !isValidDateKey(meta.pourDate)) return [];
   try {
     const { data, error } = await readSharedBoardQuery(dbClient.from("photo_boards")
-      .select("share_code, project_name, pour_part").eq("pour_date", meta.pourDate).is("deleted_at", null).limit(500));
-    if (error || !Array.isArray(data)) return "";
+      .select("id, share_code, project_name, pour_part, created_at").eq("pour_date", meta.pourDate).is("deleted_at", null).limit(500));
+    if (error || !Array.isArray(data)) return [];
     const hidden = loadHiddenBoardCodes();
-    const match = data.find(row => row?.share_code && !hidden.has(String(row.share_code)) &&
+    return data.filter(row => row?.share_code && !hidden.has(String(row.share_code)) &&
       normalizeProjectName(row.project_name) === meta.projectName &&
-      normalizePourPartValue(row.pour_part).replace(/\s+/gu, "") === part);
-    return match ? String(match.share_code) : "";
+      normalizePourPartValue(row.pour_part).replace(/\s+/gu, "") === part).sort(compareSummerBoardCreation);
   } catch (error) {
     console.warn(error);
-    return "";
+    return [];
   }
+}
+
+// 먼저 만들어진 대지가 앞(서버 시각, 같으면 ID). 마이크로초까지 견주려고 시간대 표시를 뗀 글자로 봅니다.
+function compareSummerBoardCreation(a, b) {
+  const time = (board) => String(board.created_at || "").replace(/(?:Z|[+-]\d\d(?::?\d\d)?)$/, "");
+  return time(a) < time(b) ? -1 : time(a) > time(b) ? 1 : String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0;
+}
+
+// 두 기기가 거의 동시에 만들어 겹친 대지 중 방금 이 기기가 만든 빈 대지를 × 삭제와 같은 단계로 지웁니다.
+// 사진·우천 기록이 하나라도 있거나 확인하지 못하면 지우지 않습니다.
+async function discardOwnEmptySummerBoard(boardId, shareCode) {
+  try {
+    if (activePhotoMutationCount > 0 || (await loadCloudBoardEntriesForDeletion(boardId)).length) return false;
+    if (activePhotoMutationCount > 0) return false;
+    const result = await deleteCloudBoardTarget({ boardId, shareCode, entries: {} });
+    if (!result.deleted) return result.status === "unknown";
+  } catch (error) {
+    console.warn("Duplicate new board was kept", error);
+    return false;
+  }
+  saveHiddenBoardCode(shareCode);
+  publishSharedSummerBoardChange(shareCode);
+  boardList = boardList.filter((board) => board.shareCode !== shareCode);
+  renderBoardList();
+  return true;
 }
 
 async function createNewBoard() {
@@ -11085,18 +11346,29 @@ async function createNewBoard() {
     pourDate: state.pourDate || getSeoulTodayDateKey(),
   };
 
-  if (dbClient && pendingCloudBoardDraft?.state !== state) {
+  if (dbClient) {
     isCreatingBoard = true;
     elements.newBoardButton.setAttribute("aria-busy", "true");
     let existing = "";
     try {
-      existing = await findSameSummerBoard(newBoardMeta);
+      // 앞서 만들기를 확인하지 못한 초안이면, 서버에 있는 그 대지는 아래에서 같은 코드로 엽니다.
+      const pendingCode = pendingCloudBoardDraft?.state === state ? pendingCloudBoardDraft.shareCode : "";
+      const same = await findSameSummerBoards(newBoardMeta);
+      if (!same.some((row) => row.share_code === pendingCode)) existing = String(same[0]?.share_code || "");
+      if (existing && pendingCode) {
+        // 응답을 못 받은 앞 만들기가 서버에 들어가 있으면 빈 대지가 따로 남지 않게 지웁니다.
+        const { data } = await readSharedBoardQuery(dbClient.from("photo_boards").select("id").eq("share_code", pendingCode).maybeSingle());
+        if (data?.id && token === boardLoadToken) await discardOwnEmptySummerBoard(data.id, pendingCode);
+      }
+    } catch (error) {
+      console.warn(error);
     } finally {
       isCreatingBoard = false;
       elements.newBoardButton.removeAttribute("aria-busy");
     }
     if (token !== boardLoadToken) return;
     if (existing) {
+      pendingCloudBoardDraft = null;
       showToast("같은 타설일·타설부위 사진대지가 있어 그 대지를 엽니다.");
       await openBoard(existing);
       return;
@@ -11107,6 +11379,8 @@ async function createNewBoard() {
   const draftSyncedMeta = lastSyncedMeta;
   const retry = dbClient && pendingCloudBoardDraft?.state === draftState;
   const shareCode = retry ? pendingCloudBoardDraft.shareCode : createShareCode();
+  const sentMeta = retry ? pendingCloudBoardDraft.meta : newBoardMeta;
+  let editedMeta = null;
   const restoreDraft = (message) => {
     state = draftState;
     lastSyncedMeta = draftSyncedMeta;
@@ -11136,7 +11410,7 @@ async function createNewBoard() {
     const warnings = [];
     if (dbClient) {
       // 응답이 끊겨도 같은 초안을 재시도하면 동일 코드를 먼저 조회합니다.
-      pendingCloudBoardDraft = { state: draftState, shareCode };
+      pendingCloudBoardDraft = { state: draftState, shareCode, meta: sentMeta };
       try {
         await loadCloudBoard({ createIfMissing: true, freshShareCode: !retry });
         if (token !== boardLoadToken) return;
@@ -11158,6 +11432,21 @@ async function createNewBoard() {
       }
       pendingCloudBoardDraft = null;
       publishSharedSummerBoardChange(shareCode);
+      // 두 기기가 거의 동시에 만들었으면 먼저 만들어진 대지 하나로 모입니다(두 기기가 같은 규칙을 씁니다).
+      const own = { id: state.boardId, created_at: state.createdAt };
+      const [earliest] = await findSameSummerBoards(newBoardMeta);
+      if (token !== boardLoadToken) return;
+      if (earliest?.id && earliest.created_at && own.created_at && earliest.share_code !== shareCode && earliest.id !== own.id &&
+          compareSummerBoardCreation(earliest, own) < 0 &&
+          await discardOwnEmptySummerBoard(own.id, shareCode)) {
+        if (token !== boardLoadToken) return;
+        showToast("같은 타설일·타설부위 사진대지가 있어 그 대지를 엽니다.");
+        await openBoard(String(earliest.share_code));
+        return;
+      }
+      if (token !== boardLoadToken) return;
+      // 처음 만들기의 응답만 끊긴 뒤 부위를 고쳐 다시 눌렀으면, 만들어진 대지에 고친 내용을 이어서 저장합니다.
+      if (metaDraftMatchesMeta(state, sentMeta) && !metaDraftMatchesMeta(state, newBoardMeta)) editedMeta = newBoardMeta;
       await subscribeToChanges().catch(console.warn);
     } else {
       syncInputsFromState();
@@ -11198,7 +11487,15 @@ async function createNewBoard() {
     renderAll({ refreshList: !inserted });
     if (warnings.length) setSyncStatus(warnings.join("\n"));
     else if (dbClient) setSyncStatus("");
+    if (editedMeta) {
+      isCorrectingNewBoard = true;
+      Object.assign(state, editedMeta);
+      syncInputsFromState();
+      saveMetaDraft();
+      await saveMeta();
+    }
   } finally {
+    isCorrectingNewBoard = false;
     isCreatingBoard = false;
     elements.newBoardButton.removeAttribute("aria-busy");
   }
@@ -11498,7 +11795,7 @@ async function cleanMarkedCloudBoard(target, verify) {
   let data = null;
   let error = null;
   try {
-    ({ data, error } = await dbClient.rpc("purge_photo_board", { p_board_id: target.boardId }));
+    ({ data, error } = await withSharedRequestLimit(dbClient.rpc("purge_photo_board", { p_board_id: target.boardId })));
   } catch (requestError) {
     error = requestError;
   }
@@ -11536,7 +11833,7 @@ async function markCloudBoardDeletedAtomically(boardId) {
 
   let error = null;
   try {
-    ({ error } = await dbClient.rpc("mark_photo_board_deleted", { p_board_id: boardId }));
+    ({ error } = await withSharedRequestLimit(dbClient.rpc("mark_photo_board_deleted", { p_board_id: boardId })));
   } catch (requestError) {
     error = requestError;
   }
@@ -11569,20 +11866,20 @@ function isBackendUpgradeRequiredError(error) {
 }
 
 async function loadCloudBoardEntriesForDeletion(boardId) {
-  const { data, error } = await dbClient
+  const { data, error } = await withSharedRequestLimit(dbClient
     .from("photo_entries")
     .select("*")
-    .eq("board_id", boardId);
+    .eq("board_id", boardId), SHARED_BOARD_READ_TIMEOUT_MS);
   if (error) throw error;
   return data || [];
 }
 
 async function fetchCloudBoardDeleteRecord(boardId) {
-  const { data, error } = await dbClient
+  const { data, error } = await withSharedRequestLimit(dbClient
     .from("photo_boards")
     .select("*")
     .eq("id", boardId)
-    .maybeSingle();
+    .maybeSingle(), SHARED_BOARD_READ_TIMEOUT_MS);
   if (error) throw error;
   return data || null;
 }
@@ -19333,16 +19630,34 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     // 회차를 고르는 숫자(서버의 그림 뺀 사본, hanjung_weather_evidence_numbers)를 날짜별로 한 번 읽습니다(두 지역 함께).
     // 읽지 못하면 null이고, 그때는 예전처럼 두 회차 원본을 다 받습니다.
     const evidenceNumbersByDate = new Map();
+    // 5초 안에 답(응답 머리)이 없으면 500과 같은 실패로 보고 원본을 읽는 길로 넘어갑니다(2026-12-26). 답이 오기 시작한 뒤의
+    // 내려받기는 예전처럼 모두 8초까지 기다립니다(느린 망에서 큰 집계 응답을 버리면 원본을 훨씬 많이 받음).
+    // 답이 없던 뒤 1분은 날짜별 숫자 사본을 묻지 않습니다: 집계가 날짜마다 다시 기다려 12일에 58.6초가 걸렸습니다.
+    let evidenceNumbersSilentUntil = 0;
+    async function fetchEvidenceNumbers(url, from, to) {
+      const silent = new Promise((_, reject) => requestTimeoutSignal(5000).addEventListener("abort", () => reject(new Error("silent"))));
+      const request = fetch(url, { method: "POST", credentials: "omit", redirect: "error",
+        headers: { apikey: evidenceDatabase.supabaseAnonKey, "Content-Type": "application/json" },
+        body: JSON.stringify({ p_from: from, p_to: to }), signal: requestTimeoutSignal(8000) });
+      try {
+        const response = await Promise.race([request, silent]);
+        evidenceNumbersSilentUntil = 0;
+        return response;
+      } catch (error) {
+        if (error?.message === "silent") evidenceNumbersSilentUntil = Date.now() + 60_000;
+        throw error;
+      }
+    }
+
     function evidenceNumbersForDate(targetDate) {
+      if (Date.now() < evidenceNumbersSilentUntil) return Promise.resolve(null);
       const cached = evidenceNumbersByDate.get(targetDate);
       if (cached && Date.now() - cached.at < 60_000) return cached.request;
       const request = (async () => {
         if (!evidenceDatabase?.supabaseUrl || !evidenceDatabase.supabaseAnonKey) return null;
         const url = new URL("/rest/v1/rpc/hanjung_weather_evidence_numbers", evidenceDatabase.supabaseUrl);
         if (url.protocol !== "https:" || url.username || url.password) return null;
-        const response = await fetch(url, { method: "POST", credentials: "omit", redirect: "error",
-          headers: { apikey: evidenceDatabase.supabaseAnonKey, "Content-Type": "application/json" },
-          body: JSON.stringify({ p_from: targetDate, p_to: targetDate }), signal: requestTimeoutSignal(8000) });
+        const response = await fetchEvidenceNumbers(url, targetDate, targetDate);
         if (!response.ok) return null;
         const data = await readForecastResponse(response, 2 * 1024 * 1024);
         const rows = data && parseForecastRecord(data, false);
@@ -19622,13 +19937,16 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     // are read in order and the first whose evidence prints 제외 is used; the page names that area (사용자 결정
     // 2026-12-09 '자동 선택'). A failed or unverified read of the own area is returned as it is, so the choice never
     // depends on the connection.
+    // Two marks ride on the result for the open board's recheck (recheckShownEvidence, 2026-12-26). otherAreaUnread: another
+    // area could not be read, so the own area's page may not be the one the choice above would print. laterRoundPossible:
+    // an area read for the choice has no afternoon round in its inventory yet.
     function forecastForOutput(board, options = {}) {
       const { pourDate } = board;
       if (!automaticForecastEvidence || (forecastEvidenceFrom && pourDate < forecastEvidenceFrom)) {
         return forecastWithLegacyFallback(board, { images: [] });
       }
       if (pourDate > weather.addDate(weather.dateKey(), 1)) {
-        return forecastWithLegacyFallback(board, { images: [], error: "타설 전날부터 기상청 예보 증빙을 출력할 수 있습니다." });
+        return forecastWithLegacyFallback(board, { images: [], early: true, error: "타설 전날부터 기상청 예보 증빙을 출력할 수 있습니다." });
       }
       const area = localWeatherCaptureArea(board);
       if (!area) {
@@ -19640,18 +19958,33 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       }
       const own = forecastForArea(board, area, options);
       const others = weatherCaptureAreas.filter(value => value !== area);
-      if (!others.length) return own;
+      const withoutAfternoon = result => typeof result.inventorySignature === "string" && !/^pm13/m.test(result.inventorySignature);
       return own.then(async forecast => {
-        if (forecast.state === "unavailable" || forecast.state === "invalid" ||
-            forecastVerdict(board, forecast) === "review") return forecast;
+        let laterRoundPossible = withoutAfternoon(forecast);
+        let otherAreaUnread = false;
+        let recheckFailed = false;
+        const marked = result => laterRoundPossible || otherAreaUnread || recheckFailed
+          ? { ...result, ...(laterRoundPossible && { laterRoundPossible }), ...(otherAreaUnread && { otherAreaUnread }),
+            ...(recheckFailed && { recheckFailed }) } : result;
+        if (!others.length || forecast.state === "unavailable" || forecast.state === "invalid" ||
+            forecastVerdict(board, forecast) === "review") return marked(forecast);
         for (const other of others) {
           const candidate = await forecastForArea(board, other, options).catch(() => null);
           // 다른 지역을 다 읽지 못했으면(한 회차만 읽힘 등) 그 결과로 고르지 않습니다. 연결 실패와 같이 이 대지 지역 증빙을
           // 그대로 씁니다(다음 출력에서 그 지역을 다시 읽음). 한 회차만으로 ‘제외’를 고르던 것(2026-12-24 전수검사).
-          if (!candidate || candidate.state === "unavailable") continue;
-          if (forecastVerdict(board, candidate) === "review") return candidate;
+          if (!candidate || candidate.state === "unavailable") {
+            otherAreaUnread = true;
+            continue;
+          }
+          laterRoundPossible ||= withoutAfternoon(candidate);
+          if (forecastVerdict(board, candidate) === "review") {
+            otherAreaUnread = recheckFailed = false;
+            return marked(candidate);
+          }
+          // 전에 읽은 결과는 있으나 이번 목록 확인에 실패한 다른 지역: 그사이 제외로 바뀌었는지 모릅니다.
+          if (candidate.recheckFailed) recheckFailed = true;
         }
-        return forecast;
+        return marked(forecast);
       });
     }
 
@@ -19786,9 +20119,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       if (!evidenceDatabase?.supabaseUrl || !evidenceDatabase.supabaseAnonKey) return null;
       const url = new URL("/rest/v1/rpc/hanjung_weather_evidence_numbers", evidenceDatabase.supabaseUrl);
       if (url.protocol !== "https:" || url.username || url.password) return null;
-      const response = await fetch(url, { method: "POST", credentials: "omit", redirect: "error",
-        headers: { apikey: evidenceDatabase.supabaseAnonKey, "Content-Type": "application/json" },
-        body: JSON.stringify({ p_from: from, p_to: to }), signal: requestTimeoutSignal(8000) });
+      const response = await fetchEvidenceNumbers(url, from, to);
       if (response.status === 404) return null;
       const data = await readForecastResponse(response, 8 * 1024 * 1024);
       const rows = data && parseForecastRecord(data, false);
@@ -19829,6 +20160,9 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
 
     function tallyFromForecast(board, forecast, ownArea) {
       if (forecast.images?.[0]?.section === "past-obs") return tallyPastObservation(board, ownArea);
+      // 다른 지역을 못 읽은 결과의 ‘적용’은 그 지역이 제외면 뒤집힙니다. 숫자 사본까지 실패한 때이므로 ‘불러오지 못함’으로
+      // 두고 합계에 넣지 않습니다(2026-12-26). 전에 읽은 판정의 재확인만 실패한 결과(recheckFailed)는 그대로 씁니다.
+      if (forecast.otherAreaUnread) return { area: ownArea, state: "unavailable", assessment: null };
       const verdict = forecastVerdict(board, forecast);
       return { area: forecast.images?.[0]?.area || ownArea, state: forecast.state || "",
         assessment: verdict ? forecastAssessmentForOutput(board, forecast) : null };
@@ -20553,6 +20887,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       return forecastResultCache.has(forecastLookupKey(board)) ? null : "";
     }
 
+    function forecastReadFailed(forecast) {
+      return forecast.state === "unavailable" || Boolean(forecast.recheckFailed || forecast.otherAreaUnread);
+    }
+
     // Only a real problem is shown (사용자 지시 2026-12-08·12-10): the lookup failed, or the morning and afternoon
     // releases disagreed. Any other date without usable evidence (none collected, numbers without the screens, a
     // record that fails its checks) simply has no evidence page, with no text.
@@ -20562,7 +20900,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       if (board.pourDate > weather.addDate(weather.dateKey(), 1)) return "";
       // A stored area that is not collected can never print evidence until another area is chosen.
       if (!localWeatherCaptureArea(board)) return forecast.error || "";
-      if (forecast.state === "unavailable" || forecast.recheckFailed) return "기상증빙을 불러오지 못했습니다 · 연결을 확인한 뒤 다시 열어 주세요.";
+      if (forecastReadFailed(forecast)) return "기상증빙을 불러오지 못했습니다 · 연결을 확인한 뒤 다시 열어 주세요.";
       if (!forecast.selectionNote || !(hasOriginalForecastPair(forecast) || forecast.images[0]?.section === "three-hour")) return "";
       const { A, S } = forecastStatusLabels(board, forecast);
       const issued = Date.parse(forecast.images.find(image => image.issuedAt)?.issuedAt);
@@ -20739,24 +21077,57 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       window.addEventListener("pageshow", event => {
         if (event.persisted) renderVisiblePreview();
       });
-      // Evidence for today's or tomorrow's pour can arrive while the board stays open.
-      document.addEventListener("visibilitychange", () => {
-        if (!document.hidden && missingEvidenceRetryDue(60_000)) schedulePreview();
-      });
-      window.setInterval(() => {
-        if (!document.hidden && missingEvidenceRetryDue(300_000)) schedulePreview();
-      }, 60_000);
+      // Evidence for today's or tomorrow's pour can arrive while the board stays open, and a failed read can succeed later.
+      document.addEventListener("visibilitychange", () => void recheckShownEvidence(60_000));
+      window.addEventListener("online", () => void recheckShownEvidence(0));
+      window.addEventListener("workspace-date-change", () => void recheckShownEvidence(0));
+      window.setInterval(() => void recheckShownEvidence(300_000), 60_000);
     }
 
-    function missingEvidenceRetryDue(minimumAge) {
+    // 보이는 증빙을 다시 확인할 때인지. 읽지 못한 결과는 타설일과 관계없이, 증빙이 없거나 오후 회차가 아직 없는 결과는 오늘·내일
+    // 타설만 봅니다. 모레 타설로 그린 결과(early)는 날짜가 바뀌어 내일 타설이 되면 바로 봅니다.
+    function shownEvidenceRecheckDue(minimumAge) {
       const board = current();
       const shown = state.previewForecast;
-      if (!board || shown?.board !== board || !["missing", "unavailable"].includes(shown.forecast?.state)) return false;
-      if (state.pendingPreview || state.previewBuilding || Date.now() - (state.previewForecastAt || 0) < minimumAge) return false;
-      const today = getSeoulTodayDateKey();
-      const tomorrow = new Date(today + "T00:00:00Z");
-      tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
-      return board.pourDate === today || board.pourDate === tomorrow.toISOString().slice(0, 10);
+      if (!board?.part?.trim() || shown?.board !== board || !shown.forecast || state.pendingPreview || state.previewBuilding ||
+          state.busy.has("output")) return false;
+      const { forecast } = shown;
+      const today = weather.dateKey();
+      if (board.pourDate > weather.addDate(today, 1)) return false;
+      const age = Date.now() - (state.previewForecastAt || 0);
+      if (forecast.early || forecastReadFailed(forecast)) return age >= minimumAge;
+      if (board.pourDate < today) return false;
+      return forecast.state === "missing" ? age >= minimumAge
+        : Boolean(forecast.laterRoundPossible) && age >= Math.max(minimumAge, 180_000);
+    }
+
+    // 미리보기를 그대로 둔 채 목록부터 다시 읽고(같으면 원본을 받지 않음), 증빙이 달라졌을 때만 다시 그립니다(2026-12-26).
+    // 전에는 확인할 때마다 미리보기를 새로 그려, 그 순간 누른 PDF·인쇄·한글 파일이 안내 없이 취소됐습니다.
+    let evidenceRecheck = false;
+    async function recheckShownEvidence(minimumAge) {
+      if (evidenceRecheck || document.hidden || navigator.onLine === false || !shownEvidenceRecheckDue(minimumAge)) return;
+      const shown = state.previewForecast;
+      const { board, forecast } = shown;
+      evidenceRecheck = true;
+      try {
+        const next = await outputEvidence(board, { revalidate: true });
+        // 그사이 다른 대지를 열었거나 다시 그리는 중이면 버립니다. 출력 중이면 출력이 끝난 뒤 스스로 견주고(output), 남으면 다음 확인에서 봅니다.
+        if (current() !== board || state.previewForecast !== shown || state.pendingPreview || state.previewBuilding ||
+            state.busy.has("output")) return;
+        state.previewForecastAt = Date.now();
+        // 이번 확인도 다 읽지 못했으면 이미 보이는 증빙 쪽을 빼거나 바꾸지 않습니다.
+        if (forecastReadFailed(next) && forecast.images.length && (!forecastReadFailed(forecast) || !next.images.length)) return;
+        if (forecastEvidenceKey(next) !== forecastEvidenceKey(forecast)) {
+          schedulePreview();
+          return;
+        }
+        state.previewForecast = { board, forecast: next };
+        setPreviewEvidenceStatus(byId("print-preview"), forecastStatusAfter(board, next));
+      } catch {
+        if (state.previewForecast === shown) state.previewForecastAt = Date.now();
+      } finally {
+        evidenceRecheck = false;
+      }
     }
 
     async function output(kind) {
@@ -20813,8 +21184,14 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           setPreviewEvidenceStatus(byId("print-preview"), forecastStatusAfter(board, forecast));
         }
         const shown = state.previewForecast?.board === board ? state.previewForecast.forecast : null;
-        if (shown && current() === board && state.previewToken === token && shown !== forecast &&
-            forecastEvidenceKey(shown) !== forecastEvidenceKey(forecast)) schedulePreview();
+        if (shown && current() === board && state.previewToken === token && shown !== forecast) {
+          if (forecastEvidenceKey(shown) !== forecastEvidenceKey(forecast)) schedulePreview();
+          else {
+            // 쪽은 같고 읽기 결과만 다름(다시 확인 실패·회복): 보이는 안내와 다음 재확인이 이 결과를 따릅니다.
+            state.previewForecast = { board, forecast };
+            state.previewForecastAt = Date.now();
+          }
+        }
       } catch (error) {
         rememberOutputPhotoFailure(error);
         report(koreanErrorMessage(error, "출력 생성에 실패했습니다."), true);
