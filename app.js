@@ -21146,34 +21146,41 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       }
     }
 
+    // 출력하지 못한 까닭. 짧은 휴대폰 화면에서는 안내 줄(타설부위 아래)이 화면 밖일 수 있어 그때는 알림으로도 보입니다(2026-12-27).
+    function refuseOutput(message) {
+      report(message, true);
+      const { top, bottom } = byId("status").getBoundingClientRect();
+      if (top < 0 || bottom > window.innerHeight) showToast(message);
+    }
+
     async function output(kind) {
       if (state.busy.has("output") || showPrintDialogBlock()) return;
       window.HanjungPrint?.cancelPendingDownload();
       const board = current();
       if (!board?.part?.trim() || !board.site?.name || weather.parseLocal(board.pourDate + "T00:00") === null) {
-        report("현장, 타설부위, 타설일을 입력한 뒤 출력하세요.", true);
+        refuseOutput("현장, 타설부위, 타설일을 입력한 뒤 출력하세요.");
         return;
       }
       if (state.writes.get(board.id) || state.failed.has(board.id) || facilityBusy(board) || winterPhotosPlacingOn(board) ||
           visiblePhotoSlots(board).some((_, index) => state.busy.has(photoOperationToken(board, index)))) {
-        report("대지와 사진 저장이 끝난 뒤 출력하세요. 저장 오류가 있으면 다시 저장하세요.", true);
+        refuseOutput("대지와 사진 저장이 끝난 뒤 출력하세요. 저장 오류가 있으면 다시 저장하세요.");
         return;
       }
       const unavailablePhoto = board.photos.findIndex(hasUnavailablePhoto);
       if (unavailablePhoto >= 0) {
-        report(`${unavailablePhoto + 1}일차 ${PHOTO_UNAVAILABLE_TEXT}`, true);
+        refuseOutput(`${unavailablePhoto + 1}일차 ${PHOTO_UNAVAILABLE_TEXT}`);
         return;
       }
       // 근경·전경과 표면·강도는 칸이 보일 때(모두 기온 상승 대기가 아닐 때)만 출력에 들어가므로 그때만 막습니다.
       const extrasShown = ledgerApplies(board);
       const unavailableFacility = extrasShown && WINTER_FACILITY_KEYS.find(key => hasUnavailablePhoto(facilitySlot(board, key)));
       if (unavailableFacility) {
-        report(`보온시설 ${WINTER_FACILITY_LABELS[unavailableFacility]} ${PHOTO_UNAVAILABLE_TEXT}`, true);
+        refuseOutput(`보온시설 ${WINTER_FACILITY_LABELS[unavailableFacility]} ${PHOTO_UNAVAILABLE_TEXT}`);
         return;
       }
       const unavailableInspection = extrasShown && WINTER_INSPECTION_KEYS.find(key => hasUnavailablePhoto(inspectionSlot(board, key)));
       if (unavailableInspection) {
-        report(`${WINTER_INSPECTION_NAMES[unavailableInspection]} 사진 ${PHOTO_UNAVAILABLE_TEXT}`, true);
+        refuseOutput(`${WINTER_INSPECTION_NAMES[unavailableInspection]} 사진 ${PHOTO_UNAVAILABLE_TEXT}`);
         return;
       }
       state.busy.add("output");
@@ -21181,7 +21188,11 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         const token = state.previewToken;
         const proof = outputEvidence(board, { refreshSupplement: true, revalidate: true });
         const forecast = proof instanceof Promise ? await proof : proof;
-        if (current() !== board || state.previewToken !== token || showPrintDialogBlock()) return;
+        // 출력을 만드는 사이 대지를 고치거나 다른 대지를 열면 옛 내용을 내보내지 않고 멈춥니다. 말없이 멈추지 않게 알립니다(2026-12-27).
+        const changed = () => current() !== board || state.previewToken !== token;
+        const stopped = () => showToast("출력하는 사이 대지가 바뀌어 멈췄습니다. 다시 눌러 주세요.");
+        if (changed()) return stopped();
+        if (showPrintDialogBlock()) return;
         if (state.writes.get(board.id) || state.failed.has(board.id) || facilityBusy(board) || winterPhotosPlacingOn(board) ||
             visiblePhotoSlots(board).some((_, index) => state.busy.has(photoOperationToken(board, index)))) {
           throw new Error("대지와 사진 저장이 끝난 뒤 출력하세요.");
@@ -21189,8 +21200,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         const snapshot = outputData(board, forecast);
         if (!window.HanjungPrint?.[kind]) throw new Error("출력 도구를 불러오지 못했습니다. 화면을 다시 열어 주세요.");
         report("");
-        const result = await window.HanjungPrint[kind](snapshot, () =>
-          current() === board && state.previewToken === token && !showPrintDialogBlock());
+        const result = await window.HanjungPrint[kind](snapshot, () => !changed() && !showPrintDialogBlock());
+        if (result?.mode === "canceled" && changed()) return stopped();
         if (result?.mode === "unavailable") showToast("브라우저에서 인쇄 창을 열지 못했습니다. PDF로 저장해 인쇄해 주세요.");
         // The output revalidated the evidence; refresh the preview once (after the output) when it showed other evidence.
         // 출력 때 증빙을 다시 확인하지 못했으면(연결 끊김) 미리보기 아래에 알립니다: 미리보기가 다시 그려지지 않아 안내가
@@ -21210,7 +21221,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         }
       } catch (error) {
         rememberOutputPhotoFailure(error);
-        report(koreanErrorMessage(error, "출력 생성에 실패했습니다."), true);
+        refuseOutput(koreanErrorMessage(error, "출력 생성에 실패했습니다."));
       } finally {
         state.busy.delete("output");
       }
