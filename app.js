@@ -17113,6 +17113,13 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       renderExtraCards();
       winterDayWorkspace.sync();
       if (sameScope && thumbFocus && !focused.isConnected) winterDayWorkspace.focusSelected();
+      // 같은 대지의 카드를 새로 그려(양생방법 고르기 등) 눌러 둔 칸의 버튼이 바뀌었으면 새 버튼으로 잇습니다. 떨어진 버튼으로
+      // 두면 다음 Ctrl+V가 말없이 버려졌습니다(2026-12-27).
+      const armed = state.pasteSlot;
+      if (armed && armed.board === board && !armed.button.isConnected) {
+        clearPhotoPasteSlot();
+        rearmPhotoPasteSlot(armed);
+      }
     }
 
     function newPhotoSlot() {
@@ -17709,14 +17716,20 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
 
     // 사진 넣기(일차·근경·전경·표면·강도)는 한 번에 하나씩, 붙인 차례대로 합니다. 앞 사진을 넣는 중에 온 사진은 버리지 않고
     // 기다렸다가, 들어갈 칸을 차례가 왔을 때의 대지로 정합니다. 그사이 다른 대지를 열었으면 넣지 않습니다.
-    let winterPhotoPlacing = 0;
+    // 넣는 중이거나 차례를 기다리는 사진의 대지 ID(대지 없이 넣은 사진은 빈 글자).
+    const winterPhotoPlacing = [];
     let winterPhotoQueue = Promise.resolve();
     let winterPhotoFailure = null;
     let winterPhotoNewBoard = null;
+    // 출력은 이 대지에 넣는 사진이 다 들어간 뒤에만 합니다: 사진이 빠진 PDF가 나오거나, 사진이 들어가며 출력이 말없이 멈춤(2026-12-27).
+    function winterPhotosPlacingOn(board) {
+      return winterPhotoPlacing.some(id => !id || id === board.id);
+    }
+
     function queueWinterPhotos(board, place) {
       const id = board?.id || "";
       const selection = winterSelectionVersion;
-      winterPhotoPlacing += 1;
+      winterPhotoPlacing.push(id);
       const run = async () => {
         const output = byId("status");
         let partial = "";
@@ -17749,8 +17762,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           if (output.dataset.error === "true" && output.textContent) winterPhotoFailure = { text: output.textContent, error: true, failure: boardFailureShown };
           else if (partial && !winterPhotoFailure) winterPhotoFailure = { text: partial, error: false };
           if (winterPhotoFailure && (!output.textContent || output.textContent === partial)) report(winterPhotoFailure.text, winterPhotoFailure.error, winterPhotoFailure.failure);
-          winterPhotoPlacing -= 1;
-          if (!winterPhotoPlacing) {
+          winterPhotoPlacing.splice(winterPhotoPlacing.indexOf(id), 1);
+          if (!winterPhotoPlacing.length) {
             winterPhotoFailure = null;
             winterPhotoNewBoard = null;
           }
@@ -20160,9 +20173,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
 
     function tallyFromForecast(board, forecast, ownArea) {
       if (forecast.images?.[0]?.section === "past-obs") return tallyPastObservation(board, ownArea);
-      // 다른 지역을 못 읽은 결과의 ‘적용’은 그 지역이 제외면 뒤집힙니다. 숫자 사본까지 실패한 때이므로 ‘불러오지 못함’으로
-      // 두고 합계에 넣지 않습니다(2026-12-26). 전에 읽은 판정의 재확인만 실패한 결과(recheckFailed)는 그대로 씁니다.
-      if (forecast.otherAreaUnread) return { area: ownArea, state: "unavailable", assessment: null };
+      // 다른 지역을 못 읽은 결과의 ‘적용’은 그 지역이 제외면 뒤집힙니다. 이 지역의 한 회차만 읽은 판정도 못 읽은 회차가
+      // 뒤집을 수 있습니다(2026-12-27). 숫자 사본까지 실패한 때이므로 ‘불러오지 못함’으로 두고 합계에 넣지 않습니다.
+      // 전에 읽은 판정의 재확인만 실패한 결과(recheckFailed)는 그대로 씁니다.
+      if (forecast.otherAreaUnread || forecast.state === "unavailable") return { area: ownArea, state: "unavailable", assessment: null };
       const verdict = forecastVerdict(board, forecast);
       return { area: forecast.images?.[0]?.area || ownArea, state: forecast.state || "",
         assessment: verdict ? forecastAssessmentForOutput(board, forecast) : null };
@@ -21097,6 +21111,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       const age = Date.now() - (state.previewForecastAt || 0);
       if (forecast.early || forecastReadFailed(forecast)) return age >= minimumAge;
       if (board.pourDate < today) return false;
+      // 검증을 통과하지 못한 회차만 있는 결과: 다음 회차가 올라오는지 봅니다. 볼 때마다 원본을 다시 받으므로 15분 간격(2026-12-27).
+      if (forecast.state === "invalid") return age >= Math.max(minimumAge, 900_000);
       return forecast.state === "missing" ? age >= minimumAge
         : Boolean(forecast.laterRoundPossible) && age >= Math.max(minimumAge, 180_000);
     }
@@ -21138,7 +21154,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         report("현장, 타설부위, 타설일을 입력한 뒤 출력하세요.", true);
         return;
       }
-      if (state.writes.get(board.id) || state.failed.has(board.id) || facilityBusy(board) ||
+      if (state.writes.get(board.id) || state.failed.has(board.id) || facilityBusy(board) || winterPhotosPlacingOn(board) ||
           visiblePhotoSlots(board).some((_, index) => state.busy.has(photoOperationToken(board, index)))) {
         report("대지와 사진 저장이 끝난 뒤 출력하세요. 저장 오류가 있으면 다시 저장하세요.", true);
         return;
@@ -21166,7 +21182,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         const proof = outputEvidence(board, { refreshSupplement: true, revalidate: true });
         const forecast = proof instanceof Promise ? await proof : proof;
         if (current() !== board || state.previewToken !== token || showPrintDialogBlock()) return;
-        if (state.writes.get(board.id) || state.failed.has(board.id) || facilityBusy(board) ||
+        if (state.writes.get(board.id) || state.failed.has(board.id) || facilityBusy(board) || winterPhotosPlacingOn(board) ||
             visiblePhotoSlots(board).some((_, index) => state.busy.has(photoOperationToken(board, index)))) {
           throw new Error("대지와 사진 저장이 끝난 뒤 출력하세요.");
         }
@@ -21866,7 +21882,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     const cloudWriteRetryDelays = [1000, 4000, 12000, 30000, 60000, 120000, 300000];
     // Pending mutation IDs that stopped on a non-retryable result (conflict, forbidden, quota).
     const haltedCloudWrites = new Map();
-    // 저장 공간 부족을 알린 대지. 그 대지가 올라갈 때까지 다시 알리지 않습니다.
+    // 저장 공간 부족을 알린 대지. 안내가 보이는 동안은 되풀이하지 않고, 다른 저장이 지웠으면 다음 올리기 실패 때 다시 알립니다(2026-12-27).
     let winterQuotaReported = null;
     // When this tab first saw each pending mutation. Another tab gets time to send its own edit.
     const observedCloudPending = new Map();
@@ -22802,8 +22818,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         if (author === accountScope() && state.active === id && !(sentMutation && error.status === 409)) {
           byId("winter-cloud-error").textContent = koreanErrorMessage(error, "이 대지를 저장하지 못했습니다.");
         }
-        // 기기 저장 공간이 차면 올리기 기록을 못 남겨 사진이 서버로 못 나갑니다. 연 대지가 아니어도 알립니다(한 번).
-        if (error?.name === "QuotaExceededError" && !winterQuotaReported) {
+        // 기기 저장 공간이 차면 올리기 기록을 못 남겨 사진이 서버로 못 나갑니다. 연 대지가 아니어도 알립니다.
+        if (error?.name === "QuotaExceededError" && (!winterQuotaReported || !byId("status").textContent)) {
           winterQuotaReported = id;
           report("이 기기의 저장 공간이 부족해 사진을 올리지 못했습니다. 저장 공간을 비운 뒤 앱을 다시 열어 주세요.", true, { kind: "upload", id });
         }
@@ -23271,7 +23287,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     }
 
     // 새 판 자동 새로고침(아래 workspaceAppUpdate)이 기다릴 때: 기기 저장·사진 처리·올리기·관리대장 칸 저장 대기.
-    window.workspaceWinterReloadBlocked = () => state.failed.size > 0 || winterPhotoPlacing > 0 || ledgerImportRunning || [...state.writes.values()].some(Boolean) ||
+    window.workspaceWinterReloadBlocked = () => state.failed.size > 0 || winterPhotoPlacing.length > 0 || ledgerImportRunning || [...state.writes.values()].some(Boolean) ||
       [...state.busy].some(task => task !== "cloud") || syncingWinterBoardId !== null || Boolean(pendingWinterBatchWrite) ||
       Boolean(pendingWinterTitleSave) || Boolean(current() && ledgerDirty.has(current()));
 
