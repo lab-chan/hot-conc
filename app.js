@@ -419,6 +419,9 @@ let pendingPourPartLineBreak = false;
 let suppressPourPartCommitSave = false;
 let deferPourPartSaveFromLineBreakFocus = false;
 let isFilePickerOpen = false;
+// 사진 단추를 누르기만 하고 아직 누름(click)이 끝나지 않은 때. 밀어서 스크롤하면 끝까지 click이 오지 않습니다.
+let filePickPressed = false;
+let pendingSummerDayGridRender = false;
 let pendingSummerDayGridWeather = false;
 let filePickerClearTimer = null;
 let pendingRealtimeRefresh = false;
@@ -733,6 +736,7 @@ function bindEvents(initialInventory) {
 
   elements.dayGrid.addEventListener("pointerdown", (event) => {
     if (event.target.closest(".file-control")) {
+      filePickPressed = true;
       beginFilePick();
     }
     if (event.target.closest("[data-paste-day]") && prefersPhotoPicker(event) && isMetaInputFocused()) {
@@ -742,23 +746,22 @@ function bindEvents(initialInventory) {
 
   elements.dayGrid.addEventListener("click", (event) => {
     if (event.target.closest(".file-control")) {
+      filePickPressed = false;
       beginFilePick();
+      if (event.target.matches("input[type='file']")) rememberFilePick(event.target);
     }
   });
-
-  elements.dayGrid.addEventListener("change", async (event) => {
-    const target = event.target;
-    if (!target.matches("input[type='file']")) return;
-
-    const day = Number(target.dataset.day);
-    const photoType = normalizePhotoType(target.dataset.photoType);
-    const files = Array.from(target.files || []);
-    target.value = "";
+  // 사진 단추 위에서 화면을 밀거나 다른 곳에서 떼면 고르기 창이 열리지 않으므로 멈춰 둔 카드를 바로 풉니다(2026-12-27).
+  const releaseFilePickPress = () => {
+    if (!filePickPressed) return;
     endFilePickNow();
-    if (!day || !files.length) return;
+    void flushPendingRealtimeRefresh();
+  };
+  window.addEventListener("pointercancel", releaseFilePickPress);
+  window.addEventListener("pointerup", () => { if (filePickPressed) window.setTimeout(releaseFilePickPress, 500); });
 
-    await handlePhotoSelection(photoType, day, files);
-    await flushPendingRealtimeRefresh();
+  elements.dayGrid.addEventListener("change", (event) => {
+    if (event.target.matches("input[type='file']")) void placeChosenFiles(event.target);
   });
 
   elements.dayGrid.addEventListener("cancel", (event) => {
@@ -2147,6 +2150,22 @@ async function takeStartupSummerDetail(early, code) {
   } catch { return null; }
 }
 
+// 보고 있던 대지가 다른 기기에서 지워졌으면 알리고, 바로 ‘추가’할 수 있는 새 대지 화면으로 둡니다. 전에는 대지 코드만 남아
+// 적은 부위가 말없이 저장되지 않고 ‘추가’를 누르면 지워졌습니다(2026-12-27).
+function clearRemovedCloudBoard(realtime) {
+  if (!realtime) {
+    resetCurrentBoard({ keepShareCode: true });
+    clearMetaDraft();
+    return;
+  }
+  clearMetaDraft();
+  clearBoardUrlParam();
+  resetCurrentBoard();
+  closePhotoViewer();
+  renderWorkspaceBoardSelection("seojung", null);
+  showToast("보고 있던 대지가 삭제됐습니다.");
+}
+
 async function loadCloudBoard(options = {}) {
   const requestedShareCode = state.shareCode;
   const initialVersion = state.updatedAt;
@@ -2161,8 +2180,7 @@ async function loadCloudBoard(options = {}) {
   const createIfMissing = options.createIfMissing === true;
   if (loadHiddenBoardCodes().has(requestedShareCode)) {
     if (options.preserveCurrentOnUnavailable) return null;
-    resetCurrentBoard({ keepShareCode: true });
-    clearMetaDraft();
+    clearRemovedCloudBoard(options.realtime);
     return null;
   }
 
@@ -2195,8 +2213,7 @@ async function loadCloudBoard(options = {}) {
   if (board) {
     if (isDeletedBoardRecord(board)) {
       if (options.preserveCurrentOnUnavailable) return null;
-      resetCurrentBoard({ keepShareCode: true });
-      clearMetaDraft();
+      clearRemovedCloudBoard(options.realtime);
       return null;
     }
 
@@ -2254,6 +2271,10 @@ async function loadCloudBoard(options = {}) {
     lastSyncedMeta = { projectName: state.projectName, pourPart: state.pourPart, pourDate: state.pourDate, updatedAt: state.updatedAt };
   } else {
     if (options.preserveCurrentOnUnavailable) return null;
+    if (options.realtime) {
+      clearRemovedCloudBoard(true);
+      return null;
+    }
     resetCurrentBoard({ keepShareCode: true });
   }
 
@@ -4818,6 +4839,7 @@ async function toggleRainHold(day) {
     showToast("저장하는 중입니다. 끝난 뒤 다시 눌러 주세요.");
     return;
   }
+  endFilePickNow();
   beginPhotoMutation();
   try {
     const patch = { rainHold: !previousRainHold, expectedSharedVersion: captureSharedPhotoVersion(entry) };
@@ -6651,9 +6673,8 @@ function renderAll({ refreshList = true, listSelection } = {}) {
   if (listSelection) renderUpdatedSummerBoardList(listSelection);
   else if (refreshList) renderBoardList();
   renderSummary();
-  if (!isFilePickerOpen) {
-    renderDayGrid();
-  }
+  if (isFilePickerOpen) pendingSummerDayGridRender = true;
+  else renderDayGrid();
   renderPrintArea();
   renderStorageMeter();
 }
@@ -6669,10 +6690,41 @@ function renderNewBoardButton() {
 function renderMetaPreview() {
   renderWeatherAuditPanel();
   renderSummary();
-  if (!isFilePickerOpen) {
-    renderDayGrid();
-  }
+  if (isFilePickerOpen) pendingSummerDayGridRender = true;
+  else renderDayGrid();
   renderPrintArea();
+}
+
+function summerPhotoSlotKey(day, photoType) {
+  const entry = getEntry(day);
+  const photo = getTypedPhoto(entry, photoType);
+  return `${photo?.photoPath || photo?.photoUrl || ""}|${isRainHoldEntry(entry)}`;
+}
+
+// 고르기 창을 여는 순간의 대지와 일차 내용을 적어 둡니다. 창을 연 사이 다른 기기가 같은 일차에 사진을 넣으면, 화면은 새로
+// 읽혀도 고른 사진은 넣지 않고 알립니다(그 사진을 말없이 덮고 파일까지 지우던 것, 2026-12-27).
+function rememberFilePick(input) {
+  const photoType = normalizePhotoType(input.dataset.photoType);
+  input.filePick = { shareCode: state.shareCode, slots: new Map(days(photoType).map(day => [day, summerPhotoSlotKey(day, photoType)])) };
+  // 창이 열린 사이 카드를 새로 그리면 이 입력칸은 화면에서 떨어져 dayGrid가 change를 받지 못합니다.
+  input.onchange = () => { if (!input.isConnected) void placeChosenFiles(input); };
+}
+
+async function placeChosenFiles(input) {
+  const day = Number(input.dataset.day);
+  const photoType = normalizePhotoType(input.dataset.photoType);
+  const files = Array.from(input.files || []);
+  const pick = input.filePick;
+  input.filePick = null;
+  input.value = "";
+  // 여러 장은 시작 일차 뒤의 빈 칸을 차례로 채우므로 뒤 일차가 바뀌어도 순서가 밀립니다.
+  const changed = pick && (pick.shareCode !== state.shareCode || [...pick.slots].some(([slot, key]) =>
+    (slot === day || (files.length > 1 && slot > day)) && summerPhotoSlotKey(slot, photoType) !== key));
+  endFilePickNow();
+  if (!day || !files.length) return;
+  if (changed) showToast("사진을 고르는 사이 대지가 바뀌었습니다. 확인한 뒤 다시 넣어 주세요.");
+  else await handlePhotoSelection(photoType, day, files);
+  await flushPendingRealtimeRefresh();
 }
 
 function beginFilePick() {
@@ -6695,7 +6747,11 @@ function endFilePickSoon() {
 function endFilePickNow() {
   window.clearTimeout(filePickerClearTimer);
   isFilePickerOpen = false;
-  if (pendingSummerDayGridWeather) queueMicrotask(() => {
+  filePickPressed = false;
+  if (pendingSummerDayGridRender) queueMicrotask(() => {
+    if (pendingSummerDayGridRender && !isFilePickerOpen) renderDayGrid();
+  });
+  else if (pendingSummerDayGridWeather) queueMicrotask(() => {
     if (pendingSummerDayGridWeather && !isFilePickerOpen) updateSummerDayGridWeather(getSummerEditorWeatherView());
   });
 }
@@ -8163,6 +8219,13 @@ function bindWorkspaceLibrary(season, render, createBoard, guardNavigation, init
         .map(row => ({ previous: row, row }));
       if (!renderChangedOppositeRows(changes, { previousDate })) render();
     } else {
+      // 아직 아무것도 적지 않은 새 대지 화면의 기본 타설일은 날짜를 따라갑니다(어제로 남던 것, 2026-12-27).
+      if (isNewBoardDraft() && !isCreatingBoard && !/\S/u.test(elements.pourPartInput.value) &&
+          elements.pourDateInput.value === previousDate) {
+        state.pourDate = lastSyncedMeta.pourDate = getSeoulTodayDateKey();
+        elements.pourDateInput.value = state.pourDate;
+        renderAll({ refreshList: false });
+      }
       const audit = isAdminMode ? getRainAuditStats() : null;
       if (audit) renderWeatherAuditPanel(audit);
       if (!renderUpdatedSummerProgressRows(audit, previousDate)) render();
@@ -9393,6 +9456,7 @@ function updateSummerDayGridWeather(view) {
 }
 
 function renderDayGrid({ retryUnavailablePhotos = true } = {}) {
+  pendingSummerDayGridRender = false;
   clearStartupDayPlaceholders("dayGrid");
   const focusedId = document.activeElement?.id;
   const restoreFocus = focusedId && elements.dayGrid.contains(document.activeElement);
@@ -11339,12 +11403,15 @@ async function createNewBoard() {
     return;
   }
 
-  pullMetaFromInputs();
-  const newBoardMeta = {
-    projectName: normalizeProjectName(state.projectName || DEFAULT_PROJECT_NAME),
-    pourPart: normalizePourPartValue(state.pourPart),
-    pourDate: state.pourDate || getSeoulTodayDateKey(),
+  const readNewBoardMeta = () => {
+    pullMetaFromInputs();
+    return {
+      projectName: normalizeProjectName(state.projectName || DEFAULT_PROJECT_NAME),
+      pourPart: normalizePourPartValue(state.pourPart),
+      pourDate: state.pourDate || getSeoulTodayDateKey(),
+    };
   };
+  let newBoardMeta = readNewBoardMeta();
 
   if (dbClient) {
     isCreatingBoard = true;
@@ -11353,7 +11420,14 @@ async function createNewBoard() {
     try {
       // 앞서 만들기를 확인하지 못한 초안이면, 서버에 있는 그 대지는 아래에서 같은 코드로 엽니다.
       const pendingCode = pendingCloudBoardDraft?.state === state ? pendingCloudBoardDraft.shareCode : "";
-      const same = await findSameSummerBoards(newBoardMeta);
+      let same = await findSameSummerBoards(newBoardMeta);
+      // 확인하는 사이 고친 타설일·부위로 만듭니다. 옛 값으로 만들고 입력까지 되돌리던 것(2026-12-27).
+      while (token === boardLoadToken) {
+        const latest = readNewBoardMeta();
+        if (!/\S/u.test(latest.pourPart) || metaDraftMatchesMeta(latest, newBoardMeta)) break;
+        newBoardMeta = latest;
+        same = await findSameSummerBoards(newBoardMeta);
+      }
       if (!same.some((row) => row.share_code === pendingCode)) existing = String(same[0]?.share_code || "");
       if (existing && pendingCode) {
         // 응답을 못 받은 앞 만들기가 서버에 들어가 있으면 빈 대지가 따로 남지 않게 지웁니다.
@@ -11412,9 +11486,11 @@ async function createNewBoard() {
       // 응답이 끊겨도 같은 초안을 재시도하면 동일 코드를 먼저 조회합니다.
       pendingCloudBoardDraft = { state: draftState, shareCode, meta: sentMeta };
       try {
-        await loadCloudBoard({ createIfMissing: true, freshShareCode: !retry });
+        await loadCloudBoard({ createIfMissing: true, freshShareCode: !retry, syncInputs: false });
         if (token !== boardLoadToken) return;
         if (!state.boardId) throw new Error("New board creation was not confirmed.");
+        // 만드는 요청이 가는 사이 고친 글자는 입력칸에 두고 끝에서 이어 저장합니다.
+        if (metaDraftMatchesMeta(readMetaInputs(), newBoardMeta)) syncInputsFromState();
       } catch (error) {
         console.warn(error);
         if (token !== boardLoadToken) return;
@@ -11487,6 +11563,8 @@ async function createNewBoard() {
     renderAll({ refreshList: !inserted });
     if (warnings.length) setSyncStatus(warnings.join("\n"));
     else if (dbClient) setSyncStatus("");
+    const typedMeta = readMetaInputs();
+    if (dbClient && isMetaDirty(typedMeta) && /\S/u.test(typedMeta.pourPart)) editedMeta = typedMeta;
     if (editedMeta) {
       isCorrectingNewBoard = true;
       Object.assign(state, editedMeta);
@@ -12883,6 +12961,30 @@ function ledgerDecimal(value) {
   if (!Number.isFinite(number)) return "";
   const rounded = Math.round(number * 10 + Math.sign(number) * 1e-7) / 10;
   return (Object.is(rounded, -0) ? 0 : rounded).toFixed(1).replace(/^-0\.0$/, "0.0");
+}
+
+const LEDGER_DECIMAL_FIELDS = new Set(["airMin", "airMax", "prodMin", "prodMax", "pourMin", "pourMax"]);
+
+// 손으로 적은 관리대장 칸을 저장할 모양으로 맞춥니다. 맞출 수 없는 글자는 그대로 둡니다.
+// 시각 칸은 ‘HH:MM’(‘1545’·‘15시45분’·‘15：45’ → ‘15:45’). 다른 모양이면 점검일지가 종료 시각 없는 것으로 보고 72시간
+// 규칙을 말없이 빼던 것(2026-12-25 전수검사). 온도 칸은 소수 첫째 자리(‘9’ → ‘9.0’).
+function ledgerFieldValue(name, value) {
+  if (LEDGER_DECIMAL_FIELDS.has(name)) return ledgerDecimal(value) || value;
+  if (name !== "pourStart" && name !== "pourEnd") return value;
+  // ‘9’·‘15’(시만), ‘15.45’·‘15 45’, ‘오후 3시’·‘오전 9시 30분’도 받습니다.
+  // ‘.’·띄어쓰기 뒤 분은 두 자리만(‘12.5’ 같은 온도를 시각으로 바꾸지 않게), ‘오전 12시’는 0시.
+  // ‘15시45’·‘15:45분’·‘9:’·‘7시반’도 받습니다(앞 판에서 빠졌던 것, 2026-12-25 전수검사).
+  const pm = /^오후\s*/.test(value), am = /^오전\s*/.test(value);
+  const text = value.replace(/^오[전후]\s*/, "").replace(/시\s*반$/, "시 30분");
+  const match = /^(\d{1,2})\s*(?:[:：]\s*(\d{1,2})\s*분?|[.\s]\s*(\d{2})\s*분?|시\s*(?:(\d{1,2})\s*분?)?|[:：])?$/.exec(text) ||
+    /^(\d{1,2})(\d{2})$/.exec(text);
+  if (!match) return value;
+  let hour = Number(match[1]);
+  const minute = Number(match[2] || match[3] || match[4] || 0);
+  if (pm && hour < 12) hour += 12;
+  if (am && hour === 12) hour = 0;
+  if (minute >= 60 || hour > 24 || (hour === 24 && minute)) return value;
+  return String(hour).padStart(2, "0") + ":" + String(minute).padStart(2, "0");
 }
 
 // 수량은 엑셀 그대로(소수가 있으면 둘째 자리까지).
@@ -14587,14 +14689,21 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       text(label, 24314);
       // 장평 80%로도 한 줄에 안 들어가는 부위 줄은 띄어쓰기 자리에서 다음 줄로 넘깁니다(최대 3줄, 남는 글은 셋째 줄에 붙여
       // 그 줄만 줄임). 줄바꿈 없이 약 57자를 넘는 부위가 ‘…’로 잘리던 것(2026-12-24 전수검사).
-      setFont(1300);
       const room = X(FORM_BODY_WIDTH) - X(valueLeft);
-      const wrapped = content.parts.flatMap(part => ctx.measureText(part).width * 0.8 > room
-        ? wrapPrintCanvasSegment(ctx, part, room) : [part]);
+      const wrap = size => {
+        setFont(size);
+        return content.parts.flatMap(part => ctx.measureText(part).width * 0.8 > room
+          ? wrapPrintCanvasSegment(ctx, part, room) : [part]);
+      };
+      let partSize = 1300;
+      let wrapped = wrap(partSize);
+      // 줄을 나눠 쓴 긴 부위는 세 줄에 다 들어갈 때까지 글자를 줄입니다. 한글 파일에는 전부 나오는데 PDF만 ‘…’로 잘리던 것
+      // (2026-12-27). 줄바꿈 없는 약 110자의 ‘…’는 사용자 결정대로 둡니다.
+      while (content.parts.length > 1 && wrapped.length > 3 && partSize > 800) wrapped = wrap(partSize -= 50);
       if (wrapped.length > 3) wrapped.splice(2, wrapped.length, wrapped.slice(2).join(" "));
       content.parts = wrapped;
       content.parts.forEach((part, index) => {
-        write(part, valueLeft, 24314 + index * FORM_PART_LINE + 1105, 1300, { maxRight: FORM_BODY_WIDTH });
+        write(part, valueLeft, 24314 + index * FORM_PART_LINE + 1105, partSize, { maxRight: FORM_BODY_WIDTH });
       });
       // 부위가 두세 줄이면 그만큼 아래가 내려가고, 특이사항 아래 빈 줄이 그만큼 줄어 한 쪽에 들어갑니다(사용자 샘플 2줄 화면과 같음).
       const shift = Math.max(0, content.parts.length - 1) * FORM_PART_LINE;
@@ -16148,13 +16257,54 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     // ── 한중콘크리트 관리대장 칸(대지 카드, 2026-12-22) ──
     // 엑셀이 채우거나 손으로 적은 칸은 board.ledger에 저장돼 다른 기기와 같이 쓰입니다(서버는 payload를 그대로 보관).
     // 손으로 고친 칸은 manual로 표시해 엑셀을 다시 읽어도 덮지 않고, 칸을 비우면 다시 엑셀 값을 받습니다.
-    const LEDGER_DECIMAL_FIELDS = new Set(["airMin", "airMax", "prodMin", "prodMax", "pourMin", "pourMax"]);
     const ledgerSaveTimers = new Map();
+
+    // 저장 전 관리대장 글자(대지 → 고친 칸 이름).
+    const ledgerTyped = new WeakMap();
+    let ledgerBoardId = null;
+
+    // 다른 탭이 먼저 저장한 대지로 바꿀 때, 이 탭에서 치던 칸만 옮겨 이어 저장합니다(말없이 사라지던 것, 2026-12-27).
+    function carryLedgerEdit(previous, board) {
+      ledgerDirty.delete(previous);
+      const typed = normalizeLedgerRecord(previous.ledger);
+      const ledger = normalizeLedgerRecord(board.ledger);
+      const names = ledgerTyped.get(previous) || new Set();
+      for (const name of names) {
+        ledger[name] = typed[name];
+        if (typed.manual[name]) ledger.manual[name] = true;
+        else delete ledger.manual[name];
+      }
+      board.ledger = ledger;
+      ledgerTyped.set(board, names);
+      ledgerDirty.add(board);
+      scheduleLedgerSave(board);
+    }
+
+    function scheduleLedgerSave(board) {
+      window.clearTimeout(ledgerSaveTimers.get(board.id));
+      ledgerSaveTimers.set(board.id, window.setTimeout(() => {
+        ledgerSaveTimers.delete(board.id);
+        if (!ledgerDirty.has(board) || state.boards.get(board.id) !== board) return;
+        // 칸을 떠나지 않고 앱을 닫아도 ‘1545’가 아니라 ‘15:45’로 남게 저장값만 맞춥니다. 치던 입력칸은 그대로 둡니다.
+        board.ledger = normalizeLedgerRecord(board.ledger);
+        for (const name of ledgerTyped.get(board) || []) board.ledger[name] = ledgerFieldValue(name, board.ledger[name]);
+        saveLedgerEdit(board);
+      }, 1500));
+    }
+
+    function saveLedgerEdit(board) {
+      if (!ledgerDirty.delete(board)) return;
+      ledgerTyped.delete(board);
+      void updateBoard(board);
+    }
 
     function renderLedger() {
       const panel = byId("winterLedger");
       if (!panel) return;
       const board = current();
+      // 대지가 바뀌었으면 커서가 남은 칸도 새 대지 값으로 씁니다(앞 대지 글자가 새 대지에 저장되던 것, 2026-12-27).
+      const switched = ledgerBoardId !== (board?.id || null);
+      ledgerBoardId = board?.id || null;
       const ledger = normalizeLedgerRecord(board?.ledger);
       // 관리대장 칸은 관리자 모드에서만 보이고 고칩니다(화면은 body.admin-mode). 관리대장 쪽도 관리자 모드에서만 출력에 붙습니다(withLedger).
       panel.hidden = Boolean(board) && !ledgerApplies(board);
@@ -16162,40 +16312,20 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       for (const input of panel.querySelectorAll("input[data-ledger]")) {
         input.disabled = !editable;
         const value = ledger[input.dataset.ledger] || "";
-        if (input.value !== value && document.activeElement !== input) input.value = value;
+        if (input.value !== value && (switched || document.activeElement !== input)) input.value = value;
       }
     }
 
     function handleLedgerInput(event) {
       const input = event.target.closest?.("input[data-ledger]");
       const board = current();
-      if (!input || !board || !state.daySlotAdmin) return;
+      if (!input || !board || !state.daySlotAdmin || ledgerBoardId !== board.id) return;
       const name = input.dataset.ledger;
       if (!LEDGER_FIELDS.includes(name)) return;
       let value = input.value.trim();
-      // 시각 칸은 입력을 마치면 ‘HH:MM’으로 맞춥니다(‘1545’·‘15시45분’·‘15：45’ → ‘15:45’). 다른 모양이면 점검일지가
-      // 종료 시각 없는 것으로 보고 72시간 규칙을 말없이 빼던 것(2026-12-25 전수검사).
-      if (event.type === "change" && (name === "pourStart" || name === "pourEnd")) {
-        // ‘9’·‘15’(시만), ‘15.45’·‘15 45’, ‘오후 3시’·‘오전 9시 30분’도 받습니다.
-        // ‘.’·띄어쓰기 뒤 분은 두 자리만(‘12.5’ 같은 온도를 시각으로 바꾸지 않게), ‘오전 12시’는 0시.
-        // ‘15시45’·‘15:45분’·‘9:’·‘7시반’도 받습니다(앞 판에서 빠졌던 것, 2026-12-25 전수검사).
-        const pm = /^오후\s*/.test(value), am = /^오전\s*/.test(value);
-        const text = value.replace(/^오[전후]\s*/, "").replace(/시\s*반$/, "시 30분");
-        const match = /^(\d{1,2})\s*(?:[:：]\s*(\d{1,2})\s*분?|[.\s]\s*(\d{2})\s*분?|시\s*(?:(\d{1,2})\s*분?)?|[:：])?$/.exec(text) ||
-          /^(\d{1,2})(\d{2})$/.exec(text);
-        let hour = match ? Number(match[1]) : NaN;
-        const minute = match ? Number(match[2] || match[3] || match[4] || 0) : NaN;
-        if (pm && hour < 12) hour += 12;
-        if (am && hour === 12) hour = 0;
-        if (match && minute < 60 && (hour < 24 || (hour === 24 && minute === 0))) {
-          value = String(hour).padStart(2, "0") + ":" + String(minute).padStart(2, "0");
-          input.value = value;
-        }
-      }
-      // 온도 칸은 입력을 마치면 소수 첫째 자리로 맞춥니다(‘9’ → ‘9.0’).
-      if (event.type === "change" && LEDGER_DECIMAL_FIELDS.has(name) && ledgerDecimal(value)) {
-        value = ledgerDecimal(value);
-        input.value = value;
+      if (event.type === "change") {
+        value = ledgerFieldValue(name, value);
+        if (input.value !== value) input.value = value;
       }
       const ledger = normalizeLedgerRecord(board.ledger);
       if (ledger[name] !== value || Boolean(ledger.manual[name]) !== Boolean(value)) {
@@ -16204,20 +16334,15 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         else delete ledger.manual[name];
         board.ledger = ledger;
         ledgerDirty.add(board);
+        ledgerTyped.set(board, (ledgerTyped.get(board) || new Set()).add(name));
       }
       // 칸을 떠날 때(change) 저장하고, 치는 중에도 1.5초 멈추면 저장합니다(칸을 떠나기 전에 탭을 닫거나
       // 관리자 모드를 꺼도 남게). 제목 저장 길(typing)은 부위만 쓰므로 쓰지 않습니다.
       // 대지마다 따로 기다립니다(다른 대지에서 치기 시작해도 앞 대지의 저장이 취소되지 않게, 2026-12-23).
+      if (event.type !== "change") return scheduleLedgerSave(board);
       window.clearTimeout(ledgerSaveTimers.get(board.id));
       ledgerSaveTimers.delete(board.id);
-      if (event.type === "change") {
-        if (ledgerDirty.delete(board)) void updateBoard(board);
-        return;
-      }
-      ledgerSaveTimers.set(board.id, window.setTimeout(() => {
-        ledgerSaveTimers.delete(board.id);
-        if (ledgerDirty.delete(board) && state.boards.get(board.id) === board) void updateBoard(board);
-      }, 1500));
+      saveLedgerEdit(board);
     }
 
     // 대기 최고 = 대기온도(엑셀 Y) + 상승폭. 상승폭은 대지의 예보 지역·증빙에 쓰는 회차(온도 집계와 같은 고르기)의 3시간 예보,
@@ -16618,7 +16743,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     }
 
     async function commitWinterPourDate(date) {
-      const board = current();
+      let board = current();
       if (!canEditWinterPourDate(board)) {
         // 바꿀 수 없는 때(첫 올리기 중 등) 들어온 날짜는 입력칸에 남기지 않습니다.
         elements.pourDateInput.value = board?.pourDate || "";
@@ -16634,7 +16759,14 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           confirmLabel: "저장",
           dangerous: false,
         });
-        if (!confirmed || board !== current() || board.pourDate !== originalDate || !canEditWinterPourDate(board)) return;
+        const latest = current();
+        if (!confirmed || latest?.id !== board.id) return;
+        // 확인 창을 연 사이 다른 기기 변경을 받으면 대지 객체가 새것으로 바뀝니다. 그 대지에 이어서 저장합니다(2026-12-27).
+        if (latest.pourDate !== originalDate || !canEditWinterPourDate(latest)) {
+          report("대지가 바뀌었습니다. 타설일을 다시 골라 주세요.", true);
+          return;
+        }
+        board = latest;
       }
       if (board.pendingCapture && !board.pendingCapture.pourDate) board.pendingCapture.pourDate = originalDate;
       board.pourDate = date;
@@ -16683,6 +16815,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         if (inspection) replacement.inspection = inspection;
         else delete replacement.inspection;
       }
+      clearMethodWhenAllOnHold(replacement);
       const layout = elements.mainLayout;
       const forecastInput = byId("forecastAreaInput");
       const wasInert = layout.inert;
@@ -16707,6 +16840,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         if (state.draftDateBoard === board) state.draftDateBoard = replacement;
         renderList();
         if (current() === replacement) {
+          applyWinterCuringMethodUi(replacement);
           applyWinterPourDateUi(replacement);
           renderPhotos();
           schedulePreview();
@@ -17362,6 +17496,13 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       return Boolean(board) && visiblePhotoSlots(board).every(photo => photo?.warmHold === true);
     }
 
+    // 모든 일차가 대기가 된 대지는 양생방법도 지웁니다: 대기 누르기·일차 삭제·두 기기 합치기가 함께 씁니다(2026-12-27).
+    function clearMethodWhenAllOnHold(board) {
+      if (!board.curingMethod || !isWinterCuringAllOnHold(board)) return false;
+      board.curingMethod = "";
+      return true;
+    }
+
     function applyWinterCuringMethodUi(board) {
       const group = byId("winter-curing-method");
       const locked = isWinterCuringMethodLocked(board);
@@ -17968,8 +18109,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           photo.warmHoldAt = new Date().toISOString();
         }
         // The last day put on hold leaves no cured day, so the board's method goes with it.
-        const clearMethod = Boolean(board.curingMethod) && isWinterCuringAllOnHold(board);
-        if (clearMethod) board.curingMethod = "";
+        const clearMethod = clearMethodWhenAllOnHold(board);
         void updateBoard(board, { photos: true, form: clearMethod, holdIndex: index });
         byId("journal-slots").querySelector(`button[data-photo="${index}"][data-action="${action}"]`)?.focus();
         return;
@@ -21773,8 +21913,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
 
     function replaceStoredWinterBoard(board) {
       const id = board.id;
+      const previous = state.boards.get(id);
       state.boards.delete(id);
       rememberStoredWinterBoard(board);
+      if (previous && ledgerDirty.has(previous)) carryLedgerEdit(previous, board);
       if (state.draftDateBoard?.id === id) state.draftDateBoard = null;
       state.runtimeWeather.delete(id);
     }
@@ -22553,6 +22695,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           if (method) merged.curingMethod = method;
         }
       }
+      clearMethodWhenAllOnHold(merged);
       for (const key of ["facility", "inspection"]) {
         const l = isPlainWinterRecord(local[key]) ? local[key] : {}, r = isPlainWinterRecord(remote[key]) ? remote[key] : {};
         const b = hasBase && isPlainWinterRecord(base[key]) ? base[key] : {};
@@ -23238,7 +23381,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
               }
               if (board.id === state.active || (board.id === winterBoardParameter() && !state.active)) {
                 setActive(board.id, false, { imported: true });
-                report("");
+                // 사용자가 아직 못 읽은 오류(사진 형식 등)는 남기고, 공유본 받기 오류와 보통 안내만 지웁니다(2026-12-27).
+                if (byId("status").dataset.error !== "true" || boardFailureShown?.kind === "receive") report("");
                 displayedDuringRefresh = board;
               }
               return true;
@@ -23252,7 +23396,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
               requestStoredWinterBoardRefresh(row.id);
             } else {
               if (error?.terminal) skippedCloudRevisions.set(row.id, row.revision);
-              if (stillSelected() && !importIds) report("공유본을 이 기기에 보관하지 못했습니다.", true);
+              if (stillSelected() && !importIds) report("공유본을 이 기기에 보관하지 못했습니다.", true, { kind: "receive", id: row.id });
               console.warn("Could not import a shared winter board", error);
             }
           }
@@ -23329,7 +23473,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
   });
   const blocked = () => document.hidden || isFilePickerOpen || freshPicker() || metaSaveTimer !== null || Boolean(metaSavePromise) ||
     isMetaSaveInProgress || activePhotoMutationCount > 0 || boardSettingsSaveCount > 0 || isCreatingBoard ||
-    (Boolean(state.shareCode) && isMetaInputDirty()) || unresolvedLocalBoardWrites.size > 0 || Boolean(document.querySelector("dialog[open], [aria-busy=\"true\"]:not(#printArea)")) ||
+    (document.documentElement.dataset.season !== "hanjung" && isMetaInputDirty()) || unresolvedLocalBoardWrites.size > 0 || Boolean(document.querySelector("dialog[open], [aria-busy=\"true\"]:not(#printArea)")) ||
     Boolean(document.activeElement?.matches?.("input:not([type=button]):not([type=checkbox]):not([type=radio]), textarea, select, [contenteditable]:not([contenteditable=false])")) ||
     Boolean(window.workspaceWinterReloadBlocked?.());
   async function check(idleMs) {
