@@ -9103,7 +9103,9 @@ function createDayWorkspace(summary, grid, clearPaste, checkSelectedPhoto, extra
     }, { passive: false });
   }
 
-  return { prepare, sync, select, selectExtra, isExtraActive: () => Boolean(activeExtra), activeExtra: () => activeExtra, bind, focusSelected };
+  return { prepare, sync, select, selectExtra, isExtraActive: () => Boolean(activeExtra), activeExtra: () => activeExtra, bind, focusSelected,
+    activeDay: () => activeExtra ? 0 : activeDay,
+    reveal: day => revealButton(buttons().find(button => Number(button.dataset.summaryDay) === day)) };
 }
 
 function renderDayThumbnailContent(label, date, mediaStatus, photoStatus) {
@@ -12969,6 +12971,11 @@ const LEDGER_DECIMAL_FIELDS = new Set(["airMin", "airMax", "prodMin", "prodMax",
 // 시각 칸은 ‘HH:MM’(‘1545’·‘15시45분’·‘15：45’ → ‘15:45’). 다른 모양이면 점검일지가 종료 시각 없는 것으로 보고 72시간
 // 규칙을 말없이 빼던 것(2026-12-25 전수검사). 온도 칸은 소수 첫째 자리(‘9’ → ‘9.0’).
 function ledgerFieldValue(name, value) {
+  // 양생 일수는 1~31의 수(‘5일’도 받음)만 남기고, 다른 글자는 비웁니다(비면 3일).
+  if (name === "cureDays") {
+    const days = Number(/^(\d{1,2})\s*일?$/.exec(String(value || "").normalize("NFKC").trim())?.[1]);
+    return days >= 1 && days <= 31 ? String(days) : "";
+  }
   if (LEDGER_DECIMAL_FIELDS.has(name)) return ledgerDecimal(value) || value;
   if (name !== "pourStart" && name !== "pourEnd") return value;
   // ‘9’·‘15’(시만), ‘15.45’·‘15 45’, ‘오후 3시’·‘오전 9시 30분’도 받습니다.
@@ -13383,6 +13390,15 @@ const ledgerPlain = text => String(text || "").replace(/[\ue000\ue001]/gu, "");
 const LEDGER_ATTACHMENT_LEAD = "▣ 첨 부 : ";
 // 점검일지 아래 안내(양식 원문 ‘최소 5일간’을 사용자 2026-12-23 ‘최소 3일간’으로).
 const LEDGER_CHECK_NOTE = "※ 최소 3일간, 일 2회 이상(주, 야간) 감독원 및 양생관리 책임자 점검․확인";
+// 관리대장의 양생 일수(2026-12-28): 사진 칸 수로 세지 않습니다. 같은 사진을 두 번 붙여 칸이 하나 늘자 관리대장이 말없이 4일이
+// 됐습니다. 대지의 ‘양생 일수’ 칸(board.cureDays)이 비면 3일이고, 기온 상승 대기 일차를 뺀 앞 일차부터 셉니다(양생한 칸이
+// 3일보다 적으면 있는 만큼). 적은 일수가 사진 칸보다 많으면 마지막 칸 다음 날로 잇습니다.
+function ledgerCuringDays(photos, cureDays = "") {
+  const days = photos.flatMap((photo, index) => photo?.warmHold ? [] : [index]);
+  const typed = Number(ledgerFieldValue("cureDays", cureDays));
+  for (let day = photos.length; days.length < typed; day++) days.push(day);
+  return days.slice(0, typed || HANJUNG_DEFAULT_DAY_COUNT);
+}
 function hanjungLedgerContent({ pourDate = "", pourPart = "", ledger = null, ledgerMethod = "", days = 0, measure = null } = {}) {
   const record = normalizeLedgerRecord(ledger);
   const values = Object.fromEntries(Object.entries(ledgerUnitless(record)).map(([key, value]) =>
@@ -13613,7 +13629,7 @@ async function readLedgerWorkbook(buffer, sheetName) {
 // 시험·점검용(서버에 닿지 않는 계산만).
 window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledgerForecastRise, ledgerTableRise, ledgerFromRow,
   mergeLedgerValues, normalizeLedgerRecord, ledgerBoardKey, ledgerCheckRows, ledgerDecimal, hanjungLedgerContent, ledgerLayout, readLedgerWorkbook,
-  ledgerTidyPart, ledgerWrapPart });
+  ledgerTidyPart, ledgerWrapPart, ledgerCuringDays });
 
   /* 한중 PDF 출력 */
   /* 한중 출력: 외부 라이브러리 없이 같은 스냅샷을 A4 PDF와 시스템 인쇄에 사용한다. */
@@ -13716,6 +13732,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         inspection: Object.fromEntries(["surface", "strength"].flatMap(key =>
           input.inspection?.[key] instanceof Blob ? [[key, input.inspection[key]]] : [])),
         ledger: normalizeLedgerRecord(input.ledger),
+        cureDays: ledgerFieldValue("cureDays", input.cureDays),
         withLedger: input.withLedger === true,
         // 양생관리 현황(붙임 4): 보이는 일차가 모두 기온 상승 대기인 대지는 붙이지 않습니다(사용자 2026-12-22 ‘현황도 빼’).
         withForm: input.withForm !== false,
@@ -15430,7 +15447,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       return hanjungLedgerContent({ pourDate: snapshot.pourDate, pourPart: snapshot.pourPart, ledger: snapshot.ledger,
         ledgerMethod: snapshot.ledgerMethod, measure: ledgerMeasurePart,
         // 기온 상승으로 인한 양생 대기 일차는 양생 일수·점검일지·온도기록 일수에서 뺍니다(사용자 결정 2026-12-22).
-        days: snapshot.photos.flatMap((photo, index) => photo.warmHold ? [] : [index]) });
+        days: ledgerCuringDays(snapshot.photos, snapshot.cureDays) });
     }
 
     async function hwpxJpeg(source, label) {
@@ -15628,7 +15645,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
 
     function clearBoardFailure(kind, id) {
       const matches = failure => failure?.kind === kind && failure.id === id;
-      if (matches(winterPhotoFailure?.failure)) winterPhotoFailure = null;
+      if (matches(winterPhotoFailure?.failure)) {
+        const { notes, alert } = winterPhotoFailure;
+        winterPhotoFailure = notes.length ? { reason: "", notes, alert, failure: null, text: notes.join(" ") } : null;
+      }
       if (matches(boardFailureShown)) report("");
     }
 
@@ -16263,6 +16283,13 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     const ledgerTyped = new WeakMap();
     let ledgerBoardId = null;
 
+    // 양생 일수는 엑셀에 없는 칸이라 엑셀 채우기·칸별 손 입력 표시가 있는 board.ledger가 아니라 대지에 따로 둡니다(옛 판은
+    // 모르는 관리대장 칸을 지움).
+    function setCureDays(board, value) {
+      if (value) board.cureDays = value;
+      else delete board.cureDays;
+    }
+
     // 다른 탭이 먼저 저장한 대지로 바꿀 때, 이 탭에서 치던 칸만 옮겨 이어 저장합니다(말없이 사라지던 것, 2026-12-27).
     function carryLedgerEdit(previous, board) {
       ledgerDirty.delete(previous);
@@ -16270,6 +16297,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       const ledger = normalizeLedgerRecord(board.ledger);
       const names = ledgerTyped.get(previous) || new Set();
       for (const name of names) {
+        if (name === "cureDays") {
+          setCureDays(board, previous.cureDays);
+          continue;
+        }
         ledger[name] = typed[name];
         if (typed.manual[name]) ledger.manual[name] = true;
         else delete ledger.manual[name];
@@ -16287,7 +16318,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         if (!ledgerDirty.has(board) || state.boards.get(board.id) !== board) return;
         // 칸을 떠나지 않고 앱을 닫아도 ‘1545’가 아니라 ‘15:45’로 남게 저장값만 맞춥니다. 치던 입력칸은 그대로 둡니다.
         board.ledger = normalizeLedgerRecord(board.ledger);
-        for (const name of ledgerTyped.get(board) || []) board.ledger[name] = ledgerFieldValue(name, board.ledger[name]);
+        for (const name of ledgerTyped.get(board) || []) {
+          if (name === "cureDays") setCureDays(board, ledgerFieldValue(name, board.cureDays));
+          else board.ledger[name] = ledgerFieldValue(name, board.ledger[name]);
+        }
         saveLedgerEdit(board);
       }, 1500));
     }
@@ -16302,6 +16336,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       const panel = byId("winterLedger");
       if (!panel) return;
       const board = current();
+      clearLedgerDaysNotice();
       // 대지가 바뀌었으면 커서가 남은 칸도 새 대지 값으로 씁니다(앞 대지 글자가 새 대지에 저장되던 것, 2026-12-27).
       const switched = ledgerBoardId !== (board?.id || null);
       ledgerBoardId = board?.id || null;
@@ -16311,9 +16346,29 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       const editable = Boolean(board && state.daySlotAdmin);
       for (const input of panel.querySelectorAll("input[data-ledger]")) {
         input.disabled = !editable;
-        const value = ledger[input.dataset.ledger] || "";
+        const value = (input.dataset.ledger === "cureDays" ? board?.cureDays : ledger[input.dataset.ledger]) || "";
         if (input.value !== value && (switched || document.activeElement !== input)) input.value = value;
+        // 비웠을 때 실제로 나갈 일수(대기 일차를 빼면 3일보다 적을 수 있음).
+        if (input.dataset.ledger === "cureDays") input.placeholder = String(ledgerCuringDays(visiblePhotoSlots(board)).length || HANJUNG_DEFAULT_DAY_COUNT);
       }
+    }
+
+    // 출력 때 보인 일수 안내는 다른 대지를 열거나 양생일수를 적으면 지웁니다.
+    let ledgerNotice = null;
+    function clearLedgerDaysNotice() {
+      const board = current();
+      if (!ledgerNotice || (board?.id === ledgerNotice.id && ledgerDaysNotice(board) === ledgerNotice.text)) return;
+      if (byId("status").textContent === ledgerNotice.text) report("");
+      ledgerNotice = null;
+    }
+
+    // 관리대장은 사진 칸 수를 세지 않으므로(2026-12-28), 4일 이상 양생한 대지가 말없이 3일로 나가지 않게 출력 때 알립니다(2026-12-29).
+    function ledgerDaysNotice(board) {
+      if (!state.daySlotAdmin || !ledgerApplies(board) || board.cureDays) return "";
+      const slots = visiblePhotoSlots(board);
+      const days = ledgerCuringDays(slots).length;
+      const photos = slots.filter(photo => !photo.warmHold && hasPhotoAttachment(photo)).length;
+      return photos > days ? `관리대장은 ${days}일로 적힙니다(사진은 ${photos}일). 다르면 관리대장의 ‘양생일수’ 칸에 적어 주세요.` : "";
     }
 
     function handleLedgerInput(event) {
@@ -16321,18 +16376,25 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       const board = current();
       if (!input || !board || !state.daySlotAdmin || ledgerBoardId !== board.id) return;
       const name = input.dataset.ledger;
-      if (!LEDGER_FIELDS.includes(name)) return;
+      if (name !== "cureDays" && !LEDGER_FIELDS.includes(name)) return;
       let value = input.value.trim();
       if (event.type === "change") {
         value = ledgerFieldValue(name, value);
         if (input.value !== value) input.value = value;
       }
       const ledger = normalizeLedgerRecord(board.ledger);
-      if (ledger[name] !== value || Boolean(ledger.manual[name]) !== Boolean(value)) {
-        ledger[name] = value;
-        if (value) ledger.manual[name] = true;
-        else delete ledger.manual[name];
-        board.ledger = ledger;
+      const days = name === "cureDays";
+      if (days ? (board.cureDays || "") !== value : ledger[name] !== value || Boolean(ledger.manual[name]) !== Boolean(value)) {
+        if (days) {
+          setCureDays(board, value);
+          clearLedgerDaysNotice();
+        }
+        else {
+          ledger[name] = value;
+          if (value) ledger.manual[name] = true;
+          else delete ledger.manual[name];
+          board.ledger = ledger;
+        }
         ledgerDirty.add(board);
         ledgerTyped.set(board, (ledgerTyped.get(board) || new Set()).add(name));
       }
@@ -16611,6 +16673,34 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     }, true);
 
     // 엑셀 파일을 복사해 붙여넣으면(Ctrl+V) 관리대장으로 읽어 대지 전부를 채웁니다(관리자 모드, 입력칸 안 제외).
+    // 글자 없이 사진만 복사한 것인지. 브라우저에서 복사한 사진에는 그림 태그(text/html)가 함께 옵니다.
+    function onlyPhotosCopied(event) {
+      const files = Array.from(event.clipboardData?.files || []);
+      return files.length > 0 && files.every(isImageFile) && !event.clipboardData.getData("text/plain").trim() && !tableCopied(event);
+    }
+
+    // 엑셀 칸을 복사했는지. 빈 칸은 글자 없이 표만 옵니다. 글자 없는 표 안의 사진(그림 태그)은 사진으로 봅니다.
+    function tableCopied(event) {
+      const html = event.clipboardData.getData("text/html");
+      return /<table[\s>]/i.test(html) && (Boolean(event.clipboardData.getData("text/plain").trim()) || !/<img[\s>]/i.test(html));
+    }
+
+    // 입력칸에 붙이는 것인지. 칸을 눌러 두고 입력칸을 누른 뒤 사진만 붙이면 눌러 둔 칸에 넣습니다: ‘칸을 누르라’는 안내대로 다시
+    // 누르면 오히려 풀려 다른 일차에 들어가던 것(2026-12-29).
+    function pastesIntoField(event) {
+      return Boolean(event.target?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable=false])")) &&
+        !(state.pasteSlot?.button.isConnected && onlyPhotosCopied(event));
+    }
+
+    // 엑셀 칸을 복사하면 글자·표와 함께 그 칸을 그린 그림이 옵니다. 입력칸 밖에 붙이면 그 그림이 양생 사진이 되던 것(2026-12-29).
+    function refuseCopiedTable(event) {
+      if (pastesIntoField(event) || document.querySelector("dialog[open]") || isViewerOpen() ||
+          !Array.from(event.clipboardData?.files || []).some(isImageFile) || !tableCopied(event)) return false;
+      event.preventDefault();
+      refuseWinterPhoto("엑셀 표는 사진으로 넣지 않습니다. 사진을 복사해 붙여 주세요.");
+      return true;
+    }
+
     function pasteLedgerExcel(event) {
       if (!state.daySlotAdmin || !current() || document.querySelector("dialog[open]") || isViewerOpen()) return false;
       if (event.target?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable=false])")) return false;
@@ -17050,7 +17140,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         const attached = hasPhotoAttachment(photo);
         const usable = hasUsablePhoto(photo);
         const canRemove = canRemoveWinterPhotoDay(board, index);
-        const appearance = [method, attached, usable, canRemove, canDeletePhoto, usePicker];
+        const missingText = !attached && winterPhotoComing(board, index) ? "사진 넣는 중" : PHOTO_MISSING_TEXT;
+        const appearance = [method, attached, usable, canRemove, canDeletePhoto, usePicker, missingText];
         const existing = renderedWinterSlots[index];
         const reuse = existing?.photo === photo && existing.blob === photo.blob && !existing.retryImage &&
           appearance.every((value, offset) => value === existing.appearance[offset]);
@@ -17086,7 +17177,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           loadMessage.hidden = !unavailable;
           jump.classList.toggle("done", usable);
           jump.classList.toggle("rain-hold", !attached && Boolean(hold));
-          summaryStatus.textContent = unavailable ? PHOTO_UNAVAILABLE_TEXT : usable ? "" : hold || PHOTO_MISSING_TEXT;
+          summaryStatus.textContent = unavailable ? PHOTO_UNAVAILABLE_TEXT : usable ? "" : hold || missingText;
           if (!usable) media.querySelector("img")?.remove();
         };
         syncPhotoStatus();
@@ -17123,7 +17214,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             const empty = card.querySelector(".empty-photo");
             if (empty) {
               empty.classList.toggle("rain-hold", Boolean(text));
-              empty.querySelector("span").textContent = text || PHOTO_MISSING_TEXT;
+              empty.querySelector("span").textContent = text || missingText;
             }
             syncPhotoStatus();
           },
@@ -17187,7 +17278,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           empty.title = usePicker ? PHOTO_PICK_SLOT_TITLE : `${PHOTO_PASTE_SLOT_TITLE} · 사진 파일을 여기에 끌어 놓기`;
           empty.setAttribute("aria-label", `${day} ${method} ${usePicker ? PHOTO_PICK_SLOT_TITLE : "사진 붙여넣기 대상 선택"}`);
           if (!usePicker) empty.setAttribute("aria-pressed", "false");
-          empty.append(element("span", hold || PHOTO_MISSING_TEXT));
+          empty.append(element("span", hold || missingText));
           preview.append(empty);
         }
         preview.append(loadMessage);
@@ -17247,6 +17338,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       renderExtraCards();
       winterDayWorkspace.sync();
       if (sameScope && thumbFocus && !focused.isConnected) winterDayWorkspace.focusSelected();
+      // 넣는 중 표시 때문에 카드를 다시 그려도 키보드 위치는 같은 단추에 둡니다.
+      else if (sameScope && focused?.dataset?.photo && !focused.isConnected) {
+        container.querySelector(`button[data-photo="${focused.dataset.photo}"][data-action="${focused.dataset.action}"]`)?.focus({ preventScroll: true });
+      }
       // 같은 대지의 카드를 새로 그려(양생방법 고르기 등) 눌러 둔 칸의 버튼이 바뀌었으면 새 버튼으로 잇습니다. 떨어진 버튼으로
       // 두면 다음 Ctrl+V가 말없이 버려졌습니다(2026-12-27).
       const armed = state.pasteSlot;
@@ -17387,6 +17482,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
 
     function startBoard(photos, extra = null) {
       const board = createWinterBoard(photos);
+      if (photos) winterPhotoMadeBoard = board.id;
       if (extra) Object.assign(board, extra);
       state.boards.set(board.id, board);
       if (cloud && !photos) newSharedWinterBoards.add(board);
@@ -17676,15 +17772,136 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       };
     }
 
+    // 사진을 48×32칸의 밝기로 줄인 것. 같은 사진도 파일로 넣을 때와 복사해 붙일 때, 다른 기기에서 올릴 때 바이트가 다릅니다
+    // (2026-12-29). 무늬가 거의 없는 그림은 서로 구별되지 않으므로 null.
+    const winterPhotoLooks = new WeakMap();
+    function winterPhotoLook(slot) {
+      const stored = slot?.blob;
+      if (!stored || typeof stored !== "object") return null;
+      if (!winterPhotoLooks.has(stored)) {
+        winterPhotoLooks.set(stored, (async () => {
+          const image = await loadPhotoImage(isStoredWinterBlob(stored) ? restoreWinterStoredBlob(stored) : stored);
+          const canvas = Object.assign(element("canvas"), { width: 192, height: 128 });
+          const context = canvas.getContext("2d", { willReadFrequently: true });
+          context.imageSmoothingQuality = "high";
+          context.drawImage(image, 0, 0, 192, 128);
+          const { data } = context.getImageData(0, 0, 192, 128);
+          const cells = new Float64Array(48 * 32);
+          for (let at = 0; at < 192 * 128; at++) {
+            cells[(at % 192 >> 2) + 48 * (at / 768 | 0)] += (0.299 * data[at * 4] + 0.587 * data[at * 4 + 1] + 0.114 * data[at * 4 + 2]) / 16;
+          }
+          const mean = cells.reduce((sum, value) => sum + value, 0) / cells.length;
+          const spread = Math.sqrt(cells.reduce((sum, value) => sum + (value - mean) ** 2, 0) / cells.length);
+          return spread < 8 ? null : { cells, ratio: image.naturalWidth / image.naturalHeight };
+        })().catch(() => null));
+      }
+      return winterPhotoLooks.get(stored);
+    }
+
+    // 촬영 시각이 둘 다 있고 다르면 그림이 거의 같아도 다른 사진입니다(고정한 카메라로 날마다 찍은 사진).
+    // 실제 한중 사진 78장: 다시 줄이고 압축한 같은 사진은 평균 0.4·최대 2.3 이하, 다른 사진은 평균 18·최대 100 이상 다릅니다.
+    function sameWinterPhotoLook(a, b) {
+      if (!a || !b || Math.abs(a.ratio / b.ratio - 1) > 0.02) return false;
+      let sum = 0;
+      for (let at = 0; at < a.cells.length; at++) {
+        const gap = Math.abs(a.cells[at] - b.cells[at]);
+        if (gap > 8) return false;
+        sum += gap;
+      }
+      return sum / a.cells.length <= 1;
+    }
+
+    // 넣으려는 사진(items의 blob) 가운데 이미 있는 칸(slots: [이름, 칸])이나 함께 넣는 앞 사진과 같은 것(바이트가 같거나 그림이
+    // 같음)을 뺍니다. 두 번 붙인 사진이 다음 일차·짝 칸에 말없이 들어가고 일차까지 늘던 것을 막습니다(2026-12-28).
+    // 읽지 못한 칸은 모르는 것으로 보고 막지 않습니다.
+    async function withoutRepeatedPhotos(items, slots) {
+      const read = async (name, slot) => ({ name, shot: slot.capturedAt || "", hash: await winterSlotHash(slot).catch(() => ""), look: await winterPhotoLook(slot) });
+      const known = await Promise.all(slots.filter(([, slot]) => hasPhotoAttachment(slot)).map(([name, slot]) => read(name, slot)));
+      const kept = [];
+      let where = "";
+      for (const item of items) {
+        const photo = await read("", { blob: item.blob, capturedAt: item.shot || item.capturedAt });
+        const same = known.find(other => photo.hash && other.hash === photo.hash) ||
+          known.find(other => !(photo.shot && other.shot && photo.shot !== other.shot) && sameWinterPhotoLook(other.look, photo.look));
+        if (same) {
+          where ||= same.name;
+          continue;
+        }
+        known.push(photo);
+        kept.push(item);
+      }
+      const count = items.length - kept.length;
+      return { kept, notice: !count ? "" : items.length === 1 ? `${where}에 이미 있는 사진이라 넣지 않았습니다.`
+        : `같은 사진 ${count}장은 넣지 않았습니다.` };
+    }
+
+    // 일차끼리만 견줍니다. 일차 사진을 근경·표면에 다시 쓰는 것은 막지 않습니다.
+    function winterDayPhotos(board, except = -1) {
+      return visiblePhotoSlots(board).flatMap((slot, index) => index === except ? [] : [[`${index + 1}일차`, slot]]);
+    }
+
+    // 넣는 중인 일차(photoOperationToken). 빈 칸과 썸네일에 ‘사진 넣는 중’으로 보입니다(표시가 없어 또 붙이게 되던 것, 2026-12-28).
+    const winterPhotoIncoming = new Set();
+    function showIncomingWinterPhotos(board, days, incoming) {
+      for (const day of days) {
+        const token = photoOperationToken(board || { id: "new-board" }, day);
+        if (incoming) winterPhotoIncoming.add(token);
+        else winterPhotoIncoming.delete(token);
+      }
+      if ((current()?.id || "") === (board?.id || "")) renderPhotos();
+    }
+
+    // 그 일차에 사진을 넣는 중이거나 차례를 기다리는지. 기다리는 동안 표시가 없어 또 붙이게 되던 것(2026-12-29).
+    // winterPhotoExpected는 칸을 고르지 않은 사진·여러 장이 들어갈 것으로 보이는 일차입니다(실제 칸은 차례가 왔을 때 정함).
+    const winterPhotoExpected = new Set();
+    function winterPhotoComing(board, index) {
+      return winterPhotoTokens(board, index).some(token => winterPhotoIncoming.has(token) || winterPhotoWaiting.has(token) || winterPhotoExpected.has(token));
+    }
+
+    // 대지 없이 이어 넣은 사진은 앞 사진이 새 대지를 만든 뒤에도 "new-board" 표시로 기다립니다.
+    // 만든 뒤 떠났다 돌아온 대지에는 들어가지 않으므로(queueWinterPhotos의 follows) 표시하지도 막지도 않습니다.
+    function winterPhotoTokens(board, index) {
+      const made = board && board.id === winterPhotoMadeBoard && winterPhotoPlacing.includes("") &&
+        (winterPhotoNewBoard?.id === board.id ? winterPhotoNewBoard.opened === winterSelectionVersion : state.draftDateBoard?.id === board.id);
+      return [...(board ? [board] : []), ...(!board || made ? [{ id: "new-board" }] : [])].map(item => photoOperationToken(item, index));
+    }
+
+    // 여러 장을 넣어 늘어난 일차나, 보고 있지 않던 일차에 들어간 사진을 보여 줍니다. 넣은 뒤(viewed: 그때 보던 일차) 사용자가 다른
+    // 일차·근경을 보거나 칸을 눌러 두었거나 글자를 치는 중이면 고르지 않고 썸네일만 보이게 합니다(고르면 눌러 둔 칸이 풀리고
+    // 근경 카드가 닫힘). 이 함수가 옮기면 이어 기다리는 사진들의 ‘보던 일차’도 함께 옮깁니다.
+    const winterPhotoViews = new Set();
+    function winterPhotoView() {
+      const view = { day: winterDayWorkspace.activeDay() };
+      winterPhotoViews.add(view);
+      return view;
+    }
+    function showPlacedWinterDay(day, viewed) {
+      const active = winterDayWorkspace.activeDay();
+      if (active && active === viewed?.day && !state.pasteSlot && !document.querySelector("dialog[open]") && !isViewerOpen() &&
+          !document.activeElement?.closest("input, textarea, select")) {
+        winterDayWorkspace.select(day);
+        for (const view of winterPhotoViews) if (view.day === active) view.day = day;
+      } else winterDayWorkspace.reveal(day);
+    }
+
+    function noFreeWinterDay(board, notice = "") {
+      const text = visiblePhotoSlots(board).some(availableForWinterPhotoBatch) ? "고른 일차에 이미 사진이 있어 넣지 않았습니다."
+        : "빈 일차가 없어 넣지 않았습니다. ‘+ 추가’를 누른 뒤 넣어 주세요.";
+      report([notice, text].filter(Boolean).join(" "), true);
+      return false;
+    }
+
     // 사진마다 가려던 일차(index)에 넣고, 그사이 사진·대기로 찼으면 다음 빈 일차에 넣습니다. 묶음 안의 순서는 지키고
-    // 빈 일차가 모자라면 마지막 일차 뒤로 늘립니다. 대지는 고치지 않고 새 사진 목록을 돌려줍니다.
-    function fillWinterPhotoDays(board, items) {
+    // 빈 일차가 모자라면 마지막 일차 뒤로 늘립니다. 한 장(grow가 거짓)이면 늘리지 않고 null입니다. 대지는 고치지 않고 새 사진
+    // 목록을 돌려줍니다.
+    function fillWinterPhotoDays(board, items, grow) {
       const photos = board.photos.slice();
       let dayCount = photoDayCount(board);
       let next = 0;
       for (const { index, blob, shot, takenAt } of items) {
         let day = Math.max(index, next);
         while (day < dayCount && !availableForWinterPhotoBatch(photos[day])) day++;
+        if (day >= dayCount && !grow) return null;
         day = Math.min(day, dayCount);
         while (photos.length <= day) photos.push(newPhotoSlot());
         const { capturedAt, ...slot } = photos[day] || newPhotoSlot();
@@ -17696,7 +17913,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       return photos;
     }
 
-    async function saveWinterPhotoAssignments(target, assignments) {
+    async function saveWinterPhotoAssignments(target, assignments, viewed) {
       const fail = message => {
         report(message, true);
         return false;
@@ -17722,7 +17939,9 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       if (hasPendingWork()) return fail("진행 중인 작업이 끝난 뒤 사진을 다시 넣어 주세요.");
       if (!sameBoard()) return stale();
       const token = `photo:${id}:batch`;
+      const incoming = items.map(item => item.index);
       state.busy.add(token);
+      showIncomingWinterPhotos(board, incoming, true);
       try {
         const takenAt = new Date().toISOString();
         for (const item of items) {
@@ -17735,7 +17954,20 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           while (state.writes.get(id)) await state.tasks;
           if (!sameBoard()) return stale();
           const { changedAt } = draft;
-          const replacement = { ...draft, photos: fillWinterPhotoDays(draft, items), changedAt: new Date().toISOString() };
+          const { kept, notice } = await withoutRepeatedPhotos(items, winterDayPhotos(draft));
+          if (!sameBoard()) return stale();
+          // 견주는 사이 이 화면에서 또 고쳤으면 그 대지로 다시 봅니다.
+          if (draft.changedAt !== changedAt || state.writes.get(id)) continue;
+          if (!kept.length) {
+            report(notice);
+            return notice;
+          }
+          const placed = kept.map((item, order) => ({ ...item, index: items[order].index }));
+          const grow = kept.length > 1; // 같은 사진을 빼고 한 장만 남아도 늘리지 않습니다.
+          const before = photoDayCount(draft); // 넣는 중에 누른 ‘+ 추가’는 사진이 늘린 일차로 세지 않습니다.
+          const photos = fillWinterPhotoDays(draft, placed, grow);
+          if (!photos) return noFreeWinterDay(draft, notice);
+          const replacement = { ...draft, photos, changedAt: new Date().toISOString() };
           const controller = new AbortController();
           pendingWinterBatchWrite = { board, controller };
           try {
@@ -17753,12 +17985,19 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           }
           if (!board) {
             state.boards.set(id, replacement);
+            winterPhotoMadeBoard = id;
             state.draftDateBoard = replacement;
             if (current()?.id === id || (!current() && target.selection === winterSelectionVersion)) setActive(id, true);
             else renderList();
-          } else if (!await showSavedWinterPhotos(board, replacement, items, changedAt)) return false;
-          report("");
-          return true;
+          } else if (!await showSavedWinterPhotos(board, replacement, placed, changedAt, grow)) return false;
+          const days = photoDayCount(replacement), grown = days > before;
+          const filled = photos.flatMap((photo, index) => placed.some(item => item.blob === photo.blob) ? [index + 1] : []);
+          // 고른 일차(chosen)가 기다리는 사이 차서 다른 일차에 넣은 한 장은 말없이 두지 않습니다(2026-12-29).
+          const moved = viewed?.chosen && viewed.chosen !== filled[0] ? `고른 ${viewed.chosen}일차가 그사이 차서 ${filled[0]}일차에 넣었습니다.` : "";
+          const text = [notice, moved, grown ? `사진이 남아 ${days}일차까지 늘렸습니다.` : ""].filter(Boolean).join(" ");
+          report(text);
+          if (current()?.id === id && (grown || !filled.includes(winterDayWorkspace.activeDay()))) showPlacedWinterDay(grown ? days : filled[0], viewed);
+          return text || true;
         }
       } catch (error) {
         if (error?.name === "BoardRevisionConflict") {
@@ -17771,19 +18010,25 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           ? "저장 공간이 부족합니다. 공간을 확보한 뒤 다시 넣어 주세요." : koreanErrorMessage(error, "사진을 저장하지 못했습니다."));
       } finally {
         state.busy.delete(token);
+        showIncomingWinterPhotos(board, incoming, false);
         scheduleStoredWinterBoardRefresh();
       }
     }
 
     // 저장된 묶음을 열린 대지에 옮깁니다. 대지 객체는 그대로 둡니다: 바꿔 끼우면 치던 관리대장 칸의 저장(ledgerDirty)이 버려집니다.
-    async function showSavedWinterPhotos(board, saved, items, changedAt) {
+    async function showSavedWinterPhotos(board, saved, items, changedAt, grow) {
       const armed = current() === board ? state.pasteSlot : null;
       if (armed) clearPhotoPasteSlot();
       let done = true;
       if (board.changedAt !== changedAt || state.writes.get(board.id)) {
         // 저장이 막 끝난 순간에 또 고쳤으면 그 변경이 사진 없이 이어 저장되므로, 사진을 넣은 대지를 한 번 더 저장합니다.
-        board.photos = fillWinterPhotoDays(board, items);
+        const photos = fillWinterPhotoDays(board, items, grow);
+        if (photos) board.photos = photos;
         done = updateBoard(board, { photos: true });
+        if (!photos) {
+          await done;
+          done = noFreeWinterDay(board);
+        }
       } else {
         for (const key of ["photos", "changedAt", "cloudScope", "cloudPending", "cloudLink", "cloudBase"]) {
           if (saved[key] !== undefined) board[key] = saved[key];
@@ -17808,13 +18053,19 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       if (state.busy.has(token)) return;
       const selection = winterSelectionVersion;
       state.busy.add(token);
+      showIncomingWinterPhotos(board, [index], true);
       try {
         const [blob, shot] = await Promise.all([imageFile(file, false), photoCaptureTime(file)]);
+        const { notice } = await withoutRepeatedPhotos([{ blob, shot }], winterDayPhotos(board, index));
         const currentPhoto = board.photos[index];
         if (selection !== winterSelectionVersion || current() !== board ||
               (previousPhoto ? previousPhoto !== currentPhoto : hasWinterPhotoSlotRecord(currentPhoto))) {
           report("대지 내용이 바뀌었습니다. 사진을 다시 선택해 주세요.", true);
           return;
+        }
+        if (notice) {
+          report(notice);
+          return notice;
         }
         const photo = usePhotoSlot(board, index);
         delete photo.asset;
@@ -17830,6 +18081,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         report(koreanErrorMessage(error, PHOTO_ATTACH_ERROR_TEXT), true);
       } finally {
         state.busy.delete(token);
+        showIncomingWinterPhotos(board, [index], false);
       }
     }
 
@@ -17841,6 +18093,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       }
       const selection = winterSelectionVersion;
       state.busy.add(token);
+      showIncomingWinterPhotos(null, [index], true);
       try {
         if (current()) throw new Error("대지가 바뀌었습니다. 사진을 다시 선택해 주세요.");
         const [blob, shot] = await Promise.all([imageFile(file, false), photoCaptureTime(file)]);
@@ -17852,6 +18105,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         report(koreanErrorMessage(error, PHOTO_ATTACH_ERROR_TEXT), true);
       } finally {
         state.busy.delete(token);
+        showIncomingWinterPhotos(null, [index], false);
       }
     }
 
@@ -17862,6 +18116,23 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     let winterPhotoQueue = Promise.resolve();
     let winterPhotoFailure = null;
     let winterPhotoNewBoard = null;
+    let winterPhotoMadeBoard = ""; // 넣은 사진이 만든 새 대지. 사용자가 ‘새 대지’로 만든 것은 아님.
+    // 이어 넣은 사진들의 안내를 이어 둡니다(같은 글은 한 번): 안 들어간 까닭(reason, 마지막 것) 뒤에 뺀 사진·늘린 일차 안내(notes).
+    // 앞 사진의 오류가 뒤 사진의 안내를 덮던 것(2026-12-29).
+    // alert는 받지 않은 사진이 있어 빨간 글자로 보일 안내입니다.
+    function keepWinterPhotoNotice(text, error = false, failure = null, alert = false) {
+      const { reason = "", notes = [], failure: earlier = null } = winterPhotoFailure || {};
+      const next = error ? { reason: text, notes, failure } : { reason, notes: notes.includes(text) ? notes : [...notes, text], failure: earlier };
+      winterPhotoFailure = { ...next, alert: alert || Boolean(winterPhotoFailure?.alert), text: [next.reason, ...next.notes].filter(Boolean).join(" ") };
+    }
+
+    const WINTER_PHOTO_TAKEN = "이 칸에 넣는 중인 사진이 있어 새 사진은 넣지 않았습니다.";
+    // 받지 않은 사진의 안내. 넣는 중인 앞 사진이 들어가며 지우지 않게 남깁니다.
+    function refuseWinterPhoto(text) {
+      if (winterPhotoPlacing.length) keepWinterPhotoNotice(text, false, null, true);
+      report(winterPhotoFailure?.text || text, true, winterPhotoFailure?.failure);
+    }
+
     // 출력은 이 대지에 넣는 사진이 다 들어간 뒤에만 합니다: 사진이 빠진 PDF가 나오거나, 사진이 들어가며 출력이 말없이 멈춤(2026-12-27).
     function winterPhotosPlacingOn(board) {
       return winterPhotoPlacing.some(id => !id || id === board.id);
@@ -17886,13 +18157,14 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             let watchdog;
             try {
               const placed = await Promise.race([place(before), new Promise(resolve => { watchdog = setTimeout(resolve, 120000); })]);
-              // place가 돌려주는 글은 ‘일부만 넣었다’는 안내뿐입니다(다른 값은 안내로 쓰지 않음).
+              // place가 돌려주는 글은 넣지 않은 사진·늘어난 일차의 안내입니다(다른 값은 안내로 쓰지 않음).
               if (typeof placed === "string") partial = placed;
             } finally {
               clearTimeout(watchdog);
             }
             const opened = current();
-            if (!before && opened && state.draftDateBoard === opened) {
+            // draftDateBoard는 만든 뒤 떠난 적이 없는 대지입니다: 떠났다가 목록에서 다시 연 대지에는 이어 넣지 않습니다.
+            if (!before && opened && opened === state.draftDateBoard && opened.id === winterPhotoMadeBoard) {
               winterPhotoNewBoard = { selection, opened: winterSelectionVersion, id: opened.id };
             }
           }
@@ -17900,13 +18172,17 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           report(koreanErrorMessage(error, "사진을 저장하지 못했습니다."), true);
         } finally {
           // 뒤 사진이 들어가며 안내를 지워도 앞 사진이 안 들어간 안내는 남깁니다(일부만 넣었다는 안내는 place가 돌려줌).
-          if (output.dataset.error === "true" && output.textContent) winterPhotoFailure = { text: output.textContent, error: true, failure: boardFailureShown };
-          else if (partial && !winterPhotoFailure) winterPhotoFailure = { text: partial, error: false };
-          if (winterPhotoFailure && (!output.textContent || output.textContent === partial)) report(winterPhotoFailure.text, winterPhotoFailure.error, winterPhotoFailure.failure);
+          const shown = output.textContent;
+          if (output.dataset.error === "true" && shown && shown !== winterPhotoFailure?.text) keepWinterPhotoNotice(shown, true, boardFailureShown);
+          else if (partial) keepWinterPhotoNotice(partial);
+          if (winterPhotoFailure && [undefined, "", partial, winterPhotoFailure.reason].includes(shown || undefined)) {
+            report(winterPhotoFailure.text, Boolean(winterPhotoFailure.reason) || winterPhotoFailure.alert, winterPhotoFailure.failure);
+          }
           winterPhotoPlacing.splice(winterPhotoPlacing.indexOf(id), 1);
           if (!winterPhotoPlacing.length) {
             winterPhotoFailure = null;
             winterPhotoNewBoard = null;
+            winterPhotoMadeBoard = "";
           }
         }
       };
@@ -17920,18 +18196,30 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     const winterPhotoWaiting = new Set();
     function placeWinterPhoto(board, index, previousPhoto, file) {
       const token = photoOperationToken(board || { id: "new-board" }, index);
-      if (state.busy.has(token) || winterPhotoWaiting.has(token)) return;
+      if (winterPhotoTokens(board, index).some(item => state.busy.has(item) || winterPhotoWaiting.has(item))) {
+        // 다른 사진일 수도 있으므로 말없이 버리지 않습니다(2026-12-29).
+        return refuseWinterPhoto(WINTER_PHOTO_TAKEN);
+      }
       winterPhotoWaiting.add(token);
+      renderPhotos();
       const chosen = { ...previousPhoto };
+      const viewed = winterPhotoView();
       void queueWinterPhotos(board, now => {
         if (!now) return attachFirstPhoto(index, file);
         const slot = now.photos[index];
         const same = ["takenAt", "warmHold"].every(key => (chosen[key] || "") === (slot?.[key] || "")) &&
           hasPhotoAttachment(chosen) === hasPhotoAttachment(slot);
-        if (!same && availableForWinterPhotoBatch(chosen)) return placeWinterPhotosInTurn(now, index, [file]);
+        if (!same && availableForWinterPhotoBatch(chosen)) {
+          viewed.chosen = index + 1;
+          return placeWinterPhotosInTurn(now, index, [file], viewed);
+        }
         const holdOnly = !hasPhotoAttachment(chosen) && !hasPhotoAttachment(slot);
         return attachPhoto(now, index, same || holdOnly ? slot : chosen, file);
-      }).finally(() => winterPhotoWaiting.delete(token));
+      }).finally(() => {
+        winterPhotoWaiting.delete(token);
+        winterPhotoViews.delete(viewed);
+        renderPhotos();
+      });
     }
 
     // 파일 고르기 창을 연 뒤 돌아왔을 때 넣어도 되는지: 같은 대지·계정이고 그사이 다른 대지를 열지 않았어야 합니다.
@@ -17964,6 +18252,20 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       return total > count ? `빈 칸이 ${count}개라 ${count}장만 넣었습니다.` : "";
     }
 
+    // 빈 칸 수(count)만큼 사진을 앞에서부터 줄입니다. slots()는 견줄 짝 칸(줄이는 사이 들어간 사진까지 보게 그때 읽음). 이미 있는 사진을 빼고 남는 칸은 다음 사진으로 채웁니다. left는 칸이 모자라 보지 않은 장수.
+    async function convertExtraPhotos(files, count, slots) {
+      const photos = [];
+      let result = { kept: [], notice: "" };
+      while (result.kept.length < count && photos.length < files.length) {
+        photos.push(...await Promise.all(files.slice(photos.length, photos.length + count - result.kept.length).map(async file => {
+          const [blob, shot] = await Promise.all([imageFile(file, false), photoCaptureTime(file)]);
+          return { id: newId(), blob, takenAt: new Date().toISOString(), ...(shot ? { capturedAt: shot } : {}) };
+        })));
+        result = await withoutRepeatedPhotos(photos, slots());
+      }
+      return { ...result, left: files.length - photos.length };
+    }
+
     // 근경·전경·표면·강도에서 고른 칸(key)을 차례가 왔을 때 다시 봅니다: 빈 칸을 골랐는데 앞 사진이 채웠으면 다음 빈 칸("")으로,
     // 바꾸려던 사진이 그사이 달라졌으면 넣지 않습니다(null).
     function extraPhotoKey(key, chosen, slot) {
@@ -17975,13 +18277,25 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
 
     // Several photos go straight into the empty days from the chosen day on: camera-time order when every photo
     // has one (pickers and KakaoTalk do not keep the tap order), otherwise the order received. Days that hold a
-    // photo or a hold are never overwritten; photos left over open new days after the last one.
+    // photo or a hold are never overwritten; photos left over open new days after the last one (a single photo never does).
     function placeWinterPhotos(board, index, files) {
       files = Array.from(files);
-      if (files.length) void queueWinterPhotos(board, now => placeWinterPhotosInTurn(now, index, files));
+      if (!files.length) return;
+      const tokens = [];
+      for (let day = index; day < photoDayCount(board) && tokens.length < files.length; day++) {
+        if (availableForWinterPhotoBatch(board?.photos[day]) && !winterPhotoComing(board, day)) tokens.push(photoOperationToken(board || { id: "new-board" }, day));
+      }
+      tokens.forEach(token => winterPhotoExpected.add(token));
+      renderPhotos();
+      const viewed = winterPhotoView();
+      void queueWinterPhotos(board, now => placeWinterPhotosInTurn(now, index, files, viewed)).finally(() => {
+        tokens.forEach(token => winterPhotoExpected.delete(token));
+        winterPhotoViews.delete(viewed);
+        renderPhotos();
+      });
     }
 
-    async function placeWinterPhotosInTurn(board, index, files) {
+    async function placeWinterPhotosInTurn(board, index, files, viewed) {
       const issue = files.map(file => winterPhotoFileIssue(file)).find(Boolean);
       if (issue) return report(issue, true);
       const selection = winterSelectionVersion;
@@ -17996,7 +18310,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       const target = captureWinterPhotoBatchTarget(current());
       const days = target.available.flatMap((free, day) => free && day >= index ? [day] : []);
       while (days.length < picked.length) days.push(Math.max(target.available.length, (days.length ? days[days.length - 1] : -1) + 1));
-      await saveWinterPhotoAssignments(target, picked.map(({ file, shot }, order) => ({ file, shot, index: days[order] })));
+      return saveWinterPhotoAssignments(target, picked.map(({ file, shot }, order) => ({ file, shot, index: days[order] })), viewed);
     }
 
     function armPhotoPasteSlot(button, slot) {
@@ -18020,6 +18334,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       if (facilityKey || inspectionKey) return armPhotoPasteSlot(button, { board, facilityKey, inspectionKey });
       const photo = board.photos[index];
       if (photo?.warmHold === true && !slot.held) return;
+      if (winterPhotoComing(board, index)) return;
       armPhotoPasteSlot(button, { board, photo, index, held: photo?.warmHold === true });
     }
 
@@ -18059,7 +18374,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         event.preventDefault();
         const card = event.target.closest?.("[data-day-card]");
         if (!card || document.querySelector("dialog[open]") || isViewerOpen()) return;
-        if (!files.every(isImageFile)) return report("사진 파일만 선택해 주세요.", true);
+        if (!files.every(isImageFile)) return refuseWinterPhoto("사진 파일만 선택해 주세요.");
         const board = current();
         const index = Number(card.dataset.dayCard) - 1;
         if (!Number.isInteger(index) || index < 0 || index >= photoDayCount(board)) return;
@@ -18090,7 +18405,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         return;
       }
       if (action === "paste") {
-        if (wasArmed) return;
+        if (wasArmed || winterPhotoComing(board, index)) return;
         armPhotoPasteSlot(button, { board, photo: previousPhoto, index, held: previousPhoto?.warmHold === true });
         return;
       }
@@ -18359,11 +18674,11 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       return files.slice(0, order.length).map((file, index) => ({ key: order[index], file }));
     }
 
-    async function attachFacilityPhotos(board, assignments, total) {
+    async function attachFacilityPhotos(board, assignments, files) {
       if (!assignments.length) return;
       const tokens = assignments.map(({ key }) => facilityToken(board, key));
       if (tokens.some(token => state.busy.has(token)) || (!board && state.busy.has("photo:new-board"))) return;
-      const partial = partialPhotoText(assignments.length, total);
+      let partial = partialPhotoText(assignments.length, files.length);
       if (partial) report(partial);
       const previous = new Map(assignments.map(({ key }) => [key, facilitySlot(board, key)]));
       const selection = winterSelectionVersion;
@@ -18371,17 +18686,25 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       if (!board) state.busy.add("photo:new-board");
       renderFacility();
       try {
-        const made = await Promise.all(assignments.map(async ({ key, file }) => {
-          const [blob, shot] = await Promise.all([imageFile(file, false), photoCaptureTime(file)]);
-          return [key, { id: newId(), blob, takenAt: new Date().toISOString(), ...(shot ? { capturedAt: shot } : {}) }];
-        }));
+        const { kept, notice, left } = await convertExtraPhotos(files, assignments.length, () => WINTER_FACILITY_KEYS
+          .flatMap(key => previous.has(key) ? [] : [[WINTER_FACILITY_LABELS[key], facilitySlot(board, key)]]));
         if (selection !== winterSelectionVersion || current() !== board ||
             [...previous].some(([key, slot]) => facilitySlot(board, key) !== slot)) {
           throw new Error("대지 내용이 바뀌었습니다. 사진을 다시 선택해 주세요.");
         }
+        if (!kept.length) {
+          report(notice);
+          return notice;
+        }
+        const made = kept.map((photo, order) => [assignments[order].key, photo]);
+        partial = [notice, left ? partial : ""].filter(Boolean).join(" ");
         if (!board) {
           // 대지가 없을 때 첫 사진이면 일차 첫 사진(attachFirstPhoto)처럼 새 대지를 만듭니다.
-          if (await startBoard(freshSlots(), { facility: Object.fromEntries(made) })) report(partial);
+          // 새 대지는 1일차를 골라 엽니다. 이 카드를 보고 있었으면 그대로 두어, 이어 붙인 사진이 1일차로 가지 않게 합니다(2026-12-28).
+          const stay = winterDayWorkspace.activeExtra() === "facility";
+          const saving = startBoard(freshSlots(), { facility: Object.fromEntries(made) });
+          if (stay) winterDayWorkspace.selectExtra("facility");
+          if (await saving) report(partial);
           return partial;
         }
         board.facility = { ...(board.facility || {}), ...Object.fromEntries(made) };
@@ -18398,14 +18721,14 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
 
     // chosen: 칸을 고른 때(파일 고르기는 창을 연 때)의 사진.
     function placeFacilityFiles(files, key = "", chosen = key ? facilitySlot(current(), key) : null) {
-      if (!files.every(isImageFile)) return report("사진 파일만 선택해 주세요.", true);
+      if (!files.every(isImageFile)) return refuseWinterPhoto("사진 파일만 선택해 주세요.");
       const board = current();
       clearPhotoPasteSlot();
       const token = key && files.length === 1 ? facilityToken(board, key) : "";
       if (token) winterPhotoWaiting.add(token);
       void queueWinterPhotos(board, now => {
         const turnKey = extraPhotoKey(key, chosen, key ? facilitySlot(now, key) : null);
-        return turnKey === null ? undefined : attachFacilityPhotos(now, facilityAssignments(now, files, turnKey), files.length);
+        return turnKey === null ? undefined : attachFacilityPhotos(now, facilityAssignments(now, files, turnKey), files);
       }).finally(() => winterPhotoWaiting.delete(token));
     }
 
@@ -18470,7 +18793,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     // 이어서 붙여도 먼저 넣은 사진을 덮어쓰지 않고(바꾸기는 첨부), 일차에는 넣지 않습니다.
     function pasteFacility(event) {
       if (!facilityOpen() || document.querySelector("dialog[open]") || isViewerOpen()) return false;
-      if (event.target?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable=false])")) return false;
+      if (pastesIntoField(event)) return false;
       const files = Array.from(event.clipboardData?.files || []);
       if (!files.some(isImageFile)) return false;
       event.preventDefault();
@@ -18517,7 +18840,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         const key = event.target.closest?.("[data-facility-slot]")?.dataset.facilitySlot || "";
         // 일차 칸처럼 같은 칸에 한 장이 이미 들어가는 중이거나 기다리면 중복으로 보고 받지 않고, 나머지는 줄에 세웁니다.
         const token = facilityToken(current(), key);
-        if (key && files.length === 1 && (state.busy.has(token) || winterPhotoWaiting.has(token))) return;
+        if (key && files.length === 1 && (state.busy.has(token) || winterPhotoWaiting.has(token))) return refuseWinterPhoto(WINTER_PHOTO_TAKEN);
         placeFacilityFiles(files, key);
       });
       window.addEventListener("pagehide", () => highlight(null));
@@ -18694,11 +19017,11 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       return files.slice(0, order.length).map((file, index) => ({ key: order[index], file }));
     }
 
-    async function attachInspectionPhotos(board, assignments, total) {
+    async function attachInspectionPhotos(board, assignments, files) {
       if (!assignments.length) return;
       const tokens = assignments.map(({ key }) => inspectionToken(board, key));
       if (tokens.some(token => state.busy.has(token)) || (!board && state.busy.has("photo:new-board"))) return;
-      const partial = partialPhotoText(assignments.length, total);
+      let partial = partialPhotoText(assignments.length, files.length);
       if (partial) report(partial);
       const previous = new Map(assignments.map(({ key }) => [key, inspectionSlot(board, key)]));
       const selection = winterSelectionVersion;
@@ -18706,17 +19029,25 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       if (!board) state.busy.add("photo:new-board");
       renderInspection();
       try {
-        const made = await Promise.all(assignments.map(async ({ key, file }) => {
-          const [blob, shot] = await Promise.all([imageFile(file, false), photoCaptureTime(file)]);
-          return [key, { id: newId(), blob, takenAt: new Date().toISOString(), ...(shot ? { capturedAt: shot } : {}) }];
-        }));
+        const { kept, notice, left } = await convertExtraPhotos(files, assignments.length, () => WINTER_INSPECTION_KEYS
+          .flatMap(key => previous.has(key) ? [] : [[WINTER_INSPECTION_LABELS[key], inspectionSlot(board, key)]]));
         if (selection !== winterSelectionVersion || current() !== board ||
             [...previous].some(([key, slot]) => inspectionSlot(board, key) !== slot)) {
           throw new Error("대지 내용이 바뀌었습니다. 사진을 다시 선택해 주세요.");
         }
+        if (!kept.length) {
+          report(notice);
+          return notice;
+        }
+        const made = kept.map((photo, order) => [assignments[order].key, photo]);
+        partial = [notice, left ? partial : ""].filter(Boolean).join(" ");
         if (!board) {
           // 대지가 없을 때 첫 사진이면 일차 첫 사진(attachFirstPhoto)처럼 새 대지를 만듭니다.
-          if (await startBoard(freshSlots(), { inspection: Object.fromEntries(made) })) report(partial);
+          // 새 대지는 1일차를 골라 엽니다. 이 카드를 보고 있었으면 그대로 두어, 이어 붙인 사진이 1일차로 가지 않게 합니다(2026-12-28).
+          const stay = winterDayWorkspace.activeExtra() === "inspection";
+          const saving = startBoard(freshSlots(), { inspection: Object.fromEntries(made) });
+          if (stay) winterDayWorkspace.selectExtra("inspection");
+          if (await saving) report(partial);
           return partial;
         }
         board.inspection = { ...(board.inspection || {}), ...Object.fromEntries(made) };
@@ -18733,14 +19064,14 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
 
     // chosen: 칸을 고른 때(파일 고르기는 창을 연 때)의 사진.
     function placeInspectionFiles(files, key = "", chosen = key ? inspectionSlot(current(), key) : null) {
-      if (!files.every(isImageFile)) return report("사진 파일만 선택해 주세요.", true);
+      if (!files.every(isImageFile)) return refuseWinterPhoto("사진 파일만 선택해 주세요.");
       const board = current();
       clearPhotoPasteSlot();
       const token = key && files.length === 1 ? inspectionToken(board, key) : "";
       if (token) winterPhotoWaiting.add(token);
       void queueWinterPhotos(board, now => {
         const turnKey = extraPhotoKey(key, chosen, key ? inspectionSlot(now, key) : null);
-        return turnKey === null ? undefined : attachInspectionPhotos(now, inspectionAssignments(now, files, turnKey), files.length);
+        return turnKey === null ? undefined : attachInspectionPhotos(now, inspectionAssignments(now, files, turnKey), files);
       }).finally(() => winterPhotoWaiting.delete(token));
     }
 
@@ -18805,7 +19136,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     // 이어서 붙여도 먼저 넣은 사진을 덮어쓰지 않고(바꾸기는 첨부), 일차에는 넣지 않습니다.
     function pasteInspection(event) {
       if (!inspectionOpen() || document.querySelector("dialog[open]") || isViewerOpen()) return false;
-      if (event.target?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable=false])")) return false;
+      if (pastesIntoField(event)) return false;
       const files = Array.from(event.clipboardData?.files || []);
       if (!files.some(isImageFile)) return false;
       event.preventDefault();
@@ -18852,7 +19183,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         const key = event.target.closest?.("[data-inspection-slot]")?.dataset.inspectionSlot || "";
         // 일차 칸처럼 같은 칸에 한 장이 이미 들어가는 중이거나 기다리면 중복으로 보고 받지 않고, 나머지는 줄에 세웁니다.
         const token = inspectionToken(current(), key);
-        if (key && files.length === 1 && (state.busy.has(token) || winterPhotoWaiting.has(token))) return;
+        if (key && files.length === 1 && (state.busy.has(token) || winterPhotoWaiting.has(token))) return refuseWinterPhoto(WINTER_PHOTO_TAKEN);
         placeInspectionFiles(files, key);
       });
       window.addEventListener("pagehide", () => highlight(null));
@@ -20951,6 +21282,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         inspection: inspectionOutput(board),
         // 관리대장(붙임 3): 엑셀·카드에서 받은 칸과 양생 방법(보온 설비 이름, 없으면 열선/보온/증기 이름).
         ledger: board.ledger || null,
+        cureDays: board.cureDays || "",
         // 관리대장 쪽은 관리자 모드에서만 미리보기·PDF·인쇄·한글 파일에 붙습니다(사용자 지시 2026-12-22).
         withLedger: Boolean(state.daySlotAdmin) && ledgerApplies(board),
         withForm: ledgerApplies(board),
@@ -21342,6 +21674,12 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         report("");
         const result = await window.HanjungPrint[kind](snapshot, () => !changed() && !showPrintDialogBlock());
         if (result?.mode === "canceled" && changed()) return stopped();
+        const daysNotice = ledgerDaysNotice(board);
+        // 출력하는 사이 뜬 다른 안내(다른 대지의 사진 오류 등)는 덮지 않습니다.
+        if (daysNotice && result?.mode !== "canceled" && result?.mode !== "unavailable" && current() === board && !byId("status").textContent) {
+          ledgerNotice = { id: board.id, text: daysNotice };
+          report(daysNotice);
+        }
         if (result?.mode === "unavailable") showToast("브라우저에서 인쇄 창을 열지 못했습니다. PDF로 저장해 인쇄해 주세요.");
         // The output revalidated the evidence; refresh the preview once (after the output) when it showed other evidence.
         // 출력 때 증빙을 다시 확인하지 못했으면(연결 끊김) 미리보기 아래에 알립니다: 미리보기가 다시 그려지지 않아 안내가
@@ -21691,29 +22029,35 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         if (event.key === "Escape") clearPhotoPasteSlot();
       });
       document.addEventListener("paste", event => {
-        if (event.defaultPrevented || pasteLedgerExcel(event) || pasteFacility(event) || pasteInspection(event)) return;
+        if (event.defaultPrevented || pasteLedgerExcel(event) || refuseCopiedTable(event) || pasteFacility(event) || pasteInspection(event)) return;
         const slot = state.pasteSlot;
         if (slot && (!slot.button.isConnected || slot.board !== current() || slot.board?.photos[slot.index] !== slot.photo) ||
-            document.querySelector("dialog[open]") || !byId("photoViewer").hidden) {
+            document.querySelector("dialog[open]") || isViewerOpen()) {
           clearPhotoPasteSlot();
           return;
         }
-        if (event.target?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable=false])")) return;
-        // Without a chosen day, a pasted photo (a KakaoTalk copy on a PC) fills the first empty day of the open board.
-        const board = slot ? slot.board : current();
-        if (!slot && (!board || !byId("journal-slots").getClientRects().length)) return;
         const files = Array.from(event.clipboardData?.files || []);
+        const typing = pastesIntoField(event);
+        // Without a chosen day, a pasted photo (a KakaoTalk copy on a PC) fills the first empty day of the open board.
+        // 대지 없이 넣은 첫 사진이 새 대지를 만드는 중이면 이어 붙인 사진도 줄에 세웁니다(그 대지에 들어감, 2026-12-29).
+        const board = slot ? slot.board : current();
+        if (typing || (!slot && ((!board && !winterPhotoPlacing.includes("")) || !byId("journal-slots").getClientRects().length))) {
+          // 글자 없이 사진만 붙였으면 왜 안 들어갔는지 알립니다(말없이 버려 또 붙이게 되던 것, 2026-12-28).
+          if (byId("journal-slots").getClientRects().length && onlyPhotosCopied(event)) refuseWinterPhoto("사진을 넣을 칸을 누른 뒤 다시 붙여 주세요.");
+          return;
+        }
         if (!files.some(isImageFile)) return;
         event.preventDefault();
         clearPhotoPasteSlot();
-        if (!files.every(isImageFile)) return report("사진 파일만 선택해 주세요.", true);
+        if (!files.every(isImageFile)) return refuseWinterPhoto("사진 파일만 선택해 주세요.");
         if (!slot) placeWinterPhotos(board, 0, files);
         else if (files.length > 1) placeWinterPhotos(slot.board, slot.index, files);
         else placeWinterPhoto(slot.board, slot.index, slot.photo, files[0]);
       });
-      on("add-photo-day", "click", () => {
+      on("add-photo-day", "click", event => {
         const board = current();
-        if (!board) return;
+        // 더블클릭하면 빈 일차가 둘 생기고 일반 사용자는 지울 수 없어 사진대지에 빈 칸이 남던 것(2026-12-29).
+        if (!board || event.detail > 1) return;
         const index = photoDayCount(board);
         usePhotoSlot(board, index);
         void updateBoard(board, { photos: true });
@@ -22483,8 +22827,9 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       const stored = slot.blob;
       if (!stored || typeof stored !== "object") return slot.asset?.sha256 || slot.sha256 || "";
       if (!winterBlobHashes.has(stored)) {
-        winterBlobHashes.set(stored, (async () =>
-          digestHex(isStoredWinterBlob(stored) ? stored.bytes : await readBlobAsArrayBuffer(stored)))());
+        const hash = (async () => digestHex(isStoredWinterBlob(stored) ? stored.bytes : await readBlobAsArrayBuffer(stored)))();
+        winterBlobHashes.set(stored, hash);
+        hash.catch(() => winterBlobHashes.delete(stored));
       }
       return winterBlobHashes.get(stored);
     }
@@ -22745,7 +23090,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     // An added day alone is no record (it only keeps the day count), so a blank board with one stays on this device.
     function hasWinterBoardRecord(board) {
       return Boolean(board.lock || board.pendingCapture || board.pouredAt || board.curingMethod ||
-        Object.keys(board.ledger?.manual || {}).length ||
+        Object.keys(board.ledger?.manual || {}).length || board.cureDays ||
         (board.photos || []).some(photo => !availableForWinterPhotoBatch(photo)) ||
         winterExtraSlots(board).some(hasPhotoAttachment));
     }
