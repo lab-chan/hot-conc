@@ -16333,7 +16333,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     }
 
     function saveLedgerEdit(board) {
-      if (!ledgerDirty.delete(board)) return;
+      if (cloudImportCommit === board.id || !ledgerDirty.delete(board)) return; // 받은 판을 적는 중이면 새 대지로 옮긴 뒤 저장
       ledgerTyped.delete(board);
       void updateBoard(board);
     }
@@ -17652,6 +17652,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         if (!input.checked || !winterCuringMethods.has(input.value) || board.curingMethod === input.value) return;
         board.curingMethod = input.value;
         void updateBoard(board, { form: true, photos: true });
+        return;
+      }
+      if (input.name === "part" && cloudImportCommit === board.id) {
+        cloudImportPart = input.value === board.part ? null : input.value;
         return;
       }
       if (board[input.name] === input.value) return;
@@ -22144,6 +22148,38 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
 
     let startupCloudRefresh = false;
     let cloudImportCommit = null;
+    let cloudImportPart = null; // 받은 판을 적는 동안 친 타설부위
+
+    // 받은 판을 기기에 적는 동안의 잠금. 화면 전체를 잠그면 커서가 있던 칸도 잠겨, 적는 시간이 길 때(느린 휴대폰) 브라우저가
+    // 커서를 빼고 뒤에 친 글자가 말없이 사라졌습니다(2026-12-29). 글자를 치는 칸만 두고 나머지를 잠급니다.
+    function lockWinterEditorAroundTyping() {
+      const layout = elements.mainLayout;
+      const typing = document.activeElement;
+      if (layout.inert || !layout.contains(typing) || !("inert" in HTMLElement.prototype) ||
+          !typing.matches('[name="part"], input[data-ledger], #boardSearchInput')) {
+        const wasInert = layout.inert;
+        layout.inert = true;
+        return () => { layout.inert = wasInert; };
+      }
+      const locked = [];
+      for (let node = typing; node !== layout; node = node.parentElement) {
+        locked.push(...[...node.parentElement.children].filter(other => other !== node && !other.inert));
+      }
+      for (const node of locked) node.inert = true;
+      return () => { for (const node of locked) node.inert = false; };
+    }
+
+    // 적는 동안 친 글자는 옛 대지에 저장하지 않고 두었다가 새로 받은 대지에 옮겨 저장합니다. 적지 못했으면 보던 대지에 저장합니다.
+    function keepTypedDuringImport(id, previous) {
+      const board = state.boards.get(id);
+      if (previous && ledgerDirty.has(previous)) carryLedgerEdit(previous, board);
+      if (cloudImportPart !== null && cloudImportPart !== board.part) {
+        board.part = cloudImportPart;
+        void updateBoard(board, { typing: true });
+        void loadAutomatically(board);
+      }
+      cloudImportPart = null;
+    }
     function hasNavigationWork() {
       return [...state.busy].some(task => task !== "cloud" || (!startupCloudRefresh && !backgroundCloudTransfer));
     }
@@ -22725,6 +22761,15 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       prefetchedBytes -= entry.size;
     }
 
+    // 합치며 견주려고 받은 사진은 곧 합친 판을 받아 올 때 다시 쓰므로 한 번만 받게 둡니다(2026-12-29). 쓰이지 않으면(다른 대지로
+    // 옮겨 감 등) 2분 뒤 버립니다.
+    function keepReadAsset(asset, blob) {
+      const entry = { path: asset.path, sha256: asset.sha256, claimed: true, size: blob.size, promise: Promise.resolve(blob) };
+      prefetchedAssets.set(asset.id, entry);
+      prefetchedBytes += entry.size;
+      setTimeout(() => releasePrefetchedAsset(asset.id, entry), 120000);
+    }
+
     function prefetchAllowed() {
       return Boolean(cloud) && !navigator.connection?.saveData && navigator.onLine !== false && !document.hidden &&
         !state.busy.size && !pendingCloudBoards.size && ![...state.writes.values()].some(Boolean);
@@ -22993,11 +23038,19 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       const fromDevice = hashes.map(([merged, remote]) => Boolean(merged) && merged !== remote);
       const result = slots.map(([, merged]) => merged);
       if (!fromDevice.includes(true) || hashes.filter(([merged]) => merged).length < 2) return result;
-      const localSlots = [...(local.photos || []), ...winterExtraSlots(local)];
+      // 이 기기가 올린 사진은 기기 사본에 asset이 없어 경로가 아니라 내용으로 찾습니다(자기 사진을 서버에서 다시 받던 것).
+      const localSlots = [...(local.photos || []), ...winterExtraSlots(local)].filter(item => item?.blob);
+      const localHashes = await Promise.all(localSlots.map(item => winterSlotHash(item).catch(() => "")));
       const load = async slot => {
-        if (slot.blob) return slot;
-        const cached = localSlots.find(item => item?.blob && item.asset?.path === slot.asset?.path);
-        const blob = await loadAsset(local.id, slot.asset, cached, roomReadLimit, () => true).catch(() => null);
+        const { asset } = slot;
+        if (slot.blob || !asset) return slot;
+        const read = cached => loadAsset(local.id, asset, cached, roomReadLimit, () => true).catch(() => null);
+        const own = localSlots[localHashes.indexOf(asset.sha256)];
+        let blob = own && await read({ ...own, asset });
+        if (!blob) { // 이 기기에 없거나 읽히지 않는 사진
+          blob = await read();
+          if (blob) keepReadAsset(asset, blob);
+        }
         return blob ? { ...slot, blob } : slot;
       };
       const known = [], placed = [], refused = []; // placed: known 가운데 이 기기에서 온 사진
@@ -23618,6 +23671,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       return { revision: remoteRevision, base: attempt?.sent ? { revision: remoteRevision, board: attempt.sent } : null, merged: false };
     }
 
+    let mergedWinterNotices = []; // 안내 줄에 이어 보인 합치기 안내들
     // notice: 합치며 넣지 않은 사진의 안내. 묻지 않은 때에 뜨고 다른 대지를 열어도 남으므로 늘 대지의 날짜·부위를 앞에 적습니다.
     function receiveMergedWinterBoard(board, notice = "") {
       skippedCloudRevisions.delete(board.id);
@@ -23626,9 +23680,15 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       if (!notice) return;
       const where = [board.pourDate?.slice(5), board.part?.trim().replace(/\s+/gu, " ")].filter(Boolean).join(" ");
       const text = where ? `${where}: ${notice}` : notice;
-      if (!boardFailureShown || winterPhotoPlacing.length) return refuseWinterPhoto(text); // 넣는 중인 사진이 들어간 뒤에도 남습니다.
+      const shown = byId("status").textContent;
+      // 앞 대지의 합치기 안내가 아직 떠 있으면 지우지 않고 뒤에 잇습니다(두 대지가 잇달아 합쳐지면 앞 안내를 못 보던 것).
+      const following = mergedWinterNotices.some(earlier => shown.includes(earlier));
+      const repeated = shown.includes(text);
+      mergedWinterNotices = following ? [...mergedWinterNotices, text] : [text];
+      if (winterPhotoPlacing.length) return refuseWinterPhoto(text); // 넣는 중인 사진이 들어간 뒤에도 남습니다.
+      if (!boardFailureShown) return refuseWinterPhoto(!following ? text : repeated ? shown : `${shown} ${text}`);
       const then = [boardFailureShown.then, text].filter(Boolean).join(" ");
-      report(`${byId("status").textContent} ${text}`, true, { ...boardFailureShown, then });
+      report(`${shown} ${text}`, true, { ...boardFailureShown, then });
       showStatusOutOfView();
     }
 
@@ -23779,16 +23839,13 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
               board.cloudLink = { author, remoteRevision: row.revision, localRevision: board.revision };
               board.cloudBase = cloudBase;
               board.cloudScope = author;
-              const layout = elements.mainLayout;
               const forecastInput = byId("forecastAreaInput");
-              const wasInert = layout.inert;
               const wasForecastDisabled = forecastInput.disabled;
               const freezeEditor = state.active === row.id;
               cloudImportCommit = row.id;
-              if (freezeEditor) {
-                layout.inert = true;
-                forecastInput.disabled = true;
-              }
+              cloudImportPart = null;
+              const unlock = freezeEditor ? lockWinterEditorAroundTyping() : null;
+              if (freezeEditor) forecastInput.disabled = true;
               try {
                 await write("boards", board, prior, capture ? { capture, replace: true } : null, null, false);
                 if (capture) state.captures.set(capture.id, capture);
@@ -23800,9 +23857,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
                 scheduleWinterStorage();
               } finally {
                 cloudImportCommit = null;
+                keepTypedDuringImport(row.id, local);
                 scheduleStoredWinterBoardRefresh();
                 if (freezeEditor) {
-                  layout.inert = wasInert;
+                  unlock();
                   forecastInput.disabled = wasForecastDisabled;
                 }
               }
