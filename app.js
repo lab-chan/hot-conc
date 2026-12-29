@@ -15635,6 +15635,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     }
 
     // failure: 저장(save)·올리기(upload)에 실패한 대지의 안내면 { kind, id }. 그 대지의 같은 일이 성공하면 지웁니다.
+    // then: 그 사이 온 합치기 안내. 실패 안내 뒤에 붙여 보이고, 실패가 풀리면 이것만 남깁니다.
     let boardFailureShown = null;
     function report(message, error = false, failure = null) {
       const output = byId("status");
@@ -15649,7 +15650,12 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         const { notes, alert } = winterPhotoFailure;
         winterPhotoFailure = notes.length ? { reason: "", notes, alert, failure: null, text: notes.join(" ") } : null;
       }
-      if (matches(boardFailureShown)) report("");
+      if (matches(boardFailureShown)) reportFailureSolved();
+    }
+
+    function reportFailureSolved() {
+      const { then = "" } = boardFailureShown || {};
+      report(then, Boolean(then));
     }
 
     // A board ID that begins with its creation time (UUID version 7) keeps the list in creation order.
@@ -17773,7 +17779,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     }
 
     // 사진을 48×32칸의 밝기로 줄인 것. 같은 사진도 파일로 넣을 때와 복사해 붙일 때, 다른 기기에서 올릴 때 바이트가 다릅니다
-    // (2026-12-29). 무늬가 거의 없는 그림은 서로 구별되지 않으므로 null.
+    // (2026-12-29). 무늬가 거의 없는 그림은 서로 구별되지 않으므로 null. 저장된 크기가 달라도(메신저가 853보다 작게 줄인 사진은
+    // 키우지 않음) 칸의 밝기가 같게 768×512로 그린 뒤 평균을 냅니다. 192×128로 그리면 잔무늬가 크기마다 달라졌습니다.
     const winterPhotoLooks = new WeakMap();
     function winterPhotoLook(slot) {
       const stored = slot?.blob;
@@ -17781,30 +17788,32 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       if (!winterPhotoLooks.has(stored)) {
         winterPhotoLooks.set(stored, (async () => {
           const image = await loadPhotoImage(isStoredWinterBlob(stored) ? restoreWinterStoredBlob(stored) : stored);
-          const canvas = Object.assign(element("canvas"), { width: 192, height: 128 });
+          const canvas = Object.assign(element("canvas"), { width: 768, height: 512 });
           const context = canvas.getContext("2d", { willReadFrequently: true });
           context.imageSmoothingQuality = "high";
-          context.drawImage(image, 0, 0, 192, 128);
-          const { data } = context.getImageData(0, 0, 192, 128);
+          context.drawImage(image, 0, 0, 768, 512);
+          const { data } = context.getImageData(0, 0, 768, 512);
           const cells = new Float64Array(48 * 32);
-          for (let at = 0; at < 192 * 128; at++) {
-            cells[(at % 192 >> 2) + 48 * (at / 768 | 0)] += (0.299 * data[at * 4] + 0.587 * data[at * 4 + 1] + 0.114 * data[at * 4 + 2]) / 16;
+          for (let at = 0; at < 768 * 512; at++) {
+            cells[(at % 768 >> 4) + 48 * (at / 12288 | 0)] += (0.299 * data[at * 4] + 0.587 * data[at * 4 + 1] + 0.114 * data[at * 4 + 2]) / 256;
           }
           const mean = cells.reduce((sum, value) => sum + value, 0) / cells.length;
           const spread = Math.sqrt(cells.reduce((sum, value) => sum + (value - mean) ** 2, 0) / cells.length);
-          return spread < 8 ? null : { cells, ratio: image.naturalWidth / image.naturalHeight };
+          return spread < 8 ? null : { cells, mean, ratio: image.naturalWidth / image.naturalHeight };
         })().catch(() => null));
       }
       return winterPhotoLooks.get(stored);
     }
 
     // 촬영 시각이 둘 다 있고 다르면 그림이 거의 같아도 다른 사진입니다(고정한 카메라로 날마다 찍은 사진).
-    // 실제 한중 사진 78장: 다시 줄이고 압축한 같은 사진은 평균 0.4·최대 2.3 이하, 다른 사진은 평균 18·최대 100 이상 다릅니다.
+    // 여러 번 줄인 사진은 전체가 1쯤 어두워지므로 전체 밝기 차는 3까지 빼고 견줍니다. 실제 한중 사진: 1600~640으로 줄여 다시
+    // 압축한 같은 사진 160장은 평균 0.5·최대 4.1 이하, 2픽셀 옆에서 찍은 사진은 최대 11 이상, 다른 사진은 평균 18·최대 100 이상.
     function sameWinterPhotoLook(a, b) {
       if (!a || !b || Math.abs(a.ratio / b.ratio - 1) > 0.02) return false;
+      const shade = Math.abs(a.mean - b.mean) <= 3 ? a.mean - b.mean : 0;
       let sum = 0;
       for (let at = 0; at < a.cells.length; at++) {
-        const gap = Math.abs(a.cells[at] - b.cells[at]);
+        const gap = Math.abs(a.cells[at] - b.cells[at] - shade);
         if (gap > 8) return false;
         sum += gap;
       }
@@ -17831,7 +17840,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         kept.push(item);
       }
       const count = items.length - kept.length;
-      return { kept, notice: !count ? "" : items.length === 1 ? `${where}에 이미 있는 사진이라 넣지 않았습니다.`
+      return { kept, where, notice: !count ? "" : items.length === 1 ? `${where}에 이미 있는 사진이라 넣지 않았습니다.`
         : `같은 사진 ${count}장은 넣지 않았습니다.` };
     }
 
@@ -18126,11 +18135,24 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       winterPhotoFailure = { ...next, alert: alert || Boolean(winterPhotoFailure?.alert), text: [next.reason, ...next.notes].filter(Boolean).join(" ") };
     }
 
+    // 안내 줄(타설부위 아래)이 화면 밖이면 알림으로도 보입니다. 출력 안내(2026-12-27)에 이어, 휴대폰에서 일차 카드를 보고 있으면
+    // 사진이 왜 안 들어갔는지 보이지 않던 것(2026-12-29 갤럭시 S26에서 확인). 다른 앱을 보는 중이면 돌아왔을 때 띄웁니다.
+    function showStatusOutOfView() {
+      if (document.hidden) {
+        document.addEventListener("visibilitychange", showStatusOutOfView, { once: true });
+        return;
+      }
+      const output = byId("status");
+      const { top, bottom } = output.getBoundingClientRect();
+      if (output.textContent && (top < 0 || bottom > window.innerHeight)) showToast(output.textContent);
+    }
+
     const WINTER_PHOTO_TAKEN = "이 칸에 넣는 중인 사진이 있어 새 사진은 넣지 않았습니다.";
     // 받지 않은 사진의 안내. 넣는 중인 앞 사진이 들어가며 지우지 않게 남깁니다.
     function refuseWinterPhoto(text) {
       if (winterPhotoPlacing.length) keepWinterPhotoNotice(text, false, null, true);
       report(winterPhotoFailure?.text || text, true, winterPhotoFailure?.failure);
+      showStatusOutOfView();
     }
 
     // 출력은 이 대지에 넣는 사진이 다 들어간 뒤에만 합니다: 사진이 빠진 PDF가 나오거나, 사진이 들어가며 출력이 말없이 멈춤(2026-12-27).
@@ -18178,6 +18200,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           if (winterPhotoFailure && [undefined, "", partial, winterPhotoFailure.reason].includes(shown || undefined)) {
             report(winterPhotoFailure.text, Boolean(winterPhotoFailure.reason) || winterPhotoFailure.alert, winterPhotoFailure.failure);
           }
+          if (partial || output.dataset.error === "true") showStatusOutOfView();
           winterPhotoPlacing.splice(winterPhotoPlacing.indexOf(id), 1);
           if (!winterPhotoPlacing.length) {
             winterPhotoFailure = null;
@@ -21618,11 +21641,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       }
     }
 
-    // 출력하지 못한 까닭. 짧은 휴대폰 화면에서는 안내 줄(타설부위 아래)이 화면 밖일 수 있어 그때는 알림으로도 보입니다(2026-12-27).
+    // 출력하지 못한 까닭.
     function refuseOutput(message) {
       report(message, true);
-      const { top, bottom } = byId("status").getBoundingClientRect();
-      if (top < 0 || bottom > window.innerHeight) showToast(message);
+      showStatusOutOfView();
     }
 
     async function output(kind) {
@@ -22961,6 +22983,49 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       return merged;
     }
 
+    // 합친 뒤에도 같은 사진은 한 번만(2026-12-29). 한 대지는 12-21에 넣고 못 올린 휴대폰의 사진이 12-25에 합쳐지며
+    // 2일차의 다른 사진을 밀어냈는데, 3일차에 이미 있는 사진(메신저를 거쳐 바이트가 다름)이라 두 일차가 같아졌습니다.
+    // slots: [이름, 합친 칸, 서버 칸]. 이 기기에서 온 사진이 묶음의 다른 칸에 있으면 서버 칸으로 되돌린 목록을 돌려줍니다. 뺀 사진의
+    // 원본은 진 사진처럼 서버에 남깁니다. 서버 사진은 이 기기에 없을 수 있어 받아서 견주고, 받지 못하면 막지 않습니다(사진 하나
+    // 때문에 대지 전체가 못 올라가지 않게).
+    async function withoutRepeatedMerge(local, slots, context) {
+      const hashes = await Promise.all(slots.map(([, merged, remote]) => Promise.all([winterSlotHash(merged), winterSlotHash(remote)])));
+      const fromDevice = hashes.map(([merged, remote]) => Boolean(merged) && merged !== remote);
+      const result = slots.map(([, merged]) => merged);
+      if (!fromDevice.includes(true) || hashes.filter(([merged]) => merged).length < 2) return result;
+      const localSlots = [...(local.photos || []), ...winterExtraSlots(local)];
+      const load = async slot => {
+        if (slot.blob) return slot;
+        const cached = localSlots.find(item => item?.blob && item.asset?.path === slot.asset?.path);
+        const blob = await loadAsset(local.id, slot.asset, cached, roomReadLimit, () => true).catch(() => null);
+        return blob ? { ...slot, blob } : slot;
+      };
+      const known = [], placed = [], refused = []; // placed: known 가운데 이 기기에서 온 사진
+      for (const [index, [name, merged]] of slots.entries()) {
+        if (hashes[index][0] && !fromDevice[index]) known.push([name, await load(merged)]);
+      }
+      for (const [index, [name, merged]] of slots.entries()) {
+        if (!fromDevice[index]) continue;
+        const { kept, where } = await withoutRepeatedPhotos([merged], known);
+        if (kept.length) {
+          known.push([name, merged]);
+          placed.push([name, merged]);
+          continue;
+        }
+        context.losers.push(merged.blob);
+        context.repeated.push(`${name}에 넣은 사진은 ${where}에 이미 있는 사진이라 넣지 않았습니다.`);
+        refused.push(index);
+      }
+      // 이 기기의 사진을 모두 정한 뒤에 서버 칸으로 되돌립니다(먼저 되돌리면 뒤 일차로 옮긴 사진이 옛 일차로 돌아감). 그 서버
+      // 사진을 이 기기가 다른 칸으로 옮겨 두었으면 비웁니다. 서버에 전부터 두 번 있던 사진은 건드리지 않습니다.
+      for (const index of refused) {
+        const remote = slots[index][2];
+        const moved = hasPhotoAttachment(remote) && !(await withoutRepeatedPhotos([await load(remote)], placed)).kept.length;
+        result[index] = moved ? undefined : remote;
+      }
+      return result;
+    }
+
     async function mergeWinterConflict(local, remoteRow) {
       const remote = remoteRow.payload?.board || {};
       const linked = local.cloudLink?.remoteRevision;
@@ -22973,6 +23038,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         // 그 사이 다른 기기가 고친 것을 이기지 않게 합니다(없으면 서버 저장 시각).
         remoteTime: Date.parse(remote.changedAt) || Date.parse(remoteRow.updated_at) || 0,
         losers: [],
+        repeated: [],
         assetExists: hash => {
           if (!assetChecks.has(hash)) {
             assetChecks.set(hash, (async () => {
@@ -23020,13 +23086,17 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         }
       }
       const localPhotos = local.photos || [], remotePhotos = remote.photos || [], basePhotos = base.photos || [];
-      const photos = [];
+      let photos = [];
       for (let index = 0; index < Math.max(localPhotos.length, remotePhotos.length); index++) {
         photos[index] = await mergeWinterSlot(localPhotos[index], basePhotos[index], remotePhotos[index], hasBase, context);
       }
+      const before = photos;
+      photos = await withoutRepeatedMerge(local, before.map((slot, index) => [`${index + 1}일차`, slot, remotePhotos[index]]), context);
       // 일차 수: 한쪽만 바꿨으면 그쪽, 아니면 서버. 내용이 남은 칸은 줄이지 않습니다.
       let length = remotePhotos.length;
       if (hasBase && remotePhotos.length === basePhotos.length) length = localPhotos.length;
+      // 같은 사진을 넣으려고 이 기기가 늘린 일차는 그 사진과 함께 뺍니다(빈 일차가 남아 3일 양생이 4일로 보이지 않게).
+      while (length > remotePhotos.length && before[length - 1] !== photos[length - 1]) length--;
       for (let index = photos.length - 1; index >= length; index--) {
         if (await winterSlotSignature(photos[index]) !== "{}|") { length = index + 1; break; }
       }
@@ -23044,16 +23114,17 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
       for (const key of ["facility", "inspection"]) {
         const l = isPlainWinterRecord(local[key]) ? local[key] : {}, r = isPlainWinterRecord(remote[key]) ? remote[key] : {};
         const b = hasBase && isPlainWinterRecord(base[key]) ? base[key] : {};
-        const record = {};
-        for (const name of new Set([...Object.keys(l), ...Object.keys(r)])) {
-          const slot = await mergeWinterSlot(l[name], b[name], r[name], hasBase, context);
-          if (slot && typeof slot === "object") record[name] = cloneBoardData(slot);
+        const record = {}, names = [...new Set([...Object.keys(l), ...Object.keys(r)])], slots = [];
+        const labels = key === "facility" ? WINTER_FACILITY_LABELS : WINTER_INSPECTION_NAMES;
+        for (const name of names) slots.push([labels[name] || name, await mergeWinterSlot(l[name], b[name], r[name], hasBase, context), r[name]]);
+        for (const [index, slot] of (await withoutRepeatedMerge(local, slots, context)).entries()) {
+          if (slot && typeof slot === "object") record[names[index]] = cloneBoardData(slot);
         }
         if (Object.keys(record).length) merged[key] = record;
         else delete merged[key];
       }
       if (context.remoteTime > context.localTime && remote.changedAt) merged.changedAt = remote.changedAt;
-      return { board: merged, losers: context.losers };
+      return { board: merged, losers: context.losers, notice: context.repeated.join(" ") };
     }
 
     // Site name, pour date and part with all whitespace removed. Empty while the part is blank.
@@ -23178,7 +23249,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           const link = winterAttemptLink(copy.cloudAttempt?.id === pending.id ? copy.cloudAttempt : null, remote.revision);
           await acknowledgeCloudBoard(id, pending, localRevision, link.revision,
             link.base || await winterCloudBase(remote.payload?.board || {}, remote.revision).catch(() => null));
-          if (link.merged) receiveMergedWinterBoard(id);
+          if (link.merged) receiveMergedWinterBoard(remote.payload.board, link.notice);
           return false;
         }
         // 앞선 시도가 서버에 닿았는데 응답을 못 받고 그 뒤 또 고친 경우: 그 시도의 판(합친 시도면 합치기 전 판)에 잇습니다.
@@ -23189,9 +23260,11 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         const buried = Boolean(remote && attempt && attempt.id !== remote.mutation_id &&
           Array.isArray(remote.payload?.board?.recentMutations) && remote.payload.board.recentMutations.includes(attempt.id));
         const committedAttempt = remote && attempt && (attempt.id === remote.mutation_id || buried) ? attempt : null;
+        let unseenNotice = attempt?.merge?.unseen || ""; // 응답이 끊겨 아직 못 보인 합치기 안내(다음 올리기가 또 실패해도 이어받음)
         if (committedAttempt) {
           const link = winterAttemptLink(committedAttempt, buried ? Number(remote.revision) - 1 : remote.revision);
           known = { author, remoteRevision: link.revision, localRevision: known?.localRevision ?? 0 };
+          unseenNotice = link.notice || "";
           copy.cloudLink = known;
           if (link.base) copy.cloudBase = link.base;
           else delete copy.cloudBase;
@@ -23217,7 +23290,8 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           for (const blob of merged.losers) await uploadAsset(copy, blob, "photo");
           // 합친 뒤 이 기기는 합치기 전 서버 판(remote.revision)에 이 기기 초안을 기준으로 이어 둡니다. 그사이 또 고치면
           // 다음 올리기가 그 기준으로 다시 합치고, 그대로면 열린 대지가 합친 판을 받아 옵니다.
-          merging = { remote, base: await winterCloudBase(copy, remote.revision) };
+          merging = { remote, base: await winterCloudBase(copy, remote.revision),
+            notice: [unseenNotice, merged.notice].filter(Boolean).join(" ") };
         }
         const reuseAttachments = !merging && pending.titleOnly && remote?.payload?.board?.id === id;
         const photos = reuseAttachments ? remote.payload.board.photos : [];
@@ -23289,7 +23363,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             }
           }
           saved.cloudAttempt = { scope: author, id: pending.id, sent: sent.board,
-            ...(merging ? { merge: { revision: merging.remote.revision, base: merging.base } } : {}) };
+            ...(merging ? { merge: { revision: merging.remote.revision, base: merging.base, notice: merging.notice, unseen: unseenNotice } } : {}) };
           await write("boards", saved, saved.revision);
           return true;
         });
@@ -23309,7 +23383,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         if (!updated) throw Object.assign(new Error("다른 기기가 방금 저장해 다시 합칩니다."), { status: 409 });
         if (merging) {
           await acknowledgeCloudBoard(id, pending, localRevision, merging.remote.revision, merging.base);
-          receiveMergedWinterBoard(id);
+          receiveMergedWinterBoard(source, merging.notice);
         } else {
           await acknowledgeCloudBoard(id, pending, localRevision, updated.revision, { revision: updated.revision, board: sent.board });
         }
@@ -23540,14 +23614,22 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
     // 시도면 합치기 전 판과 그때의 이 기기 초안(merge.base)에 잇습니다. 그래야 응답이 끊긴 뒤에도 열린 대지가 합친 판을
     // 받아 오고, 그사이 고친 것은 다시 합쳐 올립니다(합친 판을 이 기기 초안으로 덮지 않음).
     function winterAttemptLink(attempt, remoteRevision) {
-      if (attempt?.merge) return { revision: attempt.merge.revision, base: attempt.merge.base || null, merged: true };
+      if (attempt?.merge) return { revision: attempt.merge.revision, base: attempt.merge.base || null, merged: true, notice: attempt.merge.notice };
       return { revision: remoteRevision, base: attempt?.sent ? { revision: remoteRevision, board: attempt.sent } : null, merged: false };
     }
 
-    function receiveMergedWinterBoard(id) {
-      skippedCloudRevisions.delete(id);
+    // notice: 합치며 넣지 않은 사진의 안내. 묻지 않은 때에 뜨고 다른 대지를 열어도 남으므로 늘 대지의 날짜·부위를 앞에 적습니다.
+    function receiveMergedWinterBoard(board, notice = "") {
+      skippedCloudRevisions.delete(board.id);
       nextCloudRead = 0;
       cloudRefreshDue = true;
+      if (!notice) return;
+      const where = [board.pourDate?.slice(5), board.part?.trim().replace(/\s+/gu, " ")].filter(Boolean).join(" ");
+      const text = where ? `${where}: ${notice}` : notice;
+      if (!boardFailureShown || winterPhotoPlacing.length) return refuseWinterPhoto(text); // 넣는 중인 사진이 들어간 뒤에도 남습니다.
+      const then = [boardFailureShown.then, text].filter(Boolean).join(" ");
+      report(`${byId("status").textContent} ${text}`, true, { ...boardFailureShown, then });
+      showStatusOutOfView();
     }
 
     async function readLinkedWinterDetail(room, id) {
@@ -23617,7 +23699,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
             const link = winterAttemptLink(record?.cloudAttempt?.id === row.mutation_id ? record.cloudAttempt : null, row.revision);
             await acknowledgeCloudBoard(row.id, local.cloudPending, state.versions.get(row.id), link.revision,
               link.base || await winterCloudBase(payload.board, row.revision).catch(() => null));
-            if (link.merged) receiveMergedWinterBoard(row.id);
+            if (link.merged) receiveMergedWinterBoard(payload.board, link.notice);
             continue;
           }
           if (previous?.author === author && previous?.remoteRevision === row.revision) {
@@ -23727,7 +23809,7 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
               if (board.id === state.active || (board.id === winterBoardParameter() && !state.active)) {
                 setActive(board.id, false, { imported: true });
                 // 사용자가 아직 못 읽은 오류(사진 형식 등)는 남기고, 공유본 받기 오류와 보통 안내만 지웁니다(2026-12-27).
-                if (byId("status").dataset.error !== "true" || boardFailureShown?.kind === "receive") report("");
+                if (byId("status").dataset.error !== "true" || boardFailureShown?.kind === "receive") reportFailureSolved();
                 displayedDuringRefresh = board;
               }
               return true;
