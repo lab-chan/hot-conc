@@ -21027,7 +21027,10 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
         .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
       const dayRow = ({ date, row, methods, parts, count }) => {
         const verdict = tallyVerdict(row);
-        const method = methods.map(value => winterCuringMethods.get(value).replace("양생", "")).join("·");
+        // Each name keeps its "·" (nowrap in styles.css), so a second line never starts with one.
+        const names = methods.map(value => escapeHtml(winterCuringMethods.get(value).replace("양생", "")));
+        const method = names.length > 1
+          ? names.map((name, at) => `<span>${name}${at < names.length - 1 ? "·" : ""}</span>`).join("<wbr>") : names.join("");
         // 제외 in light grey; no evidence (or not yet forecast) reads "-"; only a board that could not be read says so,
         // since that is a real failure.
         const label = verdict === "applies" ? "적용" : verdict === "review" ? "제외" : row.state === "unavailable" ? "불러오지 못함" : "-";
@@ -21045,10 +21048,12 @@ window.HanjungLedger = Object.freeze({ parseLedgerPourTime, matchLedgerRow, ledg
           `<td class="winter-tally-verdict ${kind}">${label}</td>` +
           `<td class="winter-tally-number">${early ? earlyNumber(early.average) : temperature(row.assessment?.average)}</td>` +
           `<td class="winter-tally-number">${early ? earlyNumber(early.minimum) : temperature(row.assessment?.minimum24)}</td>` +
-          `<td class="winter-tally-method ${method ? (verdict === "review" ? "is-set is-extra" : "is-set") : "is-none"}">${method ? escapeHtml(method).replaceAll("·", "·<wbr>") : "-"}</td></tr>` +
+          `<td class="winter-tally-method ${method ? (verdict === "review" ? "is-set is-extra" : "is-set") : "is-none"}">${method || "-"}</td></tr>` +
           (parts.length ? `<tr class="winter-tally-parts" hidden><td colspan="6">${escapeHtml(parts.join(", "))}</td></tr>` : "");
       };
       byId("winterTallyRows").innerHTML = lines.map(line => line.html()).join("");
+      // A date with two or more methods widens the 양생 column (styles.css); without one the table keeps its widths.
+      byId("winterTallyTable").classList.toggle("is-multi-curing", days.some(day => day.methods.length > 1));
       byId("winterTallyTable").hidden = !rows.length && !ahead.length;
     }
 
