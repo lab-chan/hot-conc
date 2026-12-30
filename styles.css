@@ -3104,6 +3104,8 @@ body:not(.admin-mode) .admin-only {
   }
   .curing-workspace .board-list-item { min-height: 0; border: 0; border-bottom: 1px solid #e7ecf1; border-radius: 0; }
   .curing-workspace .board-list-item:last-child { border-bottom: 0; }
+  /* The first row of another pour date: drawn inside the row, so its height stays and content-visibility does not clip it. */
+  .curing-workspace .board-list-item.date-start { box-shadow: inset 0 2px 0 #8d9bab; }
   @supports (contain-intrinsic-block-size: auto 58px) {
     body:not(.admin-mode) .curing-workspace .board-list-item {
       content-visibility: auto;
@@ -3845,6 +3847,14 @@ dialog:not([open]) { display: none; }
 
 @media screen and (forced-colors: active) {
   .curing-workspace .board-date::before, .curing-method-options.is-locked::before { background: CanvasText; }
+  /* Shadows are not drawn here, so the line of a new pour date is a border laid over the row's top; the row keeps its height. */
+  .curing-workspace .board-list-item.date-start::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    border-top: 2px solid CanvasText;
+    pointer-events: none;
+  }
 }
 
 /* Narrow phones keep the title and the tools on one row: 40px-wide tools, full 44px height. */

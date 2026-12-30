@@ -445,8 +445,8 @@
     </script>
     <script async src="./config.js?v=20261204-12" onload="finishWorkspaceConfig()" onerror="finishWorkspaceConfig()"></script>
     <style>html:not([data-season="hanjung"]) [data-season-only="hanjung"],html[data-season="hanjung"] [data-season-only="seojung"]{display:none!important}</style>
-  <link rel="stylesheet" href="./styles.css?v=20261230-1">
-    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261230-1">
+  <link rel="stylesheet" href="./styles.css?v=20261230-2">
+    <link id="workspaceAppPreload" rel="preload" as="script" href="./app.js?v=20261230-2">
   </head>
   <body>
     <div class="app curing-workspace">
@@ -894,6 +894,19 @@
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
     <script>
+      // A thicker line starts each new pour date in the list (사용자 결정 2026-12-30 ‘굵은 구분선’). It depends on the row
+      // above, so the class is set after any change of the rows: the saved rows drawn below, and later app.js's rows.
+      {
+        const list = document.getElementById("boardList");
+        new MutationObserver(() => {
+          let previous = null;
+          for (const row of list.children) {
+            if (!row.classList.contains("board-list-item")) continue;
+            row.classList.toggle("date-start", previous !== null && row.dataset.pourDate !== previous.dataset.pourDate);
+            previous = row;
+          }
+        }).observe(list, { childList: true });
+      }
       openWorkspacePreview(true);
       workspaceStartupReady.then(() => {
         if (!workspaceListPreview) openWorkspacePreview();
